@@ -198,68 +198,6 @@
   box-shadow: 0 24px 52px rgba(0, 0, 0, 0.58);
 }
 
-/* Wallet Pill Bar */
-.dash-wallet-pills {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  overflow-x: auto;
-  padding-bottom: 2px;
-  scrollbar-width: thin;
-}
-
-.dash-wallet-pill {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  height: 36px;
-  padding: 0 15px;
-  border-radius: 999px;
-  background: var(--bg-surface, #121E1B);
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.07));
-  color: var(--text-secondary, #98ADA6);
-  font-size: 0.82rem;
-  font-weight: 600;
-  white-space: nowrap;
-  flex-shrink: 0;
-  transition: color 150ms ease, border-color 150ms ease, background-color 150ms ease;
-}
-
-.dash-wallet-pill:hover:not(.active) {
-  background: var(--bg-surface-elevated, #172622);
-  border-color: var(--border-glass, rgba(255, 255, 255, 0.14));
-  color: var(--text-primary, #F2F7F5);
-}
-
-.dash-wallet-pill.active {
-  border-color: transparent;
-  color: #051A13;
-  font-weight: 700;
-}
-
-.dash-wallet-pill-bg {
-  position: absolute;
-  inset: -1px;
-  border-radius: 999px;
-  background: linear-gradient(135deg, #35D49A 0%, #17A376 58%, #0E6E52 100%);
-  box-shadow: 0 8px 20px -6px rgba(40, 201, 145, 0.52);
-}
-
-.dash-wallet-pill-content {
-  position: relative;
-  z-index: 1;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-}
-
-.dash-wallet-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-
 /* Primary Chart Card */
 .dash-chart-card {
   background: var(--bg-surface, #121E1B);

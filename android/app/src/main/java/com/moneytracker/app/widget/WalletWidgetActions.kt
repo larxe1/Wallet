@@ -28,22 +28,6 @@ class TogglePrivacyAction : ActionCallback {
     }
 }
 
-class CycleWalletAction : ActionCallback {
-    override suspend fun onAction(
-        context: Context,
-        glanceId: GlanceId,
-        parameters: ActionParameters
-    ) {
-        val store = WidgetSnapshotStore(context)
-        store.updateSnapshot { current ->
-            val totalSlots = current.cycleCount
-            val nextIdx = if (totalSlots <= 1) 0 else (current.selectedWalletIndex + 1) % totalSlots
-            current.copy(selectedWalletIndex = nextIdx)
-        }
-        WalletGlanceWidget().updateAll(context)
-    }
-}
-
 class RefreshWidgetAction : ActionCallback {
     override suspend fun onAction(
         context: Context,

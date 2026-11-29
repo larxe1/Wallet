@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -20,15 +21,18 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -38,6 +42,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -66,6 +71,7 @@ import com.moneytracker.app.domain.FinanceMath
 import com.moneytracker.app.ui.components.CategoryAveragesList
 import com.moneytracker.app.ui.components.CategoryDonutChart
 import com.moneytracker.app.ui.components.CategoryIcon
+import com.moneytracker.app.ui.components.EmeraldPrimaryButton
 import com.moneytracker.app.ui.components.ExpenseFormSheet
 import com.moneytracker.app.ui.components.IncomeFormSheet
 import com.moneytracker.app.ui.components.KpiStatTile
@@ -74,8 +80,6 @@ import com.moneytracker.app.ui.components.ObsidianSegmentedPill
 import com.moneytracker.app.ui.components.ObsidianSurfaceCard
 import com.moneytracker.app.ui.components.SpendingPaceSparkline
 import com.moneytracker.app.ui.components.TrendBarChart
-import com.moneytracker.app.ui.components.WalletCardStack
-import com.moneytracker.app.ui.components.WalletFilterChips
 import com.moneytracker.app.ui.theme.MonoStyle
 import com.moneytracker.app.ui.theme.ObsidianColors
 import com.moneytracker.app.viewmodel.DashboardChartTab
@@ -86,7 +90,6 @@ import kotlin.math.roundToInt
 @Composable
 fun DashboardScreen(
     viewModel: DashboardViewModel,
-    onNavigateToSettings: () -> Unit,
     onNavigateToRecurring: () -> Unit,
     onNavigateToExpenses: () -> Unit,
     onSnackbar: (String) -> Unit
@@ -95,7 +98,6 @@ fun DashboardScreen(
 
     var showCategoryFilterSheet by remember { mutableStateOf(false) }
     var quickAddType by remember { mutableStateOf<String?>(null) }
-    var quickAddWalletId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         if (state.summary == null && !state.isLoading) {
@@ -112,18 +114,12 @@ fun DashboardScreen(
     }
 
     val summary = state.summary
-    val visibleWallets = remember(summary) {
-        summary?.walletsData?.map { it.wallet }.orEmpty()
-    }
-
     val totalIncome = summary?.totalIncome ?: 0.0
     val totalExpenses = summary?.totalExpenses ?: 0.0
-    val allIncome = summary?.allTotalIncome ?: 0.0
+    val netBalance = summary?.netBalance ?: 0.0
 
-    val incomeBadge = remember(totalIncome, totalExpenses, allIncome, state.selectedWalletId) {
-        if (state.selectedWalletId != "all" && allIncome > 0.0) {
-            "${((totalIncome / allIncome) * 100.0).roundToInt()}% share"
-        } else if (totalIncome > 0.0) {
+    val incomeBadge = remember(totalIncome, totalExpenses) {
+        if (totalIncome > 0.0) {
             val savedPct = (((totalIncome - totalExpenses) / totalIncome) * 100.0).roundToInt()
             if (savedPct >= 0) "+$savedPct% net" else "$savedPct% net"
         } else {
@@ -215,29 +211,17 @@ fun DashboardScreen(
                             onClick = { showCategoryFilterSheet = true }
                         )
                     }
-
-                    if (visibleWallets.isNotEmpty()) {
-                        WalletFilterChips(
-                            wallets = visibleWallets,
-                            selectedWalletId = state.selectedWalletId.takeUnless { it == "all" },
-                            onSelect = { id -> viewModel.setSelectedWallet(id ?: "all") }
-                        )
-                    }
                 }
             }
 
-            // Signature 3D Wallet Card Stack
-            item(key = "wallet_stack") {
-                WalletCardStack(
-                    walletsData = summary?.walletsData.orEmpty(),
-                    selectedWalletId = state.selectedWalletId,
-                    onSelectWallet = { viewModel.setSelectedWallet(it) },
+            // Single Balance Card
+            item(key = "balance_card") {
+                SingleBalanceCard(
+                    balance = netBalance,
+                    totalIncome = totalIncome,
+                    totalExpenses = totalExpenses,
                     isPrivacyMode = state.isPrivacyMode,
-                    onQuickAdd = { type, walletId ->
-                        quickAddWalletId = walletId
-                        quickAddType = type
-                    },
-                    onManageWallets = onNavigateToSettings
+                    onQuickAdd = { type -> quickAddType = type }
                 )
             }
 
@@ -573,7 +557,6 @@ fun DashboardScreen(
             wallets = state.wallets,
             categories = state.categories,
             paymentMethods = state.paymentMethods,
-            defaultWalletId = quickAddWalletId,
             defaultDate = null,
             onDismiss = { quickAddType = null },
             onSave = { walletId, categoryId, paymentMethodId, amount, description, expenseDate, installmentMonths ->
@@ -597,7 +580,6 @@ fun DashboardScreen(
         IncomeFormSheet(
             editingIncome = null,
             wallets = state.wallets,
-            defaultWalletId = quickAddWalletId,
             defaultDate = null,
             onDismiss = { quickAddType = null },
             onSave = { walletId, amount, description, incomeDate ->
@@ -611,6 +593,186 @@ fun DashboardScreen(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun SingleBalanceCard(
+    balance: Double,
+    totalIncome: Double,
+    totalExpenses: Double,
+    isPrivacyMode: Boolean,
+    onQuickAdd: (type: String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = ObsidianColors.JadeElevated,
+        border = BorderStroke(1.dp, ObsidianColors.Hairline)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp)
+                    .background(ObsidianColors.EmeraldPrimary.copy(alpha = 0.85f))
+            )
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(ObsidianColors.EmeraldPrimary)
+                    )
+                    Text(
+                        text = "My Balance",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = ObsidianColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "AVAILABLE BALANCE",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            letterSpacing = 0.8.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = ObsidianColors.TextMuted,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = if (isPrivacyMode) {
+                            "********"
+                        } else {
+                            FinanceMath.formatPhpCurrency(balance)
+                        },
+                        style = MonoStyle.copy(
+                            fontSize = 31.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = (-0.8).sp
+                        ),
+                        color = when {
+                            isPrivacyMode -> ObsidianColors.TextSecondary
+                            balance < 0 -> ObsidianColors.Danger
+                            else -> ObsidianColors.TextPrimary
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                HorizontalDivider(color = ObsidianColors.Hairline, thickness = 1.dp)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "Period Income",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ObsidianColors.TextMuted,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = if (isPrivacyMode) {
+                                "****"
+                            } else {
+                                "+${FinanceMath.formatPhpCurrency(totalIncome)}"
+                            },
+                            style = MonoStyle.copy(
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.EmeraldPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "Period Spent",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ObsidianColors.TextMuted,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = if (isPrivacyMode) {
+                                "****"
+                            } else {
+                                "-${FinanceMath.formatPhpCurrency(totalExpenses)}"
+                            },
+                            style = MonoStyle.copy(
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { onQuickAdd("expense") },
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, ObsidianColors.Danger.copy(alpha = 0.45f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = ObsidianColors.Danger.copy(alpha = 0.10f),
+                            contentColor = ObsidianColors.Danger
+                        ),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Remove,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Expense",
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1
+                        )
+                    }
+
+                    EmeraldPrimaryButton(
+                        text = "Income",
+                        icon = Icons.Rounded.Add,
+                        onClick = { onQuickAdd("income") },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -745,13 +907,9 @@ private fun RecentTxRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            val meta = listOfNotNull(
-                item.walletName.takeIf { it.isNotBlank() },
-                dateLabel.takeIf { it.isNotBlank() }
-            ).joinToString(" · ")
-            if (meta.isNotBlank()) {
+            if (dateLabel.isNotBlank()) {
                 Text(
-                    text = meta,
+                    text = dateLabel,
                     style = MaterialTheme.typography.bodySmall,
                     color = ObsidianColors.TextSecondary,
                     maxLines = 1,

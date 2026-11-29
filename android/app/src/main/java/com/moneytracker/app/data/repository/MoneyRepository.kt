@@ -22,7 +22,6 @@ import com.moneytracker.app.data.model.RecurringTransaction
 import com.moneytracker.app.data.model.RecurringUpdate
 import com.moneytracker.app.data.model.SignUpResult
 import com.moneytracker.app.data.model.Wallet
-import com.moneytracker.app.data.model.WalletInsert
 import com.moneytracker.app.data.model.WidgetSnapshot
 import com.moneytracker.app.data.model.WidgetWalletBalance
 import com.moneytracker.app.data.remote.SupabaseClient
@@ -247,7 +246,6 @@ class MoneyRepository(
         year: Int,
         month: Int,
         timeframe: DashboardTimeframe,
-        selectedWalletId: String? = null,
         excludedCategoryIds: Set<String> = emptySet()
     ): DashboardBundle = coroutineScope {
         val userId = requireUserId()
@@ -276,7 +274,6 @@ class MoneyRepository(
             year = year,
             month = month,
             timeframe = timeframe,
-            selectedWalletId = selectedWalletId,
             excludedCategoryIds = excludedCategoryIds
         )
 
@@ -310,26 +307,6 @@ class MoneyRepository(
     // --- Wallets ---
 
     suspend fun getWallets(): List<Wallet> = supabase.getWallets(requireUserId())
-
-    suspend fun addWallet(name: String, color: String, sortOrder: Int = 0): Wallet {
-        val userId = requireUserId()
-        val created = supabase.insertWallet(
-            WalletInsert(
-                userId = userId,
-                name = name.trim(),
-                color = color,
-                sortOrder = sortOrder,
-                balance = 0.0
-            )
-        )
-        afterMutation()
-        return created
-    }
-
-    suspend fun deleteWallet(id: String) {
-        supabase.deleteWallet(id, requireUserId())
-        afterMutation()
-    }
 
     // --- Categories ---
 
@@ -692,9 +669,8 @@ class MoneyRepository(
         val session = sessionStore.getSession()
         val existing = widgetSnapshotStore.readSnapshot()
 
-        val visibleWallets = wallets
-            .filterNot { FinanceMath.isExcludedFromDashboard(it.name) }
-            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+        val primaryWallet = FinanceMath.primaryWallet(wallets)
+        val visibleWallets = listOfNotNull(primaryWallet)
         val visibleIds = visibleWallets.map { it.id }.toSet()
 
         val incByWallet = mutableMapOf<String, Double>()
@@ -729,12 +705,11 @@ class MoneyRepository(
 
         val totalInc = walletBalances.sumOf { it.totalIncome }
         val totalExp = walletBalances.sumOf { it.totalExpenses }
-        val clampedIdx = existing.selectedWalletIndex.coerceIn(0, walletBalances.size)
 
         val snapshot = WidgetSnapshot(
             isAuthenticated = session != null,
             isPrivacyMasked = existing.isPrivacyMasked,
-            selectedWalletIndex = clampedIdx,
+            selectedWalletIndex = 0,
             wallets = walletBalances,
             totalNetBalance = totalInc - totalExp,
             totalIncome = totalInc,

@@ -18,18 +18,25 @@ import { usePaymentMethods } from '../hooks/usePaymentMethods';
 import { useRecurring } from '../hooks/useRecurring';
 import { useFeedback } from '../context/FeedbackContext';
 import { formatCurrency, parseLocalDate, formatDate } from '../utils/format';
+import {
+  LEDGER_START_MONTH,
+  LEDGER_START_YEAR,
+  clampToLedgerStart,
+} from '../utils/ledgerStart';
 import CalendarView from '../components/CalendarView';
 import ExpenseForm from '../components/ExpenseForm';
 import IncomeForm from '../components/IncomeForm';
 import MonthSelector from '../components/MonthSelector';
-import WalletFilter from '../components/WalletFilter';
 import './Calendar.css';
 
 const Calendar = () => {
   const currentDate = new Date();
-  const [selectedMonth, setSelectedMonth] = useState(currentDate.getMonth());
-  const [selectedYear, setSelectedYear] = useState(currentDate.getFullYear());
-  const [selectedWalletId, setSelectedWalletId] = useState(null);
+  const initialPeriod = clampToLedgerStart(
+    currentDate.getMonth(),
+    currentDate.getFullYear()
+  );
+  const [selectedMonth, setSelectedMonth] = useState(initialPeriod.month);
+  const [selectedYear, setSelectedYear] = useState(initialPeriod.year);
   const [selectedDate, setSelectedDate] = useState(null);
 
   const [showExpenseForm, setShowExpenseForm] = useState(false);
@@ -56,16 +63,6 @@ const Calendar = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [selectedDate, showExpenseForm, showIncomeForm]);
 
-  const filteredExpenses = useMemo(
-    () => expenses.filter((e) => !selectedWalletId || e.wallet_id === selectedWalletId),
-    [expenses, selectedWalletId]
-  );
-
-  const filteredIncome = useMemo(
-    () => income.filter((i) => !selectedWalletId || i.wallet_id === selectedWalletId),
-    [income, selectedWalletId]
-  );
-
   const { projectedExpenses, projectedIncome } = useMemo(() => {
     const daysInMonth = new Date(selectedYear, selectedMonth + 1, 0).getDate();
     const monthStart = new Date(selectedYear, selectedMonth, 1);
@@ -73,7 +70,7 @@ const Calendar = () => {
     const projInc = [];
 
     recurring
-      .filter((r) => r.is_active && (!selectedWalletId || r.wallet_id === selectedWalletId))
+      .filter((r) => r.is_active)
       .forEach((r) => {
         const type = r.frequency_type || 'monthly';
         const occurrences = [];
@@ -116,16 +113,16 @@ const Calendar = () => {
       });
 
     return { projectedExpenses: projExp, projectedIncome: projInc };
-  }, [recurring, selectedWalletId, selectedMonth, selectedYear]);
+  }, [recurring, selectedMonth, selectedYear]);
 
   const allExpenses = useMemo(
-    () => [...filteredExpenses, ...projectedExpenses],
-    [filteredExpenses, projectedExpenses]
+    () => [...expenses, ...projectedExpenses],
+    [expenses, projectedExpenses]
   );
 
   const allIncome = useMemo(
-    () => [...filteredIncome, ...projectedIncome],
-    [filteredIncome, projectedIncome]
+    () => [...income, ...projectedIncome],
+    [income, projectedIncome]
   );
 
   const selectedDateObj = useMemo(
@@ -202,42 +199,34 @@ const Calendar = () => {
           <MonthSelector
             month={selectedMonth}
             year={selectedYear}
-            minMonth={7}
-            minYear={2026}
+            minMonth={LEDGER_START_MONTH}
+            minYear={LEDGER_START_YEAR}
             onChange={(m, y) => {
               setSelectedMonth(m);
               setSelectedYear(y);
             }}
           />
+
+          <div className="calendar-page-actions">
+            <button
+              type="button"
+              className="cal-action-btn cal-action-btn--expense"
+              onClick={() => setShowExpenseForm(true)}
+            >
+              <Plus size={15} strokeWidth={2.4} aria-hidden="true" />
+              <span>Expense</span>
+            </button>
+            <button
+              type="button"
+              className="cal-action-btn cal-action-btn--income"
+              onClick={() => setShowIncomeForm(true)}
+            >
+              <Plus size={15} strokeWidth={2.4} aria-hidden="true" />
+              <span>Income</span>
+            </button>
+          </div>
         </div>
       </header>
-
-      <section className="calendar-page-filters" aria-label="Calendar filters and actions">
-        <WalletFilter
-          wallets={wallets}
-          selectedWalletId={selectedWalletId}
-          onChange={setSelectedWalletId}
-        />
-
-        <div className="calendar-page-actions">
-          <button
-            type="button"
-            className="cal-action-btn cal-action-btn--expense"
-            onClick={() => setShowExpenseForm(true)}
-          >
-            <Plus size={15} strokeWidth={2.4} aria-hidden="true" />
-            <span>Expense</span>
-          </button>
-          <button
-            type="button"
-            className="cal-action-btn cal-action-btn--income"
-            onClick={() => setShowIncomeForm(true)}
-          >
-            <Plus size={15} strokeWidth={2.4} aria-hidden="true" />
-            <span>Income</span>
-          </button>
-        </div>
-      </section>
 
       <div className="calendar-page-layout">
         <div className="calendar-page-main">
@@ -336,15 +325,14 @@ const Calendar = () => {
                           </span>
                           <div className="cal-tx-text">
                             <span className="cal-tx-desc">{inc.description || 'Income'}</span>
-                            <div className="cal-tx-sub">
-                              {inc.wallets?.name && <span>{inc.wallets.name}</span>}
-                              {inc.isProjected && (
+                            {inc.isProjected && (
+                              <div className="cal-tx-sub">
                                 <span className="cal-projected-pill">
                                   <Repeat size={10} aria-hidden="true" />
                                   Recurring
                                 </span>
-                              )}
-                            </div>
+                              </div>
+                            )}
                           </div>
                         </div>
 
@@ -431,7 +419,6 @@ const Calendar = () => {
       <ExpenseForm
         isOpen={showExpenseForm}
         defaultDate={selectedDate || undefined}
-        defaultWalletId={selectedWalletId || undefined}
         onClose={() => setShowExpenseForm(false)}
         onSave={async (data) => {
           if (data.is_installment && data.installment_months > 1) {
@@ -473,7 +460,6 @@ const Calendar = () => {
       <IncomeForm
         isOpen={showIncomeForm}
         defaultDate={selectedDate || undefined}
-        defaultWalletId={selectedWalletId || undefined}
         onClose={() => setShowIncomeForm(false)}
         onSave={async (data) => {
           const res = await addIncome(data);

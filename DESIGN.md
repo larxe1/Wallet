@@ -93,7 +93,7 @@ components:
 
 **Creative North Star: "The Obsidian Ledger"**
 
-Money Tracker is an executive dark-emerald personal finance workspace designed to feel calm, tactile, and immediately scannable across multi-wallet balances, cashflow trends, and daily transaction schedules. Instead of flat dark voids or decorative glassmorphism stacked inside glassmorphism, the system separates **sculpted solid dark-jade surfaces** for persistent data from **translucent frosted overlays** reserved strictly for floating navigation rails, top command search, modal dialogs, toast notifications, and the overlapping wallet transactions tray.
+Money Tracker is an executive dark-emerald personal finance workspace designed to feel calm, tactile, and immediately scannable across balance summaries, cashflow trends, and daily transaction schedules. Instead of flat dark voids or decorative glassmorphism stacked inside glassmorphism, the system separates **sculpted solid dark-jade surfaces** for persistent data from **translucent frosted overlays** reserved strictly for floating navigation rails, top command search, modal dialogs, toast notifications, and the overlapping transactions tray.
 
 Motion and responsiveness operate as quiet structural feedback rather than spectacle. Route switches leverage the browser View Transitions API (`document.startViewTransition`) when available, interactive segmented controls and active rail tabs glide via Motion shared `layoutId` spring pills, numeric KPIs interpolate smoothly through `AnimatedNumber`, and every transition honors `prefers-reduced-motion: reduce` across CSS, Motion (`<MotionConfig reducedMotion="user">`), and `::view-transition-*` pseudo-elements.
 
@@ -108,7 +108,7 @@ Motion and responsiveness operate as quiet structural feedback rather than spect
 The palette pairs deep obsidian-emerald surfaces with luminous mint-emerald primary actions, electric violet analytical focus states, and chartreuse lime accents.
 
 ### Primary
-- **Emerald Primary / Bright / Mid / Deep** (`emerald-primary`, `emerald-bright`, `emerald-mid`, `emerald-deep`): Drives primary CTAs, active rail and filter pills, positive income trends, focus rings (`:focus-visible` 2px outline and `accent-color`), and the front card mesh gradient of the Wallet Card Stack. Perceptual gradients (`--grad-emerald` and `--grad-emerald-pill`) transition cleanly across these stops using `var(--in-oklab)`.
+- **Emerald Primary / Bright / Mid / Deep** (`emerald-primary`, `emerald-bright`, `emerald-mid`, `emerald-deep`): Drives primary CTAs, active rail and filter pills, positive income trends, focus rings (`:focus-visible` 2px outline and `accent-color`), and the mesh gradient of the primary Balance Card. Perceptual gradients (`--grad-emerald` and `--grad-emerald-pill`) transition cleanly across these stops using `var(--in-oklab)`.
 
 ### Secondary
 - **Electric Violet & Violet Deep** (`electric-violet`, `violet-deep`): Reserved for analytical emphasis—the active/hovered bar highlight in `TrendChart`, expense-share pills on KPI cards, debit payment badges, and the top donut slice in `CategoryPieChart`.
@@ -138,7 +138,7 @@ The palette pairs deep obsidian-emerald surfaces with luminous mint-emerald prim
 ### Hierarchy
 - **Display** (`800`, `1.5rem–1.75rem`, line-height `1.15`, tracking `-0.03em`): Top-level page titles (`My Dashboard`, `Money Tracker` login heading).
 - **Headline** (`700`, `1.25rem`, line-height `1.25`, tracking `-0.025em`): Section and modal headers (`Release Notes`, `ExpenseForm`, `IncomeForm`).
-- **Title** (`700`, `1.05rem`, line-height `1.3`, tracking `-0.02em`): Card headers (`Cashflow & Spending`, `Category Breakdown`, `My Wallets`).
+- **Title** (`700`, `1.05rem`, line-height `1.3`, tracking `-0.02em`): Card headers (`Cashflow & Spending`, `Category Breakdown`, `My Balance`).
 - **Body** (`400–600`, `0.875rem–0.925rem`, line-height `1.5`): Descriptions, form labels, ledger entries, and navigation tooltips (`text-wrap: balance` applied to headings).
 - **Monospace / Tabular** (`500–600`, `0.8rem–1.35rem`, `font-variant-numeric: tabular-nums`): Currency amounts (`₱`), ledger columns, calculator display, axis ticks, and release version tags.
 
@@ -153,10 +153,10 @@ Money Tracker uses a persistent floating navigation shell enclosing responsive s
 
 - **Desktop Navigation Rail (`>= 900px`):** Fixed slim left floating icon rail (`76px` wide, inset `16px` from top/left/bottom) dividing primary workspace destinations (`Dashboard`, `Expenses`, `Income`, `Calendar`, `Recurring`) from utility controls (`Settings`, `Release Notes`) and bottom `Sign Out`. Content reserves `margin-left: 108px` and centers inside a `1480px` max-width container.
 - **Top Header Bar:** Three-zone grid (`auto minmax(260px, 470px) auto`) anchored above `<Outlet />`:
-  - *Left:* Geometric emerald SVG brand mark, `Money Tracker` wordmark, and clickable `v1.1.0` changelog trigger pill.
+  - *Left:* Geometric emerald SVG brand mark, `Money Tracker` wordmark, and clickable `v1.3.0` changelog trigger pill.
   - *Center:* Global Quick Search pill (`Ctrl K` / `/` shortcut) querying pages and current-month transactions.
   - *Right:* Email-derived greeting pill (`Hi, <Name>`) + gradient monogram avatar (plus compact mobile sign-out button below `900px`).
-- **Dashboard Executive Grid:** Two-column desktop grid (`minmax(0, 1fr) 380px`, `24px` gap) pairing left analytical controls (header bar, wallet pill filter, primary chart card, and `1.15fr / 0.85fr` bottom split for donut chart + stacked Income/Expense KPIs) with the right-hand `My Wallets` 3D stacked deck, overlapping frosted Transactions tray, and 2-column mini insight widgets (`Recurring` + `Spending Pace`).
+- **Dashboard Executive Grid:** Two-column desktop grid (`minmax(0, 1fr) 380px`, `24px` gap) pairing left analytical controls (header bar, primary chart card, and `1.15fr / 0.85fr` bottom split for donut chart + stacked Income/Expense KPIs) with the right-hand `My Balance` card, overlapping frosted Transactions tray, and 2-column mini insight widgets (`Recurring` + `Spending Pace`).
 - **Mobile & Tablet Adaptation (`< 900px` / `< 768px`):**
   - Left rail transforms into a fixed bottom floating dock bar (`height: 64px`, `12px` inset) with `96px` bottom content padding so dock controls never obscure ledger totals.
   - Top bar wraps cleanly into two rows below `720px` (brand + user on row 1, full-width quick search on row 2).
@@ -169,7 +169,7 @@ Depth uses a strict two-tier separation: **solid tonal layering** for resting su
 ### Shadow Vocabulary
 - **Subtle Rest (`--shadow-sm`):** `0 2px 6px rgba(0, 0, 0, 0.28)` — compact pills, top bar container, and chips.
 - **Card Surface (`--shadow-md` + specular):** `0 10px 24px -6px rgba(0, 0, 0, 0.46), 0 4px 10px -2px rgba(0, 0, 0, 0.3)` plus `inset 0 1px 0 rgba(255, 255, 255, 0.06)` — analytical cards, tables, and KPI panels.
-- **Floating & Top-Layer (`--shadow-lg` + glass blur):** `0 22px 48px -12px rgba(0, 0, 0, 0.62), 0 8px 18px -4px rgba(0, 0, 0, 0.36)` with `backdrop-filter: blur(20px–22px)` — left navigation rail, search dropdown, modals, native `<dialog>` prompts, toast stack, and the overlapping wallet transactions tray.
+- **Floating & Top-Layer (`--shadow-lg` + glass blur):** `0 22px 48px -12px rgba(0, 0, 0, 0.62), 0 8px 18px -4px rgba(0, 0, 0, 0.36)` with `backdrop-filter: blur(20px–22px)` — left navigation rail, search dropdown, modals, native `<dialog>` prompts, toast stack, and the overlapping transactions tray.
 
 ### Named Rules
 **The Grounded Card Rule.** Resting cards never jump vertically (`translateY`) on hover or float indefinitely with idle keyframe loops; hover feedback adjusts border luminosity cleanly.
@@ -178,7 +178,7 @@ Depth uses a strict two-tier separation: **solid tonal layering** for resting su
 
 ## Shapes
 
-- **Radius Ladder:** Inputs and standard buttons use `10px`; inner icon badges, calculator keys, and segmented thumbs use `10px–14px`; cards and floating panels step up to `20px–24px`; floating rail containers use `26px`; toggles, wallet filters, search bar, and status tags use full capsule pills (`9999px`).
+- **Radius Ladder:** Inputs and standard buttons use `10px`; inner icon badges, calculator keys, and segmented thumbs use `10px–14px`; cards and floating panels step up to `20px–24px`; floating rail containers use `26px`; toggles, search bar, and status tags use full capsule pills (`9999px`).
 - **Brand & Icon Geometry:** The `Money Tracker` mark is a geometric emerald-gradient rounded square carrying an ascending angular pulse line ending in a chartreuse-lime vertex node. All UI icons derive from `lucide-react` at consistent `1.85–2.25` stroke weights.
 - **Data Visualization Shapes:** `TrendChart` bars feature rounded top caps (`topRadius: 10`, `bottomRadius: 4`) with diagonal SVG `<pattern id="hatched-bar">` fills for inactive periods and solid violet gradients for the focused period; `CategoryPieChart` uses rounded donut segments (`cornerRadius: 10`, `paddingAngle: 5`).
 
@@ -190,14 +190,14 @@ Depth uses a strict two-tier separation: **solid tonal layering** for resting su
 - **Danger:** Solid `--accent-danger` with high-contrast white label for confirmed deletions.
 
 ### Chips, Toggles & Filters
-- **Segmented Pill Switches:** Capsule wells (`--bg-canvas` or `--bg-surface`) housing animated `motion.span` `layoutId` indicator thumbs (Login Sign-In/Create Account, Dashboard Monthly/Annual & chart view tabs, Recurring type/frequency toggles, WalletFilter chips).
+- **Segmented Pill Switches:** Capsule wells (`--bg-canvas` or `--bg-surface`) housing animated `motion.span` `layoutId` indicator thumbs (Login Sign-In/Create Account, Dashboard Monthly/Annual & chart view tabs, Recurring type/frequency toggles).
 - **Accessible Switches:** Real `<button role="switch" aria-checked>` controls with animated thumb translation for Recurring active/paused state and Expense installment splitting.
 - **Dropdown Popovers:** `MonthSelector` and `MultiSelectDropdown` render frosted elevated popovers with `AnimatePresence`, Escape/click-outside dismissal, and `aria-expanded` attributes.
 
-### Cards & Signature Wallet Deck
+### Cards & Balance Card
 - **Sculpted Surface Card (`.surface-card`):** `20px` radius, `#121E1B` solid fill, `1px` `rgba(255,255,255,0.07)` border, inner specular top highlight.
-- **Wallet Card Stack (`WalletCardStack` + `BalanceCard`):** 3D fanned vertical deck (`224px` card height, `22px` radius) featuring a luminous radial/linear emerald mesh front card with decorative light-wave SVG, net balance (`AnimatedNumber` honoring default privacy masking `••••••`), circular white `+` quick-add trigger, and interactive stacked cards behind that spring to the front on click or prev/next cycling.
-- **Overlapping Transactions Tray:** Positioned seamlessly over the lower margin of the front wallet card using `rgba(18, 32, 28, 0.72)` frosted glass (`blur(22px)`) and top specular highlight.
+- **Balance Card (`BalanceCard`):** Signature emerald-mesh card (`224px` height, `22px` radius) featuring decorative light-wave SVG, net balance (`AnimatedNumber` honoring default privacy masking `••••••`), inflow/outflow summary, and circular white `+` quick-add trigger.
+- **Overlapping Transactions Tray:** Positioned seamlessly over the lower margin of the Balance Card using `rgba(18, 32, 28, 0.72)` frosted glass (`blur(22px)`) and top specular highlight.
 
 ### Inputs & Native Browser Integration
 - **Form Fields:** Deep `#09110F` well (`10px` radius), subtle border, crisp emerald focus ring (`box-shadow: 0 0 0 3px rgba(40, 201, 145, 0.16)` + `:focus-visible` `2px` outline), and native `:user-invalid` / `:user-valid` feedback states (explicitly excluding `range`, `checkbox`, and `radio` inputs).

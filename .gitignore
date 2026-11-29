@@ -31,3 +31,6 @@ android/*.iml
 *.keystore
 *.apk
 *.aab
+
+# Local database archive exports
+archive/

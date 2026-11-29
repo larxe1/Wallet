@@ -25,16 +25,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalance
-import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddToHomeScreen
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -72,8 +69,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -82,14 +77,11 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.moneytracker.app.data.model.Category
 import com.moneytracker.app.data.model.PaymentMethod
-import com.moneytracker.app.data.model.Wallet
-import com.moneytracker.app.domain.FinanceMath
 import com.moneytracker.app.ui.components.CATEGORY_ICON_OPTIONS
 import com.moneytracker.app.ui.components.CategoryIcon
 import com.moneytracker.app.ui.components.ConfirmDeleteDialog
 import com.moneytracker.app.ui.components.EmeraldPrimaryButton
 import com.moneytracker.app.ui.components.ObsidianSurfaceCard
-import com.moneytracker.app.ui.components.parseHexColor
 import com.moneytracker.app.ui.theme.MonoStyle
 import com.moneytracker.app.ui.theme.ObsidianColors
 import com.moneytracker.app.viewmodel.SettingsViewModel
@@ -108,9 +100,6 @@ fun SettingsScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
-    var newWalletName by remember { mutableStateOf("") }
-    var newWalletColor by remember { mutableStateOf(FinanceMath.WALLET_COLOR_PRESETS.first().first) }
-
     var pmType by remember { mutableStateOf("credit") }
     var pmBank by remember { mutableStateOf("") }
     var pmNetwork by remember { mutableStateOf("Visa") }
@@ -118,7 +107,6 @@ fun SettingsScreen(
 
     var showCategorySheet by remember { mutableStateOf(false) }
 
-    var pendingDeleteWallet by remember { mutableStateOf<Wallet?>(null) }
     var pendingDeletePm by remember { mutableStateOf<PaymentMethod?>(null) }
     var pendingDeleteCategory by remember { mutableStateOf<Category?>(null) }
 
@@ -203,159 +191,7 @@ fun SettingsScreen(
             }
         }
 
-        // 2. Wallets
-        item {
-            SectionHeader(
-                icon = Icons.Rounded.AccountBalanceWallet,
-                tint = ObsidianColors.EmeraldPrimary,
-                title = "Wallets",
-                count = state.wallets.size
-            )
-        }
-
-        item {
-            ObsidianSurfaceCard(modifier = Modifier.fillMaxWidth()) {
-                if (state.wallets.isEmpty()) {
-                    Text(
-                        text = "No wallets yet.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = ObsidianColors.TextMuted
-                    )
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        state.wallets.forEach { wallet ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(ObsidianColors.JadeElevated)
-                                    .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(12.dp)
-                                        .clip(CircleShape)
-                                        .background(parseHexColor(wallet.color))
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Text(
-                                    text = wallet.name,
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                    color = ObsidianColors.TextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (wallet.isDefault) {
-                                    Surface(
-                                        color = ObsidianColors.EmeraldPrimary.copy(alpha = 0.16f),
-                                        shape = RoundedCornerShape(8.dp),
-                                        modifier = Modifier.padding(end = 8.dp)
-                                    ) {
-                                        Text(
-                                            text = "Default",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = ObsidianColors.EmeraldPrimary,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                            maxLines = 1
-                                        )
-                                    }
-                                } else {
-                                    IconButton(
-                                        onClick = { pendingDeleteWallet = wallet },
-                                        modifier = Modifier.size(48.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.DeleteOutline,
-                                            contentDescription = "Delete wallet ${wallet.name}",
-                                            tint = ObsidianColors.Danger,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(12.dp))
-                HorizontalDivider(color = ObsidianColors.Hairline)
-                Spacer(modifier = Modifier.height(12.dp))
-
-                // 7 Wallet Color Swatches
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FinanceMath.WALLET_COLOR_PRESETS.forEach { (hex, label) ->
-                        val isSelected = newWalletColor.equals(hex, ignoreCase = true)
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .clickable { newWalletColor = hex }
-                                .semantics { contentDescription = "Select $label color" },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(30.dp)
-                                    .clip(CircleShape)
-                                    .background(parseHexColor(hex))
-                                    .border(
-                                        width = if (isSelected) 2.dp else 0.dp,
-                                        color = if (isSelected) ObsidianColors.TextPrimary else Color.Transparent,
-                                        shape = CircleShape
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (isSelected) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = null,
-                                        tint = ObsidianColors.TextOnAccent,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedTextField(
-                        value = newWalletName,
-                        onValueChange = { newWalletName = it },
-                        placeholder = { Text("New wallet name", color = ObsidianColors.TextMuted) },
-                        singleLine = true,
-                        colors = fieldColors,
-                        modifier = Modifier.weight(1f)
-                    )
-                    EmeraldPrimaryButton(
-                        text = "Add",
-                        icon = Icons.Rounded.Add,
-                        onClick = {
-                            val trimmed = newWalletName.trim()
-                            viewModel.addWallet(trimmed, newWalletColor)
-                            if (trimmed.isNotEmpty()) {
-                                newWalletName = ""
-                            }
-                        }
-                    )
-                }
-            }
-        }
-
-        // 3. Payment Methods
+        // 2. Payment Methods
         item {
             SectionHeader(
                 icon = Icons.Rounded.CreditCard,
@@ -628,18 +464,6 @@ fun SettingsScreen(
                 viewModel.addCategory(name, icon)
                 showCategorySheet = false
             }
-        )
-    }
-
-    pendingDeleteWallet?.let { w ->
-        ConfirmDeleteDialog(
-            title = "Delete Wallet",
-            message = "Remove wallet \"${w.name}\"?",
-            onConfirm = {
-                viewModel.deleteWallet(w)
-                pendingDeleteWallet = null
-            },
-            onDismiss = { pendingDeleteWallet = null }
         )
     }
 

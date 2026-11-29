@@ -3,6 +3,7 @@ import { format } from 'date-fns';
 import { motion, AnimatePresence } from 'motion/react';
 import { X, ArrowDownRight, ArrowUpRight, Calendar, Repeat } from 'lucide-react';
 import { parseLocalDate } from '../utils/format';
+import { getPrimaryWalletId } from '../utils/ledgerStart';
 import './RecurringForm.css';
 
 const RecurringForm = ({
@@ -18,7 +19,6 @@ const RecurringForm = ({
   const titleId = `rec-modal-title-${uid}`;
   const amountId = `rec-amount-${uid}`;
   const descId = `rec-desc-${uid}`;
-  const walletFieldId = `rec-wallet-${uid}`;
   const methodFieldId = `rec-method-${uid}`;
   const categoryFieldId = `rec-category-${uid}`;
   const statusSwitchId = `rec-status-${uid}`;
@@ -28,6 +28,7 @@ const RecurringForm = ({
   const [amount, setAmount] = useState('');
   const [description, setDescription] = useState('');
   const [walletId, setWalletId] = useState('');
+  const [walletError, setWalletError] = useState('');
   const [categoryId, setCategoryId] = useState('');
   const [paymentMethodId, setPaymentMethodId] = useState('');
   const [dayOfMonth, setDayOfMonth] = useState(1);
@@ -38,12 +39,15 @@ const RecurringForm = ({
   const [intervalDays, setIntervalDays] = useState(30);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      setWalletError('');
+      return;
+    }
 
     if (recurring) {
       setAmount(recurring.amount !== undefined && recurring.amount !== null ? String(recurring.amount) : '');
       setDescription(recurring.description || '');
-      setWalletId(recurring.wallet_id || (wallets.length > 0 ? wallets[0].id : ''));
+      setWalletId(recurring.wallet_id || '');
       setCategoryId(recurring.category_id || (categories.length > 0 ? categories[0].id : ''));
       setPaymentMethodId(recurring.payment_method_id || (paymentMethods.length > 0 ? paymentMethods[0].id : ''));
       setDayOfMonth(recurring.day_of_month || 1);
@@ -57,7 +61,7 @@ const RecurringForm = ({
     } else {
       setAmount('');
       setDescription('');
-      setWalletId(wallets.length > 0 ? wallets[0].id : '');
+      setWalletId(getPrimaryWalletId(wallets) || '');
       setCategoryId(categories.length > 0 ? categories[0].id : '');
       setPaymentMethodId(paymentMethods.length > 0 ? paymentMethods[0].id : '');
       setDayOfMonth(1);
@@ -67,6 +71,7 @@ const RecurringForm = ({
       setStartDate(format(new Date(), 'yyyy-MM-dd'));
       setIntervalDays(30);
     }
+    setWalletError('');
   }, [recurring, wallets, categories, paymentMethods, isOpen]);
 
   useEffect(() => {
@@ -85,11 +90,18 @@ const RecurringForm = ({
     const numericAmount = Number(amount);
     if (!numericAmount || numericAmount <= 0) return;
 
+    const resolvedWalletId = recurring ? recurring.wallet_id : (walletId || getPrimaryWalletId(wallets));
+    if (!resolvedWalletId) {
+      setWalletError('No active wallet is available. Please refresh and try again.');
+      return;
+    }
+    setWalletError('');
+
     onSave({
       type,
       amount: numericAmount,
       description,
-      wallet_id: walletId,
+      wallet_id: resolvedWalletId,
       category_id: type === 'income' ? null : categoryId,
       payment_method_id: type === 'income' ? null : paymentMethodId,
       frequency_type: frequencyType,
@@ -206,23 +218,8 @@ const RecurringForm = ({
                 />
               </div>
 
-              <div className="ww-rec-row">
-                <div className={`ww-rec-field ${type === 'income' ? 'full-span' : ''}`}>
-                  <label htmlFor={walletFieldId}>Wallet</label>
-                  <select
-                    id={walletFieldId}
-                    value={walletId}
-                    onChange={(e) => setWalletId(e.target.value)}
-                    required
-                  >
-                    <option value="" disabled>Select Wallet</option>
-                    {wallets.map((w) => (
-                      <option key={w.id} value={w.id}>{w.name}</option>
-                    ))}
-                  </select>
-                </div>
-
-                {type === 'expense' && (
+              {type === 'expense' && (
+                <div className="ww-rec-row">
                   <div className="ww-rec-field">
                     <label htmlFor={methodFieldId}>Payment Method</label>
                     <select
@@ -237,11 +234,7 @@ const RecurringForm = ({
                       ))}
                     </select>
                   </div>
-                )}
-              </div>
 
-              <div className="ww-rec-row">
-                {type === 'expense' && (
                   <div className="ww-rec-field">
                     <label htmlFor={categoryFieldId}>Category</label>
                     <select
@@ -256,29 +249,29 @@ const RecurringForm = ({
                       ))}
                     </select>
                   </div>
-                )}
+                </div>
+              )}
 
-                <div className={`ww-rec-field ${type === 'income' ? 'full-span' : ''}`}>
-                  <label htmlFor={statusSwitchId}>Status</label>
-                  <div className="ww-rec-status-box">
-                    <button
-                      id={statusSwitchId}
-                      type="button"
-                      role="switch"
-                      aria-checked={isActive}
-                      className={`ww-rec-switch ${isActive ? 'active' : ''}`}
-                      onClick={() => setIsActive((prev) => !prev)}
-                    >
-                      <motion.span
-                        className="ww-rec-switch-thumb"
-                        layout
-                        transition={{ type: 'spring', stiffness: 520, damping: 34 }}
-                      />
-                    </button>
-                    <span className={`ww-rec-status-text ${isActive ? 'active' : ''}`}>
-                      {isActive ? 'Active' : 'Paused'}
-                    </span>
-                  </div>
+              <div className="ww-rec-field">
+                <label htmlFor={statusSwitchId}>Status</label>
+                <div className="ww-rec-status-box">
+                  <button
+                    id={statusSwitchId}
+                    type="button"
+                    role="switch"
+                    aria-checked={isActive}
+                    className={`ww-rec-switch ${isActive ? 'active' : ''}`}
+                    onClick={() => setIsActive((prev) => !prev)}
+                  >
+                    <motion.span
+                      className="ww-rec-switch-thumb"
+                      layout
+                      transition={{ type: 'spring', stiffness: 520, damping: 34 }}
+                    />
+                  </button>
+                  <span className={`ww-rec-status-text ${isActive ? 'active' : ''}`}>
+                    {isActive ? 'Active' : 'Paused'}
+                  </span>
                 </div>
               </div>
 
@@ -361,6 +354,12 @@ const RecurringForm = ({
                     />
                   </div>
                 </div>
+              )}
+
+              {walletError && (
+                <p className="ww-rec-error" role="alert">
+                  {walletError}
+                </p>
               )}
 
               <div className="ww-rec-actions">

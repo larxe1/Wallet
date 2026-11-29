@@ -52,7 +52,7 @@ class WidgetSnapshotStore(private val context: Context) {
 
     private fun decodeOrDefault(raw: String?): WidgetSnapshot {
         if (raw.isNullOrBlank()) return WidgetSnapshot(isPrivacyMasked = true)
-        return runCatching { json.decodeFromString<WidgetSnapshot>(raw) }
+        return runCatching { json.decodeFromString<WidgetSnapshot>(raw).copy(selectedWalletIndex = 0) }
             .getOrDefault(WidgetSnapshot(isPrivacyMasked = true))
     }
 

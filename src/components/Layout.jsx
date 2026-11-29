@@ -20,15 +20,16 @@ import { useAuth } from '../context/AuthContext';
 import { useExpenses } from '../hooks/useExpenses';
 import { useIncome } from '../hooks/useIncome';
 import { formatCurrency, formatDate } from '../utils/format';
+import { clampToLedgerStart } from '../utils/ledgerStart';
 import './Layout.css';
 
 const QUICK_PAGES = [
-  { path: '/dashboard', label: 'Dashboard', hint: 'Overview & wallets', icon: LayoutGrid },
+  { path: '/dashboard', label: 'Dashboard', hint: 'Overview & balance', icon: LayoutGrid },
   { path: '/expenses', label: 'Expenses', hint: 'Spending ledger', icon: Receipt },
   { path: '/income', label: 'Income', hint: 'Earnings ledger', icon: TrendingUp },
   { path: '/calendar', label: 'Calendar', hint: 'Daily schedule & projections', icon: CalendarDays },
   { path: '/recurring', label: 'Recurring', hint: 'Automated rules', icon: Repeat },
-  { path: '/settings', label: 'Settings', hint: 'Wallets, cards & categories', icon: SlidersHorizontal },
+  { path: '/settings', label: 'Settings', hint: 'Cards & categories', icon: SlidersHorizontal },
 ];
 
 function deriveGreetingName(email) {
@@ -52,8 +53,10 @@ const Layout = () => {
   const location = useLocation();
 
   const now = useMemo(() => new Date(), []);
-  const currentMonth = now.getMonth();
-  const currentYear = now.getFullYear();
+  const { month: currentMonth, year: currentYear } = useMemo(
+    () => clampToLedgerStart(now.getMonth(), now.getFullYear()),
+    [now]
+  );
 
   const { expenses, fetchExpenses } = useExpenses(currentMonth, currentYear);
   const { income, fetchIncome } = useIncome(currentMonth, currentYear);
@@ -142,7 +145,7 @@ const Layout = () => {
         id: `exp-${e.id}`,
         kind: 'expense',
         title: e.description || e.categories?.name || 'Expense',
-        subtitle: `${e.categories?.name || 'Uncategorized'} • ${e.wallets?.name || 'Wallet'}`,
+        subtitle: e.categories?.name || 'Uncategorized',
         iconText: e.categories?.icon || null,
         date: e.expense_date,
         amount: e.amount,
@@ -152,11 +155,11 @@ const Layout = () => {
         id: `inc-${inc.id}`,
         kind: 'income',
         title: inc.description || 'Income',
-        subtitle: `Income • ${inc.wallets?.name || 'Wallet'}`,
+        subtitle: 'Income',
         iconText: null,
         date: inc.income_date,
         amount: inc.amount,
-        targetPath: `/income?q=${encodeURIComponent(inc.description || inc.wallets?.name || '')}`,
+        targetPath: `/income?q=${encodeURIComponent(inc.description || '')}`,
       })),
     ].sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
 
@@ -258,9 +261,9 @@ const Layout = () => {
                 className="topbar-version-pill tabular-nums"
                 onClick={() => setIsChangelogOpen(true)}
                 title="View release notes"
-                aria-label="Version 1.1.0 release notes"
+                aria-label="Version 1.3.0 release notes"
               >
-                v1.1.0
+                v1.3.0
               </button>
             </div>
 

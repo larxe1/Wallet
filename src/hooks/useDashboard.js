@@ -27,23 +27,22 @@ export const useDashboard = () => {
       // 2. Fetch wallets FIRST and initialize our byWallet structure
       const { data: rawWallets, error: walError } = await supabase
         .from('wallets')
-        .select('id, name, color')
-        .eq('user_id', user.id);
+        .select('id, name, color, sort_order')
+        .eq('user_id', user.id)
+        .order('sort_order', { ascending: true });
         
       if (walError) throw walError;
       
       const byWallet = {};
       (rawWallets || []).forEach(w => {
-         if (w.name.toLowerCase() !== 'alex') {
-             byWallet[w.id] = {
-                 wallet: w,
-                 expenses: [],
-                 trendData: [],
-                 averages: [],
-                 totalIncome: 0,
-                 totalExpenses: 0
-             };
-         }
+        byWallet[w.id] = {
+          wallet: w,
+          expenses: [],
+          trendData: [],
+          averages: [],
+          totalIncome: 0,
+          totalExpenses: 0
+        };
       });
 
       // 3. Fetch expenses for the timeframe
@@ -67,7 +66,7 @@ export const useDashboard = () => {
       // Aggregate expenses by category for each wallet
       const expAggByWallet = {};
       (rawExpenses || []).forEach(exp => {
-        if (!byWallet[exp.wallet_id]) return; // Skip if wallet is filtered out (like Alex)
+        if (!byWallet[exp.wallet_id]) return;
         const key = `${exp.wallet_id}-${exp.category_id}`;
         if (!expAggByWallet[key]) {
           expAggByWallet[key] = {
@@ -225,7 +224,9 @@ export const useDashboard = () => {
       }
 
       setData({
-        walletsData: Object.values(byWallet).sort((a, b) => a.wallet.name.localeCompare(b.wallet.name))
+        walletsData: Object.values(byWallet).sort(
+          (a, b) => (a.wallet.sort_order ?? 0) - (b.wallet.sort_order ?? 0) || a.wallet.name.localeCompare(b.wallet.name)
+        )
       });
 
     } catch (err) {

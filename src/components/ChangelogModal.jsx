@@ -5,6 +5,14 @@ import './ChangelogModal.css';
 
 const CHANGELOG = [
   {
+    version: 'v1.3.0',
+    date: '2026-11-29',
+    changes: [
+      'Switched to single-wallet mode across Dashboard, ledgers, forms, and Settings',
+      'Archived Aug–Nov 2026 transaction history; ledger navigation starts December 2026',
+    ],
+  },
+  {
     version: 'v1.1.0',
     date: '2026-08-09',
     changes: [

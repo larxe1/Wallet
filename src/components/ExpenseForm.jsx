@@ -3,6 +3,7 @@ import { format } from 'date-fns';
 import { motion, AnimatePresence } from 'motion/react';
 import { X, Calculator, Layers } from 'lucide-react';
 import { parseLocalDate } from '../utils/format';
+import { getPrimaryWalletId } from '../utils/ledgerStart';
 import InlineCalculator from './InlineCalculator';
 import './ExpenseForm.css';
 
@@ -14,14 +15,12 @@ const ExpenseForm = ({
   wallets = [],
   categories = [],
   paymentMethods = [],
-  defaultWalletId,
   defaultDate,
 }) => {
   const uid = useId();
   const titleId = `expense-modal-title-${uid}`;
   const amountId = `expense-amount-${uid}`;
   const descId = `expense-desc-${uid}`;
-  const walletFieldId = `expense-wallet-${uid}`;
   const categoryFieldId = `expense-category-${uid}`;
   const methodFieldId = `expense-method-${uid}`;
   const dateFieldId = `expense-date-${uid}`;
@@ -31,6 +30,7 @@ const ExpenseForm = ({
   const [amount, setAmount] = useState('');
   const [description, setDescription] = useState('');
   const [walletId, setWalletId] = useState('');
+  const [walletError, setWalletError] = useState('');
   const [categoryId, setCategoryId] = useState('');
   const [paymentMethodId, setPaymentMethodId] = useState('');
   const [date, setDate] = useState(format(new Date(), 'yyyy-MM-dd'));
@@ -41,6 +41,7 @@ const ExpenseForm = ({
   useEffect(() => {
     if (!isOpen) {
       setShowCalc(false);
+      setWalletError('');
       return;
     }
 
@@ -55,21 +56,18 @@ const ExpenseForm = ({
       setIsInstallment(false);
       setInstallmentMonths(2);
     } else {
-      const matchedDefaultWallet =
-        defaultWalletId && defaultWalletId !== 'all' && wallets.some((w) => w.id === defaultWalletId)
-          ? defaultWalletId
-          : '';
       setAmount('');
       setDescription('');
-      setWalletId(matchedDefaultWallet || (wallets.length > 0 ? wallets[0].id : ''));
+      setWalletId(getPrimaryWalletId(wallets) || '');
       setCategoryId(categories.length > 0 ? categories[0].id : '');
       setPaymentMethodId(paymentMethods.length > 0 ? paymentMethods[0].id : '');
       setDate(defaultDate ? format(parseLocalDate(defaultDate), 'yyyy-MM-dd') : format(new Date(), 'yyyy-MM-dd'));
       setIsInstallment(false);
       setInstallmentMonths(2);
     }
+    setWalletError('');
     setShowCalc(false);
-  }, [expense, wallets, categories, paymentMethods, defaultWalletId, defaultDate, isOpen]);
+  }, [expense, wallets, categories, paymentMethods, defaultDate, isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -87,10 +85,17 @@ const ExpenseForm = ({
     const numericAmount = Number(amount);
     if (!numericAmount || numericAmount <= 0) return;
 
+    const resolvedWalletId = expense ? expense.wallet_id : (walletId || getPrimaryWalletId(wallets));
+    if (!resolvedWalletId) {
+      setWalletError('No active wallet is available. Please refresh and try again.');
+      return;
+    }
+    setWalletError('');
+
     onSave({
       amount: numericAmount,
       description,
-      wallet_id: walletId,
+      wallet_id: resolvedWalletId,
       category_id: categoryId,
       payment_method_id: paymentMethodId,
       expense_date: date,
@@ -194,36 +199,19 @@ const ExpenseForm = ({
                 />
               </div>
 
-              <div className="ww-form-row">
-                <div className="ww-field">
-                  <label htmlFor={walletFieldId}>Wallet</label>
-                  <select
-                    id={walletFieldId}
-                    value={walletId}
-                    onChange={(e) => setWalletId(e.target.value)}
-                    required
-                  >
-                    <option value="" disabled>Select Wallet</option>
-                    {wallets.map((w) => (
-                      <option key={w.id} value={w.id}>{w.name}</option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="ww-field">
-                  <label htmlFor={categoryFieldId}>Category</label>
-                  <select
-                    id={categoryFieldId}
-                    value={categoryId}
-                    onChange={(e) => setCategoryId(e.target.value)}
-                    required
-                  >
-                    <option value="" disabled>Select Category</option>
-                    {categories.map((c) => (
-                      <option key={c.id} value={c.id}>{c.icon} {c.name}</option>
-                    ))}
-                  </select>
-                </div>
+              <div className="ww-field">
+                <label htmlFor={categoryFieldId}>Category</label>
+                <select
+                  id={categoryFieldId}
+                  value={categoryId}
+                  onChange={(e) => setCategoryId(e.target.value)}
+                  required
+                >
+                  <option value="" disabled>Select Category</option>
+                  {categories.map((c) => (
+                    <option key={c.id} value={c.id}>{c.icon} {c.name}</option>
+                  ))}
+                </select>
               </div>
 
               <div className="ww-form-row">
@@ -305,6 +293,12 @@ const ExpenseForm = ({
                     )}
                   </AnimatePresence>
                 </div>
+              )}
+
+              {walletError && (
+                <p className="ww-form-error" role="alert">
+                  {walletError}
+                </p>
               )}
 
               <div className="ww-modal-actions">

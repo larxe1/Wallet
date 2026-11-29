@@ -152,6 +152,11 @@ class AuthViewModel(private val repository: MoneyRepository) : ViewModel() {
 // 2. DashboardViewModel
 // =====================================================================
 
+private fun initialClampedYearMonth(): Pair<Int, Int> {
+    val now = LocalDate.now()
+    return FinanceMath.clampToMonthFloor(now.year, now.monthValue)
+}
+
 enum class DashboardChartTab {
     TREND,
     CATEGORIES,
@@ -159,11 +164,10 @@ enum class DashboardChartTab {
 }
 
 data class DashboardUiState(
-    val selectedYear: Int = LocalDate.now().year,
-    val selectedMonth: Int = LocalDate.now().monthValue,
+    val selectedYear: Int = initialClampedYearMonth().first,
+    val selectedMonth: Int = initialClampedYearMonth().second,
     val timeframe: DashboardTimeframe = DashboardTimeframe.MONTHLY,
     val isPrivacyMode: Boolean = true,
-    val selectedWalletId: String = "all",
     val excludedCategoryIds: Set<String> = emptySet(),
     val activeChartTab: DashboardChartTab = DashboardChartTab.TREND,
     val summary: DashboardSummary? = null,
@@ -190,10 +194,7 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
     private var cachedAllIncome: List<Income> = emptyList()
 
     init {
-        val (safeYear, safeMonth) = FinanceMath.clampToMonthFloor(
-            LocalDate.now().year,
-            LocalDate.now().monthValue
-        )
+        val (safeYear, safeMonth) = initialClampedYearMonth()
         _uiState.update { it.copy(selectedYear = safeYear, selectedMonth = safeMonth) }
 
         viewModelScope.launch {
@@ -214,31 +215,22 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
                     year = state.selectedYear,
                     month = state.selectedMonth,
                     timeframe = state.timeframe,
-                    selectedWalletId = state.selectedWalletId,
                     excludedCategoryIds = state.excludedCategoryIds
                 )
             }.onSuccess { bundle ->
                 cachedExpenses = bundle.monthExpenses
                 cachedIncome = bundle.monthIncome
                 cachedRecurring = bundle.recurring
-                val userId = repository.sessionStore.getSession()?.user?.id
                 // Re-derive recent transactions, recurring summary, and pace summary
                 val visibleIds = bundle.summary.walletsData.map { it.wallet.id }.toSet()
-                val effWallet = if (bundle.summary.walletsData.any { it.wallet.id == state.selectedWalletId }) {
-                    state.selectedWalletId
-                } else {
-                    "all"
-                }
 
                 val recent = buildRecentTransactions(
                     expenses = bundle.monthExpenses,
                     income = bundle.monthIncome,
-                    effectiveWalletId = effWallet,
                     visibleWalletIds = visibleIds
                 )
                 val recSummary = FinanceMath.computeRecurringSummary(
                     items = bundle.recurring,
-                    walletIdFilter = effWallet,
                     visibleWalletIds = visibleIds
                 )
                 val pace = FinanceMath.computePaceDelta(bundle.summary.trendData)
@@ -252,7 +244,6 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
                         wallets = bundle.wallets,
                         categories = bundle.categories,
                         paymentMethods = bundle.paymentMethods,
-                        selectedWalletId = effWallet,
                         isLoading = false,
                         error = null
                     )
@@ -280,12 +271,6 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
 
     fun togglePrivacyMode() {
         _uiState.update { it.copy(isPrivacyMode = !it.isPrivacyMode) }
-    }
-
-    fun setSelectedWallet(walletId: String) {
-        if (walletId == _uiState.value.selectedWalletId) return
-        _uiState.update { it.copy(selectedWalletId = walletId) }
-        refresh()
     }
 
     fun setActiveChartTab(tab: DashboardChartTab) {
@@ -382,15 +367,10 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
     private fun buildRecentTransactions(
         expenses: List<Expense>,
         income: List<Income>,
-        effectiveWalletId: String,
         visibleWalletIds: Set<String>
     ): List<RecentTxItem> {
         fun matchesWallet(wId: String): Boolean =
-            if (effectiveWalletId == "all") {
-                visibleWalletIds.isEmpty() || visibleWalletIds.contains(wId)
-            } else {
-                wId == effectiveWalletId
-            }
+            visibleWalletIds.isEmpty() || visibleWalletIds.contains(wId)
 
         val expItems = expenses.filter { matchesWallet(it.walletId) }.map { e ->
             RecentTxItem(
@@ -432,9 +412,8 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
 // =====================================================================
 
 data class ExpensesUiState(
-    val selectedYear: Int = LocalDate.now().year,
-    val selectedMonth: Int = LocalDate.now().monthValue,
-    val selectedWalletId: String? = null,
+    val selectedYear: Int = initialClampedYearMonth().first,
+    val selectedMonth: Int = initialClampedYearMonth().second,
     val selectedCategoryIds: Set<String> = emptySet(),
     val selectedPaymentMethodIds: Set<String> = emptySet(),
     val searchQuery: String = "",
@@ -451,8 +430,7 @@ data class ExpensesUiState(
     val message: String? = null
 ) {
     val hasActiveFilters: Boolean
-        get() = selectedWalletId != null ||
-            selectedCategoryIds.isNotEmpty() ||
+        get() = selectedCategoryIds.isNotEmpty() ||
             selectedPaymentMethodIds.isNotEmpty() ||
             searchQuery.isNotBlank()
 }
@@ -463,10 +441,7 @@ class ExpensesViewModel(private val repository: MoneyRepository) : ViewModel() {
     val uiState: StateFlow<ExpensesUiState> = _uiState.asStateFlow()
 
     init {
-        val (safeYear, safeMonth) = FinanceMath.clampToMonthFloor(
-            LocalDate.now().year,
-            LocalDate.now().monthValue
-        )
+        val (safeYear, safeMonth) = initialClampedYearMonth()
         _uiState.update { it.copy(selectedYear = safeYear, selectedMonth = safeMonth) }
 
         viewModelScope.launch {
@@ -516,10 +491,6 @@ class ExpensesViewModel(private val repository: MoneyRepository) : ViewModel() {
         refresh()
     }
 
-    fun setWalletFilter(walletId: String?) {
-        _uiState.update { recomputeFilters(it.copy(selectedWalletId = walletId)) }
-    }
-
     fun toggleCategoryFilter(categoryId: String) {
         _uiState.update { state ->
             val next = state.selectedCategoryIds.toMutableSet()
@@ -548,7 +519,6 @@ class ExpensesViewModel(private val repository: MoneyRepository) : ViewModel() {
         _uiState.update {
             recomputeFilters(
                 it.copy(
-                    selectedWalletId = null,
                     selectedCategoryIds = emptySet(),
                     selectedPaymentMethodIds = emptySet(),
                     searchQuery = ""
@@ -637,22 +607,19 @@ class ExpensesViewModel(private val repository: MoneyRepository) : ViewModel() {
     private fun recomputeFilters(state: ExpensesUiState): ExpensesUiState {
         val q = state.searchQuery.trim().lowercase()
         val catMap = state.categories.associateBy { it.id }
-        val walMap = state.wallets.associateBy { it.id }
         val pmMap = state.paymentMethods.associateBy { it.id }
 
         val filtered = state.rawExpenses.filter { e ->
-            val matchWallet = state.selectedWalletId == null || e.walletId == state.selectedWalletId
             val matchCat = state.selectedCategoryIds.isEmpty() ||
                 (e.categoryId != null && state.selectedCategoryIds.contains(e.categoryId))
             val matchPm = state.selectedPaymentMethodIds.isEmpty() ||
                 (e.paymentMethodId != null && state.selectedPaymentMethodIds.contains(e.paymentMethodId))
-            if (!matchWallet || !matchCat || !matchPm) return@filter false
+            if (!matchCat || !matchPm) return@filter false
 
             if (q.isEmpty()) return@filter true
             val haystack = listOfNotNull(
                 e.description,
                 catMap[e.categoryId]?.name ?: e.categories?.name,
-                walMap[e.walletId]?.name ?: e.wallets?.name,
                 pmMap[e.paymentMethodId]?.label ?: e.paymentMethods?.label,
                 e.amount.toString(),
                 FinanceMath.formatPhpCurrency(e.amount)
@@ -683,9 +650,8 @@ class ExpensesViewModel(private val repository: MoneyRepository) : ViewModel() {
 // =====================================================================
 
 data class IncomeUiState(
-    val selectedYear: Int = LocalDate.now().year,
-    val selectedMonth: Int = LocalDate.now().monthValue,
-    val selectedWalletId: String? = null,
+    val selectedYear: Int = initialClampedYearMonth().first,
+    val selectedMonth: Int = initialClampedYearMonth().second,
     val searchQuery: String = "",
     val sortOrder: TransactionSortOrder = TransactionSortOrder.DATE_DESC,
     val rawIncome: List<Income> = emptyList(),
@@ -698,7 +664,7 @@ data class IncomeUiState(
     val message: String? = null
 ) {
     val hasActiveFilters: Boolean
-        get() = selectedWalletId != null || searchQuery.isNotBlank()
+        get() = searchQuery.isNotBlank()
 }
 
 class IncomeViewModel(private val repository: MoneyRepository) : ViewModel() {
@@ -707,10 +673,7 @@ class IncomeViewModel(private val repository: MoneyRepository) : ViewModel() {
     val uiState: StateFlow<IncomeUiState> = _uiState.asStateFlow()
 
     init {
-        val (safeYear, safeMonth) = FinanceMath.clampToMonthFloor(
-            LocalDate.now().year,
-            LocalDate.now().monthValue
-        )
+        val (safeYear, safeMonth) = initialClampedYearMonth()
         _uiState.update { it.copy(selectedYear = safeYear, selectedMonth = safeMonth) }
 
         viewModelScope.launch {
@@ -756,10 +719,6 @@ class IncomeViewModel(private val repository: MoneyRepository) : ViewModel() {
         refresh()
     }
 
-    fun setWalletFilter(walletId: String?) {
-        _uiState.update { recomputeFilters(it.copy(selectedWalletId = walletId)) }
-    }
-
     fun setSearchQuery(query: String) {
         _uiState.update { recomputeFilters(it.copy(searchQuery = query)) }
     }
@@ -769,7 +728,7 @@ class IncomeViewModel(private val repository: MoneyRepository) : ViewModel() {
     }
 
     fun resetFilters() {
-        _uiState.update { recomputeFilters(it.copy(selectedWalletId = null, searchQuery = "")) }
+        _uiState.update { recomputeFilters(it.copy(searchQuery = "")) }
     }
 
     fun addIncome(
@@ -829,15 +788,11 @@ class IncomeViewModel(private val repository: MoneyRepository) : ViewModel() {
 
     private fun recomputeFilters(state: IncomeUiState): IncomeUiState {
         val q = state.searchQuery.trim().lowercase()
-        val walMap = state.wallets.associateBy { it.id }
 
         val filtered = state.rawIncome.filter { inc ->
-            val matchWallet = state.selectedWalletId == null || inc.walletId == state.selectedWalletId
-            if (!matchWallet) return@filter false
             if (q.isEmpty()) return@filter true
             val haystack = listOfNotNull(
                 inc.description,
-                walMap[inc.walletId]?.name ?: inc.wallets?.name,
                 inc.amount.toString(),
                 FinanceMath.formatPhpCurrency(inc.amount)
             ).joinToString(" ").lowercase()
@@ -876,9 +831,8 @@ data class CalendarDayTotals(
 }
 
 data class CalendarUiState(
-    val selectedYear: Int = LocalDate.now().year,
-    val selectedMonth: Int = LocalDate.now().monthValue,
-    val selectedWalletId: String? = null,
+    val selectedYear: Int = initialClampedYearMonth().first,
+    val selectedMonth: Int = initialClampedYearMonth().second,
     val selectedDate: String? = null,
     val rawExpenses: List<Expense> = emptyList(),
     val rawIncome: List<Income> = emptyList(),
@@ -902,10 +856,7 @@ class CalendarViewModel(private val repository: MoneyRepository) : ViewModel() {
     val uiState: StateFlow<CalendarUiState> = _uiState.asStateFlow()
 
     init {
-        val (safeYear, safeMonth) = FinanceMath.clampToMonthFloor(
-            LocalDate.now().year,
-            LocalDate.now().monthValue
-        )
+        val (safeYear, safeMonth) = initialClampedYearMonth()
         _uiState.update { it.copy(selectedYear = safeYear, selectedMonth = safeMonth) }
 
         viewModelScope.launch {
@@ -964,10 +915,6 @@ class CalendarViewModel(private val repository: MoneyRepository) : ViewModel() {
         if (cy == _uiState.value.selectedYear && cm == _uiState.value.selectedMonth) return
         _uiState.update { it.copy(selectedYear = cy, selectedMonth = cm, selectedDate = null) }
         refresh()
-    }
-
-    fun setWalletFilter(walletId: String?) {
-        _uiState.update { recomputeCalendar(it.copy(selectedWalletId = walletId)) }
     }
 
     fun selectDate(dateStr: String?) {
@@ -1038,21 +985,14 @@ class CalendarViewModel(private val repository: MoneyRepository) : ViewModel() {
     }
 
     private fun recomputeCalendar(state: CalendarUiState): CalendarUiState {
-        val filteredExp = state.rawExpenses.filter {
-            state.selectedWalletId == null || it.walletId == state.selectedWalletId
-        }
-        val filteredInc = state.rawIncome.filter {
-            state.selectedWalletId == null || it.walletId == state.selectedWalletId
-        }
         val (projExp, projInc) = FinanceMath.projectRecurringForMonth(
             recurring = state.recurring,
             year = state.selectedYear,
-            month = state.selectedMonth,
-            walletId = state.selectedWalletId
+            month = state.selectedMonth
         )
 
-        val allExp = filteredExp + projExp
-        val allInc = filteredInc + projInc
+        val allExp = state.rawExpenses + projExp
+        val allInc = state.rawIncome + projInc
 
         val totalsMap = mutableMapOf<String, CalendarDayTotals>()
         allExp.forEach { e ->
@@ -1244,7 +1184,6 @@ class RecurringViewModel(private val repository: MoneyRepository) : ViewModel() 
 // =====================================================================
 
 data class SettingsUiState(
-    val wallets: List<Wallet> = emptyList(),
     val categories: List<Category> = emptyList(),
     val paymentMethods: List<PaymentMethod> = emptyList(),
     val userEmail: String? = null,
@@ -1282,15 +1221,13 @@ class SettingsViewModel(private val repository: MoneyRepository) : ViewModel() {
             }
             runCatching {
                 coroutineScope {
-                    val walDef = async { repository.getWallets() }
                     val catDef = async { repository.getCategories() }
                     val pmDef = async { repository.getPaymentMethods() }
-                    Triple(walDef.await(), catDef.await(), pmDef.await())
+                    catDef.await() to pmDef.await()
                 }
-            }.onSuccess { (wallets, categories, pms) ->
+            }.onSuccess { (categories, pms) ->
                 _uiState.update {
                     it.copy(
-                        wallets = wallets,
                         categories = categories,
                         paymentMethods = pms,
                         isLoading = false,
@@ -1300,29 +1237,6 @@ class SettingsViewModel(private val repository: MoneyRepository) : ViewModel() {
             }.onFailure { err ->
                 _uiState.update { it.copy(isLoading = false, error = err.message ?: "Failed to load settings") }
             }
-        }
-    }
-
-    fun addWallet(name: String, color: String) {
-        val trimmed = name.trim()
-        if (trimmed.isEmpty()) {
-            _uiState.update { it.copy(error = "Enter a wallet name first") }
-            return
-        }
-        viewModelScope.launch {
-            val nextOrder = (_uiState.value.wallets.maxOfOrNull { it.sortOrder } ?: 0) + 1
-            runCatching { repository.addWallet(trimmed, color, nextOrder) }
-                .onSuccess { _uiState.update { it.copy(message = "Wallet \"$trimmed\" added") } }
-                .onFailure { err -> _uiState.update { it.copy(error = err.message ?: "Failed to add wallet") } }
-        }
-    }
-
-    fun deleteWallet(wallet: Wallet) {
-        if (wallet.isDefault) return
-        viewModelScope.launch {
-            runCatching { repository.deleteWallet(wallet.id) }
-                .onSuccess { _uiState.update { it.copy(message = "Wallet \"${wallet.name}\" deleted") } }
-                .onFailure { err -> _uiState.update { it.copy(error = err.message ?: "Failed to delete wallet") } }
         }
     }
 
@@ -1451,7 +1365,7 @@ class QuickLogViewModel(private val repository: MoneyRepository) : ViewModel() {
     )
     val uiState: StateFlow<QuickLogUiState> = _uiState.asStateFlow()
 
-    fun initialize(initialType: String = "expense", preselectedWalletId: String? = null) {
+    fun initialize(initialType: String = "expense") {
         val normalizedType = if (initialType.equals("income", ignoreCase = true)) "income" else "expense"
         val isSignedIn = repository.sessionStore.getSession() != null
         _uiState.update {
@@ -1475,10 +1389,7 @@ class QuickLogViewModel(private val repository: MoneyRepository) : ViewModel() {
                     Triple(walDef.await(), catDef.await(), pmDef.await())
                 }
             }.onSuccess { (wallets, categories, pms) ->
-                val chosenWallet = preselectedWalletId
-                    ?.takeIf { id -> wallets.any { it.id == id } }
-                    ?: wallets.firstOrNull { !FinanceMath.isExcludedFromDashboard(it.name) }?.id
-                    ?: wallets.firstOrNull()?.id.orEmpty()
+                val chosenWallet = wallets.minByOrNull { it.sortOrder }?.id.orEmpty()
                 _uiState.update {
                     it.copy(
                         wallets = wallets,
@@ -1542,10 +1453,6 @@ class QuickLogViewModel(private val repository: MoneyRepository) : ViewModel() {
         _uiState.update { it.copy(dateStr = dateStr) }
     }
 
-    fun setWallet(walletId: String) {
-        _uiState.update { it.copy(selectedWalletId = walletId) }
-    }
-
     fun setCategory(categoryId: String) {
         _uiState.update { it.copy(selectedCategoryId = categoryId) }
     }
@@ -1571,7 +1478,7 @@ class QuickLogViewModel(private val repository: MoneyRepository) : ViewModel() {
             return
         }
         if (state.selectedWalletId.isBlank()) {
-            _uiState.update { it.copy(error = "Select a wallet first") }
+            _uiState.update { it.copy(error = "Account wallet is not loaded yet. Please try again.") }
             return
         }
 

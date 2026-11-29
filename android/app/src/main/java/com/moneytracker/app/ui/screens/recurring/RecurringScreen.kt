@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -57,7 +56,6 @@ import com.moneytracker.app.ui.components.EmptyStateCard
 import com.moneytracker.app.ui.components.KpiStatTile
 import com.moneytracker.app.ui.components.ObsidianSurfaceCard
 import com.moneytracker.app.ui.components.RecurringFormSheet
-import com.moneytracker.app.ui.components.parseHexColor
 import com.moneytracker.app.ui.theme.MonoStyle
 import com.moneytracker.app.ui.theme.ObsidianColors
 import com.moneytracker.app.viewmodel.RecurringViewModel
@@ -285,31 +283,6 @@ private fun RecurringRuleCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Surface(
-                        color = ObsidianColors.JadeElevated,
-                        shape = RoundedCornerShape(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(parseHexColor(item.wallets?.color))
-                            )
-                            Text(
-                                text = item.wallets?.name ?: "Wallet",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = ObsidianColors.TextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-
                     Surface(
                         color = accentColor.copy(alpha = 0.16f),
                         shape = RoundedCornerShape(8.dp)

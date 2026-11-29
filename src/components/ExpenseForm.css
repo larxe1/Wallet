@@ -318,6 +318,17 @@
   outline-offset: 2px;
 }
 
+.ww-form-error {
+  margin: 0;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(240, 100, 120, 0.14);
+  border: 1px solid rgba(240, 100, 120, 0.35);
+  color: #ff9ba9;
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
 @media (max-width: 560px) {
   .ww-modal-panel {
     padding: 20px;

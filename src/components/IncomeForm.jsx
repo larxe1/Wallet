@@ -3,6 +3,7 @@ import { format } from 'date-fns';
 import { motion, AnimatePresence } from 'motion/react';
 import { X, Calculator } from 'lucide-react';
 import { parseLocalDate } from '../utils/format';
+import { getPrimaryWalletId } from '../utils/ledgerStart';
 import InlineCalculator from './InlineCalculator';
 import './IncomeForm.css';
 
@@ -12,25 +13,25 @@ const IncomeForm = ({
   onSave,
   income,
   wallets = [],
-  defaultWalletId,
   defaultDate,
 }) => {
   const uid = useId();
   const titleId = `income-modal-title-${uid}`;
   const amountId = `income-amount-${uid}`;
   const descId = `income-desc-${uid}`;
-  const walletFieldId = `income-wallet-${uid}`;
   const dateFieldId = `income-date-${uid}`;
 
   const [amount, setAmount] = useState('');
   const [description, setDescription] = useState('');
   const [walletId, setWalletId] = useState('');
+  const [walletError, setWalletError] = useState('');
   const [date, setDate] = useState(format(new Date(), 'yyyy-MM-dd'));
   const [showCalc, setShowCalc] = useState(false);
 
   useEffect(() => {
     if (!isOpen) {
       setShowCalc(false);
+      setWalletError('');
       return;
     }
 
@@ -41,17 +42,14 @@ const IncomeForm = ({
       const rawDate = income.income_date || income.date;
       setDate(rawDate ? format(parseLocalDate(rawDate), 'yyyy-MM-dd') : format(new Date(), 'yyyy-MM-dd'));
     } else {
-      const matchedDefaultWallet =
-        defaultWalletId && defaultWalletId !== 'all' && wallets.some((w) => w.id === defaultWalletId)
-          ? defaultWalletId
-          : '';
       setAmount('');
       setDescription('');
-      setWalletId(matchedDefaultWallet || (wallets.length > 0 ? wallets[0].id : ''));
+      setWalletId(getPrimaryWalletId(wallets) || '');
       setDate(defaultDate ? format(parseLocalDate(defaultDate), 'yyyy-MM-dd') : format(new Date(), 'yyyy-MM-dd'));
     }
+    setWalletError('');
     setShowCalc(false);
-  }, [income, wallets, defaultWalletId, defaultDate, isOpen]);
+  }, [income, wallets, defaultDate, isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -69,10 +67,17 @@ const IncomeForm = ({
     const numericAmount = Number(amount);
     if (!numericAmount || numericAmount <= 0) return;
 
+    const resolvedWalletId = income ? income.wallet_id : (walletId || getPrimaryWalletId(wallets));
+    if (!resolvedWalletId) {
+      setWalletError('No active wallet is available. Please refresh and try again.');
+      return;
+    }
+    setWalletError('');
+
     onSave({
       amount: numericAmount,
       description,
-      wallet_id: walletId,
+      wallet_id: resolvedWalletId,
       income_date: date,
     });
   };
@@ -172,33 +177,22 @@ const IncomeForm = ({
                 />
               </div>
 
-              <div className="ww-inc-row">
-                <div className="ww-inc-field">
-                  <label htmlFor={walletFieldId}>Wallet</label>
-                  <select
-                    id={walletFieldId}
-                    value={walletId}
-                    onChange={(e) => setWalletId(e.target.value)}
-                    required
-                  >
-                    <option value="" disabled>Select Wallet</option>
-                    {wallets.map((w) => (
-                      <option key={w.id} value={w.id}>{w.name}</option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="ww-inc-field">
-                  <label htmlFor={dateFieldId}>Date</label>
-                  <input
-                    id={dateFieldId}
-                    type="date"
-                    value={date}
-                    onChange={(e) => setDate(e.target.value)}
-                    required
-                  />
-                </div>
+              <div className="ww-inc-field">
+                <label htmlFor={dateFieldId}>Date</label>
+                <input
+                  id={dateFieldId}
+                  type="date"
+                  value={date}
+                  onChange={(e) => setDate(e.target.value)}
+                  required
+                />
               </div>
+
+              {walletError && (
+                <p className="ww-inc-error" role="alert">
+                  {walletError}
+                </p>
+              )}
 
               <div className="ww-inc-actions">
                 <button type="button" onClick={onClose} className="ww-inc-cancel">

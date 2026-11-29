@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -74,7 +73,6 @@ import com.moneytracker.app.data.model.Category
 import com.moneytracker.app.data.model.Expense
 import com.moneytracker.app.data.model.PaymentMethod
 import com.moneytracker.app.data.model.TransactionSortOrder
-import com.moneytracker.app.data.model.Wallet
 import com.moneytracker.app.domain.FinanceMath
 import com.moneytracker.app.ui.components.CategoryIcon
 import com.moneytracker.app.ui.components.ConfirmDeleteDialog
@@ -84,8 +82,6 @@ import com.moneytracker.app.ui.components.ExpenseFormSheet
 import com.moneytracker.app.ui.components.KpiStatTile
 import com.moneytracker.app.ui.components.MonthSelectorPill
 import com.moneytracker.app.ui.components.ObsidianSurfaceCard
-import com.moneytracker.app.ui.components.WalletFilterChips
-import com.moneytracker.app.ui.components.parseHexColor
 import com.moneytracker.app.ui.theme.MonoStyle
 import com.moneytracker.app.ui.theme.ObsidianColors
 import com.moneytracker.app.viewmodel.ExpensesViewModel
@@ -128,7 +124,6 @@ fun ExpensesScreen(
         }
     }
 
-    val walletMap = remember(uiState.wallets) { uiState.wallets.associateBy { it.id } }
     val categoryMap = remember(uiState.categories) { uiState.categories.associateBy { it.id } }
     val paymentMethodMap = remember(uiState.paymentMethods) { uiState.paymentMethods.associateBy { it.id } }
 
@@ -201,15 +196,6 @@ fun ExpensesScreen(
                 }
             }
 
-            // Wallet Filter Chips
-            item(key = "wallet_filter") {
-                WalletFilterChips(
-                    wallets = uiState.wallets,
-                    selectedWalletId = uiState.selectedWalletId,
-                    onSelect = { viewModel.setWalletFilter(it) }
-                )
-            }
-
             // Search + Multi-select Category & Payment Method + Sort + Reset
             item(key = "search_and_filters") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -218,7 +204,7 @@ fun ExpensesScreen(
                         onValueChange = { viewModel.setSearchQuery(it) },
                         placeholder = {
                             Text(
-                                text = "Search description, category, wallet...",
+                                text = "Search description, category...",
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -467,13 +453,11 @@ fun ExpensesScreen(
             } else {
                 items(uiState.filteredExpenses, key = { it.id }) { expense ->
                     val category = categoryMap[expense.categoryId]
-                    val wallet = walletMap[expense.walletId]
                     val method = paymentMethodMap[expense.paymentMethodId]
 
                     ExpenseLedgerCard(
                         expense = expense,
                         category = category,
-                        wallet = wallet,
                         paymentMethod = method,
                         onEdit = {
                             editingExpense = expense
@@ -592,7 +576,6 @@ fun ExpensesScreen(
             wallets = uiState.wallets,
             categories = uiState.categories,
             paymentMethods = uiState.paymentMethods,
-            defaultWalletId = uiState.selectedWalletId,
             onDismiss = {
                 isFormOpen = false
                 editingExpense = null
@@ -640,15 +623,12 @@ fun ExpensesScreen(
 private fun ExpenseLedgerCard(
     expense: Expense,
     category: Category?,
-    wallet: Wallet?,
     paymentMethod: PaymentMethod?,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
     val catIcon = category?.icon ?: expense.categories?.icon ?: "tag"
     val catName = category?.name ?: expense.categories?.name ?: "Uncategorized"
-    val walletName = wallet?.name ?: expense.wallets?.name ?: "Unknown"
-    val walletColor = parseHexColor(wallet?.color ?: expense.wallets?.color)
     val pmType = paymentMethod?.type ?: expense.paymentMethods?.type
     val pmLabel = paymentMethod?.label ?: expense.paymentMethods?.label
     val titleText = expense.description?.takeIf { it.isNotBlank() } ?: catName
@@ -698,33 +678,6 @@ private fun ExpenseLedgerCard(
                                 text = catName,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = ObsidianColors.TextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-
-                    // Wallet pill with color dot
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = ObsidianColors.JadeMuted,
-                        border = BorderStroke(1.dp, ObsidianColors.Hairline)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(walletColor)
-                            )
-                            Text(
-                                text = walletName,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = ObsidianColors.TextSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )

@@ -17,10 +17,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -33,8 +30,6 @@ import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDefaults
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -105,7 +100,6 @@ private fun sanitizeIncomeAmountInput(raw: String): String {
 fun IncomeFormSheet(
     editingIncome: Income? = null,
     wallets: List<Wallet>,
-    defaultWalletId: String? = null,
     defaultDate: String? = null,
     onDismiss: () -> Unit,
     onSave: (
@@ -126,13 +120,10 @@ fun IncomeFormSheet(
     var description by remember(editingIncome?.id) {
         mutableStateOf(editingIncome?.description.orEmpty())
     }
-    var selectedWalletId by remember(editingIncome?.id, defaultWalletId) {
-        val matchedDefault = defaultWalletId
-            ?.takeIf { id -> id != "all" && wallets.any { it.id == id } }
+    var selectedWalletId by remember(editingIncome?.id, wallets) {
         mutableStateOf(
             editingIncome?.walletId
-                ?: matchedDefault
-                ?: wallets.firstOrNull()?.id.orEmpty()
+                ?: FinanceMath.primaryWallet(wallets)?.id.orEmpty()
         )
     }
     var dateStr by remember(editingIncome?.id, defaultDate) {
@@ -148,9 +139,8 @@ fun IncomeFormSheet(
     var showDatePicker by remember { mutableStateOf(false) }
 
     LaunchedEffect(wallets) {
-        if (selectedWalletId.isBlank() && wallets.isNotEmpty()) {
-            val matched = defaultWalletId?.takeIf { id -> id != "all" && wallets.any { it.id == id } }
-            selectedWalletId = matched ?: wallets.first().id
+        if (!isEditing && selectedWalletId.isBlank() && wallets.isNotEmpty()) {
+            selectedWalletId = FinanceMath.primaryWallet(wallets)?.id.orEmpty()
         }
     }
 
@@ -338,67 +328,6 @@ fun IncomeFormSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Wallet Selector
-            Text(
-                text = "Wallet",
-                style = MaterialTheme.typography.labelLarge,
-                color = ObsidianColors.TextSecondary
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            if (wallets.isEmpty()) {
-                Text(
-                    text = "No wallets available",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = ObsidianColors.TextMuted
-                )
-            } else {
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    items(wallets, key = { it.id }) { wallet ->
-                        val selected = wallet.id == selectedWalletId
-                        FilterChip(
-                            selected = selected,
-                            onClick = {
-                                validationError = null
-                                selectedWalletId = wallet.id
-                            },
-                            label = {
-                                Text(
-                                    text = wallet.name,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            },
-                            leadingIcon = {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(parseHexColor(wallet.color))
-                                )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                containerColor = ObsidianColors.JadeMuted,
-                                labelColor = ObsidianColors.TextSecondary,
-                                selectedContainerColor = ObsidianColors.EmeraldPrimary.copy(alpha = 0.18f),
-                                selectedLabelColor = ObsidianColors.EmeraldBright
-                            ),
-                            border = FilterChipDefaults.filterChipBorder(
-                                enabled = true,
-                                selected = selected,
-                                borderColor = ObsidianColors.Hairline,
-                                selectedBorderColor = ObsidianColors.EmeraldPrimary
-                            ),
-                            modifier = Modifier.heightIn(min = 48.dp)
-                        )
-                    }
-                }
-            }
-
             Spacer(modifier = Modifier.height(22.dp))
 
             // Footer Actions
@@ -433,7 +362,7 @@ fun IncomeFormSheet(
                                 validationError = "Enter an amount greater than 0"
                             }
                             selectedWalletId.isBlank() -> {
-                                validationError = "Select a wallet"
+                                validationError = "Account wallet is not loaded yet. Please try again."
                             }
                             else -> {
                                 onSave(

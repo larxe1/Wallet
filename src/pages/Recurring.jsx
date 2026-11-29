@@ -237,15 +237,6 @@ const Recurring = () => {
                   <div className="rec-card-main">
                     <h3>{item.description || item.categories?.name || 'Recurring Transaction'}</h3>
                     <div className="rec-card-meta">
-                      <span className="rec-wallet-badge">
-                        <span
-                          className="rec-wallet-dot"
-                          style={{ backgroundColor: item.wallets?.color || '#28C991' }}
-                          aria-hidden="true"
-                        />
-                        <span>{item.wallets?.name || 'No Wallet'}</span>
-                      </span>
-
                       <span className={`rec-type-pill ${isIncome ? 'is-income' : 'is-expense'}`}>
                         {isIncome ? 'Income' : 'Expense'}
                       </span>

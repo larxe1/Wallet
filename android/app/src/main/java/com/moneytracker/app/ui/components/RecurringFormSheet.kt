@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -51,6 +50,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -116,10 +116,15 @@ fun RecurringFormSheet(
     }
     var walletId by remember(editingRecurring, wallets) {
         mutableStateOf(
-            editingRecurring?.walletId
-                ?.takeIf { id -> wallets.any { it.id == id } }
-                ?: wallets.firstOrNull()?.id.orEmpty()
+            editingRecurring?.walletId?.takeIf { it.isNotBlank() }
+                ?: FinanceMath.primaryWallet(wallets)?.id.orEmpty()
         )
+    }
+
+    LaunchedEffect(wallets) {
+        if (editingRecurring == null && walletId.isBlank() && wallets.isNotEmpty()) {
+            walletId = FinanceMath.primaryWallet(wallets)?.id.orEmpty()
+        }
     }
     var categoryId by remember(editingRecurring, categories) {
         mutableStateOf(
@@ -285,14 +290,6 @@ fun RecurringFormSheet(
                 singleLine = true,
                 colors = fieldColors,
                 modifier = Modifier.fillMaxWidth()
-            )
-
-            // Wallet dropdown
-            WalletDropdownField(
-                wallets = wallets,
-                selectedWalletId = walletId,
-                onSelect = { walletId = it },
-                fieldColors = fieldColors
             )
 
             if (type == "expense") {
@@ -498,7 +495,7 @@ fun RecurringFormSheet(
                                 validationError = "Enter a description."
                             }
                             walletId.isBlank() -> {
-                                validationError = "Select a wallet."
+                                validationError = "Account wallet is not loaded yet. Please try again."
                             }
                             frequencyType == "interval" && (parsedInterval == null || parsedInterval < 1) -> {
                                 validationError = "Interval days must be at least 1."
@@ -664,79 +661,6 @@ private fun DayOfMonthGrid(
                 repeat(7 - rowDays.size) {
                     Spacer(modifier = Modifier.weight(1f))
                 }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun WalletDropdownField(
-    wallets: List<Wallet>,
-    selectedWalletId: String,
-    onSelect: (String) -> Unit,
-    fieldColors: androidx.compose.material3.TextFieldColors
-) {
-    var expanded by remember { mutableStateOf(false) }
-    val selected = wallets.find { it.id == selectedWalletId }
-
-    ExposedDropdownMenuBox(
-        expanded = expanded,
-        onExpandedChange = { expanded = !expanded }
-    ) {
-        OutlinedTextField(
-            value = selected?.name ?: "Select Wallet",
-            onValueChange = {},
-            readOnly = true,
-            label = { Text("Wallet") },
-            leadingIcon = selected?.let {
-                {
-                    Box(
-                        modifier = Modifier
-                            .size(10.dp)
-                            .clip(CircleShape)
-                            .background(parseHexColor(it.color))
-                    )
-                }
-            },
-            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
-            colors = fieldColors,
-            singleLine = true,
-            modifier = Modifier
-                .menuAnchor(MenuAnchorType.PrimaryNotEditable)
-                .fillMaxWidth()
-        )
-        ExposedDropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-            containerColor = ObsidianColors.JadeElevated
-        ) {
-            wallets.forEach { w ->
-                DropdownMenuItem(
-                    text = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(10.dp)
-                                    .clip(CircleShape)
-                                    .background(parseHexColor(w.color))
-                            )
-                            Text(
-                                text = w.name,
-                                color = ObsidianColors.TextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    },
-                    onClick = {
-                        onSelect(w.id)
-                        expanded = false
-                    }
-                )
             }
         }
     }

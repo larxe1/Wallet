@@ -4,30 +4,17 @@ import {
   Plus,
   Trash2,
   GripVertical,
-  Wallet,
   CreditCard,
   Tag,
   Sparkles,
-  Check,
   Landmark,
   Banknote
 } from 'lucide-react';
-import { useWallets } from '../hooks/useWallets';
 import { useCategories } from '../hooks/useCategories';
 import { usePaymentMethods } from '../hooks/usePaymentMethods';
 import { useFeedback } from '../context/FeedbackContext';
 import CategoryForm from '../components/CategoryForm';
 import './Settings.css';
-
-const WALLET_SWATCHES = [
-  { hex: '#28C991', label: 'Emerald' },
-  { hex: '#8E7CF8', label: 'Electric Violet' },
-  { hex: '#38BDF8', label: 'Sky Blue' },
-  { hex: '#C8F865', label: 'Chartreuse' },
-  { hex: '#F0B44A', label: 'Amber' },
-  { hex: '#F06478', label: 'Rose' },
-  { hex: '#14B8A6', label: 'Teal' }
-];
 
 const DEFAULT_CATEGORIES = [
   { name: 'Rent', icon: '🏠', sort_order: 1 },
@@ -45,7 +32,6 @@ const DEFAULT_CATEGORIES = [
 ];
 
 const Settings = () => {
-  const { wallets, addWallet, deleteWallet } = useWallets();
   const { categories, addCategory, deleteCategory } = useCategories();
   const {
     paymentMethods,
@@ -62,51 +48,11 @@ const Settings = () => {
   const [draggedIdx, setDraggedIdx] = useState(null);
   const [dragOverIdx, setDragOverIdx] = useState(null);
 
-  // Wallet state
-  const [newWalletName, setNewWalletName] = useState('');
-  const [newWalletColor, setNewWalletColor] = useState('#28C991');
-
   // Payment Method state
   const [pmType, setPmType] = useState('credit');
   const [pmDetails, setPmDetails] = useState('');
   const [pmBank, setPmBank] = useState('');
   const [pmNetwork, setPmNetwork] = useState('Visa');
-
-  const handleAddWallet = async (e) => {
-    if (e) e.preventDefault();
-    const trimmed = newWalletName.trim();
-    if (!trimmed) {
-      showToast('Enter a wallet name first', 'warning');
-      return;
-    }
-
-    const res = await addWallet({ name: trimmed, color: newWalletColor, balance: 0 });
-    if (res?.error) {
-      showToast(`Failed to add wallet: ${res.error}`, 'error');
-      return;
-    }
-    setNewWalletName('');
-    showToast(`Wallet "${trimmed}" added`, 'success');
-  };
-
-  const handleDeleteWallet = async (wallet) => {
-    if (wallet.is_default) return;
-    const confirmed = await confirm({
-      title: 'Delete Wallet',
-      message: `Remove wallet "${wallet.name}"? Transactions linked to it may be affected.`,
-      confirmText: 'Delete',
-      cancelText: 'Cancel',
-      variant: 'danger'
-    });
-    if (!confirmed) return;
-
-    const res = await deleteWallet(wallet.id);
-    if (res?.error) {
-      showToast(`Failed to delete wallet: ${res.error}`, 'error');
-    } else {
-      showToast(`Wallet "${wallet.name}" deleted`, 'success');
-    }
-  };
 
   const handleAddPaymentMethod = async (e) => {
     if (e) e.preventDefault();
@@ -278,107 +224,8 @@ const Settings = () => {
       </header>
 
       <div className="set-grid">
-        {/* Wallets Section */}
-        <section className="set-section" aria-labelledby="settings-wallets-heading">
-          <div className="set-section-head">
-            <div className="set-section-title">
-              <span className="set-section-icon set-section-icon--emerald" aria-hidden="true">
-                <Wallet size={17} />
-              </span>
-              <h2 id="settings-wallets-heading">Wallets</h2>
-            </div>
-            <span className="set-count-pill">{wallets.length}</span>
-          </div>
-
-          <div className="set-card">
-            <div className="set-list">
-              {wallets.length === 0 ? (
-                <p className="set-empty-note">No wallets created yet.</p>
-              ) : (
-                wallets.map((wallet) => (
-                  <div key={wallet.id} className="set-list-item">
-                    <div className="set-item-left">
-                      <span
-                        className="set-wallet-swatch"
-                        style={{ backgroundColor: wallet.color || '#28C991' }}
-                        aria-hidden="true"
-                      />
-                      <span className="set-item-name">{wallet.name}</span>
-                      {wallet.is_default && (
-                        <span className="set-default-badge">Default</span>
-                      )}
-                    </div>
-                    {!wallet.is_default && (
-                      <button
-                        type="button"
-                        className="set-icon-btn set-icon-btn--delete"
-                        onClick={() => handleDeleteWallet(wallet)}
-                        aria-label={`Delete wallet ${wallet.name}`}
-                        title="Delete wallet"
-                      >
-                        <Trash2 size={15} />
-                      </button>
-                    )}
-                  </div>
-                ))
-              )}
-            </div>
-
-            <form className="set-inline-box set-wallet-form" onSubmit={handleAddWallet}>
-              <div className="set-swatch-row" role="group" aria-label="Wallet color presets">
-                {WALLET_SWATCHES.map((swatch) => {
-                  const selected =
-                    newWalletColor.toLowerCase() === swatch.hex.toLowerCase();
-                  return (
-                    <button
-                      key={swatch.hex}
-                      type="button"
-                      className={`set-swatch-btn ${selected ? 'is-selected' : ''}`}
-                      style={{ backgroundColor: swatch.hex }}
-                      onClick={() => setNewWalletColor(swatch.hex)}
-                      aria-label={`Select ${swatch.label} color`}
-                      aria-pressed={selected}
-                      title={swatch.label}
-                    >
-                      {selected && <Check size={12} strokeWidth={3} aria-hidden="true" />}
-                    </button>
-                  );
-                })}
-                <label className="set-custom-color" title="Custom color">
-                  <input
-                    type="color"
-                    value={newWalletColor}
-                    onChange={(e) => setNewWalletColor(e.target.value)}
-                    aria-label="Custom wallet color"
-                  />
-                  <span
-                    className="set-custom-color-preview"
-                    style={{ backgroundColor: newWalletColor }}
-                    aria-hidden="true"
-                  />
-                </label>
-              </div>
-
-              <div className="set-inline-row">
-                <input
-                  type="text"
-                  className="set-input"
-                  placeholder="New wallet name"
-                  aria-label="New wallet name"
-                  value={newWalletName}
-                  onChange={(e) => setNewWalletName(e.target.value)}
-                />
-                <button type="submit" className="set-primary-btn">
-                  <Plus size={15} strokeWidth={2.4} aria-hidden="true" />
-                  <span>Add</span>
-                </button>
-              </div>
-            </form>
-          </div>
-        </section>
-
         {/* Payment Methods Section */}
-        <section className="set-section" aria-labelledby="settings-pm-heading">
+        <section className="set-section set-section--full" aria-labelledby="settings-pm-heading">
           <div className="set-section-head">
             <div className="set-section-title">
               <span className="set-section-icon set-section-icon--violet" aria-hidden="true">

@@ -67,7 +67,6 @@ import com.moneytracker.app.ui.components.ExpenseFormSheet
 import com.moneytracker.app.ui.components.IncomeFormSheet
 import com.moneytracker.app.ui.components.MonthSelectorPill
 import com.moneytracker.app.ui.components.ObsidianSurfaceCard
-import com.moneytracker.app.ui.components.WalletFilterChips
 import com.moneytracker.app.ui.theme.MonoStyle
 import com.moneytracker.app.ui.theme.ObsidianColors
 import com.moneytracker.app.viewmodel.CalendarDayTotals
@@ -142,14 +141,6 @@ fun CalendarScreen(
                     trackColor = ObsidianColors.JadeElevated
                 )
             }
-        }
-
-        item {
-            WalletFilterChips(
-                wallets = state.wallets,
-                selectedWalletId = state.selectedWalletId,
-                onSelect = { viewModel.setWalletFilter(it) }
-            )
         }
 
         item {
@@ -300,7 +291,6 @@ fun CalendarScreen(
             wallets = state.wallets,
             categories = state.categories,
             paymentMethods = state.paymentMethods,
-            defaultWalletId = state.selectedWalletId,
             defaultDate = state.selectedDate,
             onDismiss = { showExpenseSheet = false },
             onSave = { walletId, categoryId, paymentMethodId, amount, description, expenseDate, installmentMonths ->
@@ -323,7 +313,6 @@ fun CalendarScreen(
         IncomeFormSheet(
             editingIncome = null,
             wallets = state.wallets,
-            defaultWalletId = state.selectedWalletId,
             defaultDate = state.selectedDate,
             onDismiss = { showIncomeSheet = false },
             onSave = { walletId, amount, description, incomeDate ->
@@ -704,7 +693,7 @@ private fun DayDetailSheetContent(
                 ) { inc ->
                     DayTransactionRow(
                         title = inc.description?.takeIf { it.isNotBlank() } ?: "Income",
-                        subtitle = inc.wallets?.name,
+                        subtitle = null,
                         emoji = null,
                         isIncome = true,
                         isProjected = inc.isProjected,
@@ -717,10 +706,7 @@ private fun DayDetailSheetContent(
                     items = dayExpenses,
                     key = { "exp-${it.id}" }
                 ) { exp ->
-                    val subtitle = listOfNotNull(
-                        exp.categories?.name,
-                        exp.wallets?.name
-                    ).joinToString(" • ").takeIf { it.isNotBlank() }
+                    val subtitle = exp.categories?.name?.takeIf { it.isNotBlank() }
 
                     DayTransactionRow(
                         title = exp.description?.takeIf { it.isNotBlank() }

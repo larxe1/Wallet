@@ -17,19 +17,26 @@ import { useIncome } from '../hooks/useIncome';
 import { useWallets } from '../hooks/useWallets';
 import { useFeedback } from '../context/FeedbackContext';
 import { formatCurrency, formatDate } from '../utils/format';
+import {
+  LEDGER_START_MONTH,
+  LEDGER_START_YEAR,
+  clampToLedgerStart,
+} from '../utils/ledgerStart';
 import IncomeForm from '../components/IncomeForm';
 import MonthSelector from '../components/MonthSelector';
-import WalletFilter from '../components/WalletFilter';
 import './Income.css';
 
 const Income = () => {
   const currentDate = new Date();
+  const initialPeriod = clampToLedgerStart(
+    currentDate.getMonth(),
+    currentDate.getFullYear()
+  );
   const [searchParams, setSearchParams] = useSearchParams();
   const urlQuery = searchParams.get('q') || '';
 
-  const [selectedMonth, setSelectedMonth] = useState(currentDate.getMonth());
-  const [selectedYear, setSelectedYear] = useState(currentDate.getFullYear());
-  const [selectedWalletId, setSelectedWalletId] = useState(null);
+  const [selectedMonth, setSelectedMonth] = useState(initialPeriod.month);
+  const [selectedYear, setSelectedYear] = useState(initialPeriod.year);
   const [searchQuery, setSearchQuery] = useState(urlQuery);
   const [sortOrder, setSortOrder] = useState('date_desc');
   const [isFormOpen, setIsFormOpen] = useState(false);
@@ -45,12 +52,6 @@ const Income = () => {
   useEffect(() => {
     setSearchQuery(urlQuery);
   }, [urlQuery]);
-
-  const walletMap = useMemo(() => {
-    const map = new Map();
-    wallets.forEach((w) => map.set(w.id, w));
-    return map;
-  }, [wallets]);
 
   const handleEdit = (inc) => {
     setEditingIncome(inc);
@@ -90,23 +91,18 @@ const Income = () => {
   };
 
   const handleResetFilters = () => {
-    setSelectedWalletId(null);
     handleClearSearch();
   };
 
-  const hasActiveFilters = Boolean(selectedWalletId || searchQuery.trim());
+  const hasActiveFilters = Boolean(searchQuery.trim());
 
   const filteredIncome = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
     const list = income.filter((inc) => {
-      const matchWallet = !selectedWalletId || inc.wallet_id === selectedWalletId;
-      if (!matchWallet) return false;
       if (!query) return true;
 
-      const wallet = walletMap.get(inc.wallet_id);
       const haystack = [
         inc.description,
-        wallet?.name,
         String(inc.amount),
         formatCurrency(inc.amount)
       ]
@@ -129,7 +125,7 @@ const Income = () => {
     });
 
     return list;
-  }, [income, selectedWalletId, searchQuery, sortOrder, walletMap]);
+  }, [income, searchQuery, sortOrder]);
 
   const totalAmount = useMemo(
     () => filteredIncome.reduce((sum, i) => sum + Number(i.amount || 0), 0),
@@ -147,8 +143,8 @@ const Income = () => {
           <MonthSelector
             month={selectedMonth}
             year={selectedYear}
-            minMonth={7}
-            minYear={2026}
+            minMonth={LEDGER_START_MONTH}
+            minYear={LEDGER_START_YEAR}
             onChange={(m, y) => {
               setSelectedMonth(m);
               setSelectedYear(y);
@@ -208,31 +204,13 @@ const Income = () => {
       </section>
 
       <section className="inc-filters-panel" aria-label="Income filters">
-        <div className="inc-filters-row">
-          <WalletFilter
-            wallets={wallets}
-            selectedWalletId={selectedWalletId}
-            onChange={setSelectedWalletId}
-          />
-          {hasActiveFilters && (
-            <button
-              type="button"
-              className="inc-reset-btn"
-              onClick={handleResetFilters}
-            >
-              <RotateCcw size={14} aria-hidden="true" />
-              <span>Reset filters</span>
-            </button>
-          )}
-        </div>
-
         <div className="inc-controls-row">
           <div className="inc-search-wrap">
             <Search size={15} className="inc-search-icon" aria-hidden="true" />
             <input
               type="search"
               className="inc-search-input"
-              placeholder="Search income description or wallet..."
+              placeholder="Search income description or amount..."
               aria-label="Search income"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
@@ -263,6 +241,17 @@ const Income = () => {
               <option value="amount_asc">Amount (Lowest First)</option>
             </select>
           </div>
+
+          {hasActiveFilters && (
+            <button
+              type="button"
+              className="inc-reset-btn"
+              onClick={handleResetFilters}
+            >
+              <RotateCcw size={14} aria-hidden="true" />
+              <span>Reset filters</span>
+            </button>
+          )}
         </div>
       </section>
 
@@ -282,7 +271,7 @@ const Income = () => {
           <h2>No income found</h2>
           <p>
             {hasActiveFilters
-              ? 'No income records match your active search or wallet filter.'
+              ? 'No income records match your active search.'
               : 'No income recorded for this month yet.'}
           </p>
           {hasActiveFilters ? (
@@ -308,76 +297,61 @@ const Income = () => {
                 <tr>
                   <th>Date</th>
                   <th>Description</th>
-                  <th>Wallet</th>
                   <th className="inc-col-right">Amount</th>
                   <th className="inc-col-right">Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {filteredIncome.map((inc, idx) => {
-                  const wallet = walletMap.get(inc.wallet_id);
-
-                  return (
-                    <motion.tr
-                      key={inc.id}
-                      initial={{ opacity: 0, y: 6 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      transition={{
-                        duration: 0.2,
-                        delay: Math.min(idx * 0.02, 0.2),
-                        ease: [0.16, 1, 0.3, 1]
-                      }}
-                    >
-                      <td className="inc-date-cell">
-                        {formatDate(inc.income_date, 'MMM dd, yyyy')}
-                      </td>
-                      <td className="inc-desc-cell">
-                        {inc.description || (
-                          <span className="inc-muted-text">No description</span>
-                        )}
-                      </td>
-                      <td>
-                        <span className="inc-wallet-pill">
-                          <span
-                            className="inc-wallet-dot"
-                            style={{ backgroundColor: wallet?.color || '#28C991' }}
-                            aria-hidden="true"
-                          />
-                          <span>{wallet ? wallet.name : 'Unknown'}</span>
-                        </span>
-                      </td>
-                      <td className="inc-col-right inc-amount-cell">
-                        +{formatCurrency(inc.amount)}
-                      </td>
-                      <td className="inc-col-right">
-                        <div className="inc-row-actions">
-                          <button
-                            type="button"
-                            className="inc-icon-btn inc-icon-btn--edit"
-                            onClick={() => handleEdit(inc)}
-                            aria-label={`Edit ${inc.description || 'income'}`}
-                            title="Edit income"
-                          >
-                            <Pencil size={15} />
-                          </button>
-                          <button
-                            type="button"
-                            className="inc-icon-btn inc-icon-btn--delete"
-                            onClick={() => handleDelete(inc)}
-                            aria-label={`Delete ${inc.description || 'income'}`}
-                            title="Delete income"
-                          >
-                            <Trash2 size={15} />
-                          </button>
-                        </div>
-                      </td>
-                    </motion.tr>
-                  );
-                })}
+                {filteredIncome.map((inc, idx) => (
+                  <motion.tr
+                    key={inc.id}
+                    initial={{ opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{
+                      duration: 0.2,
+                      delay: Math.min(idx * 0.02, 0.2),
+                      ease: [0.16, 1, 0.3, 1]
+                    }}
+                  >
+                    <td className="inc-date-cell">
+                      {formatDate(inc.income_date, 'MMM dd, yyyy')}
+                    </td>
+                    <td className="inc-desc-cell">
+                      {inc.description || (
+                        <span className="inc-muted-text">No description</span>
+                      )}
+                    </td>
+                    <td className="inc-col-right inc-amount-cell">
+                      +{formatCurrency(inc.amount)}
+                    </td>
+                    <td className="inc-col-right">
+                      <div className="inc-row-actions">
+                        <button
+                          type="button"
+                          className="inc-icon-btn inc-icon-btn--edit"
+                          onClick={() => handleEdit(inc)}
+                          aria-label={`Edit ${inc.description || 'income'}`}
+                          title="Edit income"
+                        >
+                          <Pencil size={15} />
+                        </button>
+                        <button
+                          type="button"
+                          className="inc-icon-btn inc-icon-btn--delete"
+                          onClick={() => handleDelete(inc)}
+                          aria-label={`Delete ${inc.description || 'income'}`}
+                          title="Delete income"
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                      </div>
+                    </td>
+                  </motion.tr>
+                ))}
               </tbody>
               <tfoot>
                 <tr>
-                  <td colSpan={3} className="inc-total-label">
+                  <td colSpan={2} className="inc-total-label">
                     Total ({filteredIncome.length}{' '}
                     {filteredIncome.length === 1 ? 'deposit' : 'deposits'})
                   </td>
@@ -391,67 +365,55 @@ const Income = () => {
           </div>
 
           <div className="inc-mobile-list" aria-label="Income list">
-            {filteredIncome.map((inc, idx) => {
-              const wallet = walletMap.get(inc.wallet_id);
+            {filteredIncome.map((inc, idx) => (
+              <motion.article
+                key={inc.id}
+                className="inc-mobile-card"
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{
+                  duration: 0.2,
+                  delay: Math.min(idx * 0.02, 0.2),
+                  ease: [0.16, 1, 0.3, 1]
+                }}
+              >
+                <div className="inc-mobile-top">
+                  <div className="inc-mobile-title">
+                    {inc.description || (
+                      <span className="inc-muted-text">No description</span>
+                    )}
+                  </div>
+                  <div className="inc-mobile-amount">+{formatCurrency(inc.amount)}</div>
+                </div>
 
-              return (
-                <motion.article
-                  key={inc.id}
-                  className="inc-mobile-card"
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{
-                    duration: 0.2,
-                    delay: Math.min(idx * 0.02, 0.2),
-                    ease: [0.16, 1, 0.3, 1]
-                  }}
-                >
-                  <div className="inc-mobile-top">
-                    <div className="inc-mobile-title">
-                      {inc.description || (
-                        <span className="inc-muted-text">No description</span>
-                      )}
-                    </div>
-                    <div className="inc-mobile-amount">+{formatCurrency(inc.amount)}</div>
+                <div className="inc-mobile-bottom">
+                  <div className="inc-mobile-meta">
+                    <span className="inc-mobile-date">
+                      {formatDate(inc.income_date, 'MMM dd, yyyy')}
+                    </span>
                   </div>
 
-                  <div className="inc-mobile-bottom">
-                    <div className="inc-mobile-meta">
-                      <span className="inc-wallet-pill">
-                        <span
-                          className="inc-wallet-dot"
-                          style={{ backgroundColor: wallet?.color || '#28C991' }}
-                          aria-hidden="true"
-                        />
-                        <span>{wallet ? wallet.name : 'Unknown'}</span>
-                      </span>
-                      <span className="inc-mobile-date">
-                        {formatDate(inc.income_date, 'MMM dd, yyyy')}
-                      </span>
-                    </div>
-
-                    <div className="inc-row-actions">
-                      <button
-                        type="button"
-                        className="inc-icon-btn inc-icon-btn--edit"
-                        onClick={() => handleEdit(inc)}
-                        aria-label={`Edit ${inc.description || 'income'}`}
-                      >
-                        <Pencil size={15} />
-                      </button>
-                      <button
-                        type="button"
-                        className="inc-icon-btn inc-icon-btn--delete"
-                        onClick={() => handleDelete(inc)}
-                        aria-label={`Delete ${inc.description || 'income'}`}
-                      >
-                        <Trash2 size={15} />
-                      </button>
-                    </div>
+                  <div className="inc-row-actions">
+                    <button
+                      type="button"
+                      className="inc-icon-btn inc-icon-btn--edit"
+                      onClick={() => handleEdit(inc)}
+                      aria-label={`Edit ${inc.description || 'income'}`}
+                    >
+                      <Pencil size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      className="inc-icon-btn inc-icon-btn--delete"
+                      onClick={() => handleDelete(inc)}
+                      aria-label={`Delete ${inc.description || 'income'}`}
+                    >
+                      <Trash2 size={15} />
+                    </button>
                   </div>
-                </motion.article>
-              );
-            })}
+                </div>
+              </motion.article>
+            ))}
 
             <div className="inc-mobile-total">
               <span>
@@ -467,7 +429,6 @@ const Income = () => {
       <IncomeForm
         isOpen={isFormOpen}
         income={editingIncome}
-        defaultWalletId={selectedWalletId || undefined}
         onClose={handleCloseForm}
         onSave={async (data) => {
           if (editingIncome) {

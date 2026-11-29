@@ -27,7 +27,13 @@ import { useCategories } from '../hooks/useCategories';
 import { usePaymentMethods } from '../hooks/usePaymentMethods';
 import { useFeedback } from '../context/FeedbackContext';
 import { formatCurrency, formatDate, parseLocalDate } from '../utils/format';
-import WalletCardStack from '../components/WalletCardStack';
+import {
+  LEDGER_START_MONTH,
+  LEDGER_START_YEAR,
+  clampToLedgerStart,
+  getPrimaryWalletId,
+} from '../utils/ledgerStart';
+import BalanceCard from '../components/BalanceCard';
 import SpendingChart from '../components/SpendingChart';
 import TrendChart from '../components/TrendChart';
 import CategoryPieChart from '../components/CategoryPieChart';
@@ -157,17 +163,19 @@ const CHART_VIEWS = [
 
 const Dashboard = () => {
   const currentDate = new Date();
-  const [selectedMonth, setSelectedMonth] = useState(currentDate.getMonth());
-  const [selectedYear, setSelectedYear] = useState(currentDate.getFullYear());
+  const initialPeriod = clampToLedgerStart(
+    currentDate.getMonth(),
+    currentDate.getFullYear()
+  );
+  const [selectedMonth, setSelectedMonth] = useState(initialPeriod.month);
+  const [selectedYear, setSelectedYear] = useState(initialPeriod.year);
   const [timeframe, setTimeframe] = useState('monthly'); // 'monthly' | 'annual'
   const [isPrivacyMode, setIsPrivacyMode] = useState(true);
   const [excludedCategoryIds, setExcludedCategoryIds] = useState(new Set());
-  const [selectedWalletId, setSelectedWalletId] = useState('all');
   const [activeChartView, setActiveChartView] = useState('trend'); // 'trend' | 'categories' | 'averages'
   const [isCatFilterOpen, setIsCatFilterOpen] = useState(false);
 
   const [quickAddType, setQuickAddType] = useState(null); // 'expense' | 'income' | null
-  const [quickAddWalletId, setQuickAddWalletId] = useState(null);
 
   const catPopoverRef = useRef(null);
   const shouldReduceMotion = useReducedMotion();
@@ -210,17 +218,11 @@ const Dashboard = () => {
 
   const walletsData = dashboardData?.walletsData || [];
 
-  const activeWalletEntry = useMemo(
-    () => walletsData.find((w) => w.wallet.id === selectedWalletId) || null,
-    [walletsData, selectedWalletId]
-  );
-
-  const effectiveWalletId = activeWalletEntry ? activeWalletEntry.wallet.id : 'all';
-
-  const visibleWalletIds = useMemo(
-    () => new Set(walletsData.map((w) => w.wallet.id)),
-    [walletsData]
-  );
+  const primaryWalletColor = useMemo(() => {
+    const primaryId = getPrimaryWalletId(wallets);
+    const matched = wallets.find((w) => w.id === primaryId) || walletsData[0]?.wallet;
+    return matched?.color || '#28C991';
+  }, [wallets, walletsData]);
 
   const aggregated = useMemo(() => {
     const allTotalIncome = walletsData.reduce(
@@ -231,19 +233,6 @@ const Dashboard = () => {
       (sum, w) => sum + (Number(w.totalExpenses) || 0),
       0
     );
-
-    if (activeWalletEntry) {
-      return {
-        walletName: activeWalletEntry.wallet.name,
-        totalIncome: Number(activeWalletEntry.totalIncome) || 0,
-        totalExpenses: Number(activeWalletEntry.totalExpenses) || 0,
-        allTotalIncome,
-        allTotalExpenses,
-        rawCategoryExpenses: activeWalletEntry.expenses || [],
-        trendData: activeWalletEntry.trendData || [],
-        averages: activeWalletEntry.averages || [],
-      };
-    }
 
     const catMap = {};
     walletsData.forEach((w) => {
@@ -283,16 +272,13 @@ const Dashboard = () => {
       .slice(0, 5);
 
     return {
-      walletName: 'All Wallets',
       totalIncome: allTotalIncome,
       totalExpenses: allTotalExpenses,
-      allTotalIncome,
-      allTotalExpenses,
       rawCategoryExpenses: combinedExpenses,
       trendData: combinedTrend,
       averages: combinedAverages,
     };
-  }, [walletsData, activeWalletEntry]);
+  }, [walletsData]);
 
   const filteredCategoryExpenses = useMemo(
     () =>
@@ -302,38 +288,27 @@ const Dashboard = () => {
     [aggregated.rawCategoryExpenses, excludedCategoryIds]
   );
 
-  // Recent combined transactions for selected month & wallet
+  // Recent transactions for selected month
   const recentTransactions = useMemo(() => {
-    const matchWallet = (wId) =>
-      effectiveWalletId === 'all'
-        ? visibleWalletIds.size === 0 || visibleWalletIds.has(wId)
-        : wId === effectiveWalletId;
+    const expRows = (expenses || []).map((e) => ({
+      id: `exp-${e.id}`,
+      type: 'expense',
+      amount: Number(e.amount) || 0,
+      description: e.description || e.categories?.name || 'Expense',
+      dateStr: e.expense_date,
+      createdAt: e.created_at || '',
+      categoryIcon: e.categories?.icon,
+    }));
 
-    const expRows = (expenses || [])
-      .filter((e) => matchWallet(e.wallet_id))
-      .map((e) => ({
-        id: `exp-${e.id}`,
-        type: 'expense',
-        amount: Number(e.amount) || 0,
-        description: e.description || e.categories?.name || 'Expense',
-        dateStr: e.expense_date,
-        createdAt: e.created_at || '',
-        categoryIcon: e.categories?.icon,
-        walletName: e.wallets?.name || '',
-      }));
-
-    const incRows = (income || [])
-      .filter((i) => matchWallet(i.wallet_id))
-      .map((i) => ({
-        id: `inc-${i.id}`,
-        type: 'income',
-        amount: Number(i.amount) || 0,
-        description: i.description || 'Income',
-        dateStr: i.income_date,
-        createdAt: i.created_at || '',
-        categoryIcon: null,
-        walletName: i.wallets?.name || '',
-      }));
+    const incRows = (income || []).map((i) => ({
+      id: `inc-${i.id}`,
+      type: 'income',
+      amount: Number(i.amount) || 0,
+      description: i.description || 'Income',
+      dateStr: i.income_date,
+      createdAt: i.created_at || '',
+      categoryIcon: null,
+    }));
 
     return [...expRows, ...incRows]
       .sort((a, b) => {
@@ -343,18 +318,12 @@ const Dashboard = () => {
         return String(b.createdAt).localeCompare(String(a.createdAt));
       })
       .slice(0, 5);
-  }, [expenses, income, effectiveWalletId, visibleWalletIds]);
+  }, [expenses, income]);
 
   // Recurring summary widget
   const recurringSummary = useMemo(() => {
     const todayStart = startOfLocalDay(new Date());
-    const activeItems = (recurring || []).filter((r) => {
-      if (!r.is_active) return false;
-      if (effectiveWalletId === 'all') {
-        return visibleWalletIds.size === 0 || visibleWalletIds.has(r.wallet_id);
-      }
-      return r.wallet_id === effectiveWalletId;
-    });
+    const activeItems = (recurring || []).filter((r) => r.is_active);
 
     const withNext = activeItems
       .map((item) => ({
@@ -368,7 +337,7 @@ const Dashboard = () => {
       nextItem: withNext[0] || null,
       todayStart,
     };
-  }, [recurring, effectiveWalletId, visibleWalletIds]);
+  }, [recurring]);
 
   // Spending Pace sparkline & delta
   const paceSummary = useMemo(() => {
@@ -398,22 +367,15 @@ const Dashboard = () => {
 
   // KPI Pill Badges
   const incomeBadgeText = useMemo(() => {
-    if (effectiveWalletId === 'all') {
-      if (aggregated.totalIncome <= 0) return 'All-time';
-      if (aggregated.totalIncome >= aggregated.totalExpenses) {
-        const netRate = Math.round(
-          ((aggregated.totalIncome - aggregated.totalExpenses) / aggregated.totalIncome) * 100
-        );
-        return `+${netRate}% net`;
-      }
-      return 'Cumulative';
+    if (aggregated.totalIncome <= 0) return 'All-time';
+    if (aggregated.totalIncome >= aggregated.totalExpenses) {
+      const netRate = Math.round(
+        ((aggregated.totalIncome - aggregated.totalExpenses) / aggregated.totalIncome) * 100
+      );
+      return `+${netRate}% net`;
     }
-    const share =
-      aggregated.allTotalIncome > 0
-        ? Math.round((aggregated.totalIncome / aggregated.allTotalIncome) * 100)
-        : 0;
-    return `${share}% share`;
-  }, [effectiveWalletId, aggregated]);
+    return 'Cumulative';
+  }, [aggregated]);
 
   const expenseBadgeText = useMemo(() => {
     if (aggregated.totalIncome > 0) {
@@ -433,9 +395,8 @@ const Dashboard = () => {
     return format(new Date(selectedYear, selectedMonth, 1), 'yyyy-MM-dd');
   }, [selectedMonth, selectedYear]);
 
-  const handleQuickAdd = (type, walletId) => {
+  const handleQuickAdd = (type) => {
     setQuickAddType(type);
-    setQuickAddWalletId(walletId && walletId !== 'all' ? walletId : null);
   };
 
   const handleSaveQuickExpense = async (formData) => {
@@ -472,7 +433,6 @@ const Dashboard = () => {
       }
 
       setQuickAddType(null);
-      setQuickAddWalletId(null);
       await Promise.all([
         fetchDashboardData(selectedMonth, selectedYear, timeframe),
         fetchExpenses({ month: selectedMonth + 1, year: selectedYear }),
@@ -491,7 +451,6 @@ const Dashboard = () => {
       }
       showToast('Income added', 'success');
       setQuickAddType(null);
-      setQuickAddWalletId(null);
       await Promise.all([
         fetchDashboardData(selectedMonth, selectedYear, timeframe),
         fetchIncome({ month: selectedMonth + 1, year: selectedYear }),
@@ -539,7 +498,6 @@ const Dashboard = () => {
               <div className="skeleton" style={{ width: 190, height: 34 }} />
               <div className="skeleton" style={{ width: 320, height: 38, borderRadius: 999 }} />
             </div>
-            <div className="skeleton" style={{ width: '100%', height: 42, borderRadius: 999 }} />
             <div className="skeleton" style={{ width: '100%', height: 332, borderRadius: 22 }} />
             <div className="dash-bottom-split">
               <div className="skeleton" style={{ width: '100%', height: 236, borderRadius: 22 }} />
@@ -617,8 +575,8 @@ const Dashboard = () => {
               <MonthSelector
                 month={selectedMonth}
                 year={selectedYear}
-                minMonth={7}
-                minYear={2026}
+                minMonth={LEDGER_START_MONTH}
+                minYear={LEDGER_START_YEAR}
                 hideMonth={timeframe === 'annual'}
                 onChange={(m, y) => {
                   setSelectedMonth(m);
@@ -694,65 +652,6 @@ const Dashboard = () => {
               </div>
             </div>
           </header>
-
-          {/* Wallet Pill Selector Bar */}
-          <nav className="dash-wallet-pills" aria-label="Filter dashboard by wallet">
-            <button
-              type="button"
-              className={`dash-wallet-pill ${effectiveWalletId === 'all' ? 'active' : ''}`}
-              aria-pressed={effectiveWalletId === 'all'}
-              onClick={() => setSelectedWalletId('all')}
-            >
-              {effectiveWalletId === 'all' && (
-                <motion.div
-                  layoutId="dash-wallet-pill"
-                  className="dash-wallet-pill-bg"
-                  transition={
-                    shouldReduceMotion
-                      ? { duration: 0.01 }
-                      : { type: 'spring', stiffness: 400, damping: 30 }
-                  }
-                />
-              )}
-              <span className="dash-wallet-pill-content">
-                <Layers size={14} aria-hidden="true" />
-                <span>All Wallets</span>
-              </span>
-            </button>
-
-            {walletsData.map((wItem) => {
-              const w = wItem.wallet;
-              const isActive = effectiveWalletId === w.id;
-              return (
-                <button
-                  key={w.id}
-                  type="button"
-                  className={`dash-wallet-pill ${isActive ? 'active' : ''}`}
-                  aria-pressed={isActive}
-                  onClick={() => setSelectedWalletId(w.id)}
-                >
-                  {isActive && (
-                    <motion.div
-                      layoutId="dash-wallet-pill"
-                      className="dash-wallet-pill-bg"
-                      transition={
-                        shouldReduceMotion
-                          ? { duration: 0.01 }
-                          : { type: 'spring', stiffness: 400, damping: 30 }
-                      }
-                    />
-                  )}
-                  <span className="dash-wallet-pill-content">
-                    <span
-                      className="dash-wallet-dot"
-                      style={{ backgroundColor: isActive ? '#051A13' : w.color || '#28C991' }}
-                    />
-                    <span>{w.name}</span>
-                  </span>
-                </button>
-              );
-            })}
-          </nav>
 
           {/* Primary Chart Card (NO double-nested glass cards) */}
           <section className="dash-chart-card" aria-label="Cashflow and spending overview">
@@ -905,7 +804,7 @@ const Dashboard = () => {
                   />
                 </div>
                 <p className="dash-kpi-subtitle">
-                  Cumulative inflow · {aggregated.walletName}
+                  Cumulative inflow
                 </p>
               </div>
 
@@ -927,19 +826,20 @@ const Dashboard = () => {
                   />
                 </div>
                 <p className="dash-kpi-subtitle">
-                  Cumulative outflow · {aggregated.walletName}
+                  Cumulative outflow
                 </p>
               </div>
             </div>
           </div>
         </div>
 
-        {/* RIGHT COLUMN: Wallet Card Stack + Overlapping Glass Transactions + Mini Widgets */}
-        <aside className="dash-right-col" aria-label="Wallets and activity">
-          <WalletCardStack
-            walletsData={walletsData}
-            selectedWalletId={effectiveWalletId}
-            onSelectWallet={setSelectedWalletId}
+        {/* RIGHT COLUMN: Balance Card + Overlapping Glass Transactions + Mini Widgets */}
+        <aside className="dash-right-col" aria-label="Balance and activity">
+          <BalanceCard
+            walletName="My Balance"
+            walletColor={primaryWalletColor}
+            totalIncome={aggregated.totalIncome}
+            totalExpenses={aggregated.totalExpenses}
             isPrivacyMode={isPrivacyMode}
             onQuickAdd={handleQuickAdd}
           />
@@ -963,7 +863,7 @@ const Dashboard = () => {
                 <button
                   type="button"
                   className="dash-tx-add-btn"
-                  onClick={() => handleQuickAdd('expense', effectiveWalletId)}
+                  onClick={() => handleQuickAdd('expense')}
                 >
                   <Plus size={14} />
                   <span>Add Expense</span>
@@ -997,9 +897,6 @@ const Dashboard = () => {
                         </span>
                         <span className="dash-tx-sub">
                           {formatDate(tx.dateStr, 'MMM d')}
-                          {effectiveWalletId === 'all' && tx.walletName
-                            ? ` · ${tx.walletName}`
-                            : ''}
                         </span>
                       </div>
 
@@ -1085,7 +982,7 @@ const Dashboard = () => {
                   </defs>
                   <path d={paceSummary.areaPath} fill="url(#paceAreaGrad)" />
                   <motion.path
-                    key={`${effectiveWalletId}-${timeframe}-${selectedMonth}-${selectedYear}`}
+                    key={`${timeframe}-${selectedMonth}-${selectedYear}`}
                     d={paceSummary.linePath}
                     fill="none"
                     stroke="url(#paceLineGrad)"
@@ -1132,27 +1029,19 @@ const Dashboard = () => {
       {/* Quick-Add Expense / Income Modals */}
       <ExpenseForm
         isOpen={quickAddType === 'expense'}
-        onClose={() => {
-          setQuickAddType(null);
-          setQuickAddWalletId(null);
-        }}
+        onClose={() => setQuickAddType(null)}
         onSave={handleSaveQuickExpense}
         wallets={wallets}
         categories={categories}
         paymentMethods={paymentMethods}
-        defaultWalletId={quickAddWalletId}
         defaultDate={defaultQuickDate}
       />
 
       <IncomeForm
         isOpen={quickAddType === 'income'}
-        onClose={() => {
-          setQuickAddType(null);
-          setQuickAddWalletId(null);
-        }}
+        onClose={() => setQuickAddType(null)}
         onSave={handleSaveQuickIncome}
         wallets={wallets}
-        defaultWalletId={quickAddWalletId}
         defaultDate={defaultQuickDate}
       />
     </div>

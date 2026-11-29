@@ -92,76 +92,76 @@ class FinanceMathTest {
     }
 
     @Test
-    fun dashboardAggregation_excludesAlexCaseInsensitivelyAndComputesTrends() {
+    fun dashboardAggregation_usesPrimaryWalletSortedByOrderAndComputesTrends() {
         val wallets = listOf(
-            Wallet(id = "w-alex", name = "Alex", color = "#F06478"),
-            Wallet(id = "w-alex2", name = "  ALEX ", color = "#F06478"),
-            Wallet(id = "w-main", name = "BPI Savings", color = "#28C991"),
-            Wallet(id = "w-cash", name = "Cash", color = "#8E7CF8")
+            Wallet(id = "w-secondary", name = "Secondary", color = "#F06478", sortOrder = 2),
+            Wallet(id = "w-main", name = "Main", color = "#28C991", sortOrder = 1)
         )
 
         val expenses = listOf(
             Expense(
                 id = "e1",
-                walletId = "w-alex",
+                walletId = "w-secondary",
                 categoryId = "c1",
                 amount = 9999.0,
-                expenseDate = "2026-09-10",
-                categories = CategorySummaryRef("Rent", "🏠")
+                expenseDate = "2027-01-10",
+                categories = CategorySummaryRef("Rent", "home")
             ),
             Expense(
                 id = "e2",
                 walletId = "w-main",
                 categoryId = "c1",
                 amount = 1000.0,
-                expenseDate = "2026-09-05",
-                categories = CategorySummaryRef("Rent", "🏠")
+                expenseDate = "2027-01-05",
+                categories = CategorySummaryRef("Rent", "home")
             ),
             Expense(
                 id = "e3",
-                walletId = "w-cash",
+                walletId = "w-main",
                 categoryId = "c2",
                 amount = 500.0,
-                expenseDate = "2026-09-12",
-                categories = CategorySummaryRef("Grocery", "🛒")
+                expenseDate = "2027-01-12",
+                categories = CategorySummaryRef("Grocery", "grocery")
             ),
             Expense(
                 id = "e4",
                 walletId = "w-main",
                 categoryId = "c1",
                 amount = 600.0,
-                expenseDate = "2026-08-15",
-                categories = CategorySummaryRef("Rent", "🏠")
+                expenseDate = "2026-12-15",
+                categories = CategorySummaryRef("Rent", "home")
             )
         )
 
         val income = listOf(
-            Income(id = "i1", walletId = "w-alex", amount = 50000.0, incomeDate = "2026-09-01"),
-            Income(id = "i2", walletId = "w-main", amount = 10000.0, incomeDate = "2026-09-01"),
-            Income(id = "i3", walletId = "w-cash", amount = 2000.0, incomeDate = "2026-09-02")
+            Income(id = "i1", walletId = "w-secondary", amount = 50000.0, incomeDate = "2027-01-01"),
+            Income(id = "i2", walletId = "w-main", amount = 10000.0, incomeDate = "2027-01-01"),
+            Income(id = "i3", walletId = "w-main", amount = 2000.0, incomeDate = "2026-12-02")
         )
+
+        assertEquals("w-main", FinanceMath.primaryWallet(wallets)?.id)
 
         val summary = FinanceMath.computeDashboardByWallet(
             wallets = wallets,
             allExpenses = expenses,
             allIncome = income,
-            year = 2026,
-            month = 9,
+            year = 2027,
+            month = 1,
             timeframe = DashboardTimeframe.MONTHLY
         )
 
-        // Alex excluded completely
-        assertEquals(2, summary.walletsData.size)
-        assertTrue(summary.walletsData.none { it.wallet.name.trim().equals("alex", ignoreCase = true) })
+        // Single primary wallet (lowest sortOrder) is aggregated
+        assertEquals(1, summary.walletsData.size)
+        assertEquals("w-main", summary.walletsData.first().wallet.id)
         assertEquals(12000.0, summary.totalIncome, 1e-6)
         assertEquals(2100.0, summary.totalExpenses, 1e-6)
         assertEquals(9900.0, summary.netBalance, 1e-6)
 
-        // 6-month trend ending Sep 2026
+        // 6-month trend ending Jan 2027
         assertEquals(6, summary.trendData.size)
-        assertEquals("Aug", summary.trendData[4].label)
+        assertEquals("Dec", summary.trendData[4].label)
         assertEquals(600.0, summary.trendData[4].total, 1e-6)
-        assertEquals("Sep", summary.trendData[5].label)
+        assertEquals("Jan", summary.trendData[5].label)
         assertEquals(1500.0, summary.trendData[5].total, 1e-6)
 
         // Pace delta: (1500 - 600) / 600 = +150%
@@ -273,10 +273,11 @@ class FinanceMathTest {
 
     @Test
     fun monthFloorAndDefaultCategories_matchSpec() {
-        assertTrue(FinanceMath.isBeforeMonthFloor(2026, 7))
-        assertFalse(FinanceMath.isBeforeMonthFloor(2026, 8))
-        assertEquals(2026 to 8, FinanceMath.clampToMonthFloor(2025, 12))
-        assertEquals(2026 to 10, FinanceMath.clampToMonthFloor(2026, 10))
+        assertTrue(FinanceMath.isBeforeMonthFloor(2026, 11))
+        assertFalse(FinanceMath.isBeforeMonthFloor(2026, 12))
+        assertEquals(2026 to 12, FinanceMath.clampToMonthFloor(2025, 12))
+        assertEquals(2026 to 12, FinanceMath.clampToMonthFloor(2026, 10))
+        assertEquals(2027 to 1, FinanceMath.clampToMonthFloor(2027, 1))
         assertEquals(12, FinanceMath.DEFAULT_CATEGORIES.size)
         assertEquals("Rent", FinanceMath.DEFAULT_CATEGORIES.first().name)
         assertEquals("home", FinanceMath.DEFAULT_CATEGORIES.first().icon)

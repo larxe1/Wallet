@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -117,7 +116,6 @@ fun ExpenseFormSheet(
     wallets: List<Wallet>,
     categories: List<Category>,
     paymentMethods: List<PaymentMethod>,
-    defaultWalletId: String? = null,
     defaultDate: String? = null,
     onDismiss: () -> Unit,
     onSave: (
@@ -141,13 +139,10 @@ fun ExpenseFormSheet(
     var description by remember(editingExpense?.id) {
         mutableStateOf(editingExpense?.description.orEmpty())
     }
-    var selectedWalletId by remember(editingExpense?.id, defaultWalletId) {
-        val matchedDefault = defaultWalletId
-            ?.takeIf { id -> id != "all" && wallets.any { it.id == id } }
+    var selectedWalletId by remember(editingExpense?.id, wallets) {
         mutableStateOf(
             editingExpense?.walletId
-                ?: matchedDefault
-                ?: wallets.firstOrNull()?.id.orEmpty()
+                ?: FinanceMath.primaryWallet(wallets)?.id.orEmpty()
         )
     }
     var selectedCategoryId by remember(editingExpense?.id) {
@@ -175,9 +170,8 @@ fun ExpenseFormSheet(
     var showDatePicker by remember { mutableStateOf(false) }
 
     LaunchedEffect(wallets, categories, paymentMethods) {
-        if (selectedWalletId.isBlank() && wallets.isNotEmpty()) {
-            val matched = defaultWalletId?.takeIf { id -> id != "all" && wallets.any { it.id == id } }
-            selectedWalletId = matched ?: wallets.first().id
+        if (!isEditing && selectedWalletId.isBlank() && wallets.isNotEmpty()) {
+            selectedWalletId = FinanceMath.primaryWallet(wallets)?.id.orEmpty()
         }
         if (!isEditing && selectedCategoryId == null && categories.isNotEmpty()) {
             selectedCategoryId = categories.first().id
@@ -368,67 +362,6 @@ fun ExpenseFormSheet(
                         style = MaterialTheme.typography.labelMedium,
                         color = ObsidianColors.EmeraldPrimary
                     )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Wallet Selector
-            Text(
-                text = "Wallet",
-                style = MaterialTheme.typography.labelLarge,
-                color = ObsidianColors.TextSecondary
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            if (wallets.isEmpty()) {
-                Text(
-                    text = "No wallets available",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = ObsidianColors.TextMuted
-                )
-            } else {
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    items(wallets, key = { it.id }) { wallet ->
-                        val selected = wallet.id == selectedWalletId
-                        FilterChip(
-                            selected = selected,
-                            onClick = {
-                                validationError = null
-                                selectedWalletId = wallet.id
-                            },
-                            label = {
-                                Text(
-                                    text = wallet.name,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            },
-                            leadingIcon = {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(parseHexColor(wallet.color))
-                                )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                containerColor = ObsidianColors.JadeMuted,
-                                labelColor = ObsidianColors.TextSecondary,
-                                selectedContainerColor = ObsidianColors.EmeraldPrimary.copy(alpha = 0.18f),
-                                selectedLabelColor = ObsidianColors.EmeraldBright
-                            ),
-                            border = FilterChipDefaults.filterChipBorder(
-                                enabled = true,
-                                selected = selected,
-                                borderColor = ObsidianColors.Hairline,
-                                selectedBorderColor = ObsidianColors.EmeraldPrimary
-                            ),
-                            modifier = Modifier.heightIn(min = 48.dp)
-                        )
-                    }
                 }
             }
 
@@ -701,7 +634,7 @@ fun ExpenseFormSheet(
                                 validationError = "Enter an amount greater than 0"
                             }
                             selectedWalletId.isBlank() -> {
-                                validationError = "Select a wallet"
+                                validationError = "Account wallet is not loaded yet. Please try again."
                             }
                             else -> {
                                 val months = if (!isEditing && isInstallment) {

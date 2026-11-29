@@ -7,7 +7,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,8 +21,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CalendarMonth
@@ -64,7 +61,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.moneytracker.app.data.model.Wallet
 import com.moneytracker.app.domain.FinanceMath
 import com.moneytracker.app.ui.theme.MonoStyle
 import com.moneytracker.app.ui.theme.ObsidianColors
@@ -434,103 +430,6 @@ private fun MonthYearPickerDialog(
             }
         }
     )
-}
-
-/**
- * Horizontal wallet filter pills ("All Wallets" + each wallet with its color swatch).
- */
-@Composable
-fun WalletFilterChips(
-    wallets: List<Wallet>,
-    selectedWalletId: String?,
-    onSelect: (String?) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val isAllSelected = selectedWalletId.isNullOrBlank() || selectedWalletId == "all"
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        WalletChipItem(
-            label = "All Wallets",
-            dotColor = ObsidianColors.EmeraldPrimary,
-            showDot = false,
-            selected = isAllSelected,
-            onClick = { onSelect(null) }
-        )
-        wallets.forEach { wallet ->
-            WalletChipItem(
-                label = wallet.name,
-                dotColor = parseHexColor(wallet.color),
-                showDot = true,
-                selected = selectedWalletId == wallet.id,
-                onClick = { onSelect(wallet.id) }
-            )
-        }
-    }
-}
-
-@Composable
-private fun WalletChipItem(
-    label: String,
-    dotColor: Color,
-    showDot: Boolean,
-    selected: Boolean,
-    onClick: () -> Unit
-) {
-    val bgColor by animateColorAsState(
-        targetValue = if (selected) ObsidianColors.EmeraldPrimary else ObsidianColors.JadeElevated,
-        animationSpec = tween(160),
-        label = "walletChipBg"
-    )
-    val textColor by animateColorAsState(
-        targetValue = if (selected) ObsidianColors.TextOnAccent else ObsidianColors.TextSecondary,
-        animationSpec = tween(160),
-        label = "walletChipFg"
-    )
-    val borderColor = if (selected) ObsidianColors.EmeraldBright else ObsidianColors.Hairline
-
-    Box(
-        modifier = Modifier
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(999.dp))
-            .clickable(role = Role.Tab, onClick = onClick)
-            .padding(vertical = 4.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Surface(
-            shape = RoundedCornerShape(999.dp),
-            color = bgColor,
-            border = BorderStroke(1.dp, borderColor)
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (showDot) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(if (selected) ObsidianColors.TextOnAccent else dotColor)
-                    )
-                }
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelLarge.copy(
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                    ),
-                    color = textColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-    }
 }
 
 /**

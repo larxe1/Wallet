@@ -409,7 +409,6 @@ private fun AuthenticatedShell(
                     composable(Routes.DASHBOARD) {
                         DashboardScreen(
                             viewModel = dashboardViewModel,
-                            onNavigateToSettings = { navigateToSettings() },
                             onNavigateToRecurring = { navigateToTab(Routes.RECURRING) },
                             onNavigateToExpenses = { navigateToTab(Routes.EXPENSES) },
                             onSnackbar = showSnackbar

@@ -411,23 +411,6 @@
   color: var(--text-secondary, #9bb8a9);
 }
 
-.exp-wallet-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 0.85rem;
-  font-weight: 500;
-  color: var(--text-primary, #eef6f1);
-  white-space: nowrap;
-}
-
-.exp-wallet-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-
 .exp-col-right {
   text-align: right !important;
 }

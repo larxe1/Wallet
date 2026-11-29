@@ -264,13 +264,12 @@ create or replace function seed_default_data(p_user_id uuid)
 returns void
 language plpgsql
 security definer
+set search_path = public
 as $$
 begin
-  -- Insert default wallets
+  -- Insert default wallet
   insert into public.wallets (user_id, name, color, sort_order) values
-    (p_user_id, 'Elijah', '#6366f1', 1),
-    (p_user_id, 'Combined Wallet', '#f59e0b', 2),
-    (p_user_id, 'Alex', '#14b8a6', 3);
+    (p_user_id, 'My Wallet', '#28C991', 1);
 
   -- Insert default categories
   insert into public.categories (user_id, name, icon, sort_order) values

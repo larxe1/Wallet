@@ -1,6 +1,6 @@
 {
-  "version": "1.2.2",
-  "build": 4,
-  "releasedAt": "2026-11-28T02:20:00Z",
-  "releaseNotes": "Lock sign-in to owner account, keep device sessions signed in across temporary network errors, and require persistent release signing for Obtainium updates."
+  "version": "1.3.0",
+  "build": 5,
+  "releasedAt": "2026-11-29T10:44:24Z",
+  "releaseNotes": "Single-wallet mode; Aug-Nov 2026 history archived; ledger starts December 2026."
 }

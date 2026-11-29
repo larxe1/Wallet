@@ -27,7 +27,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -74,7 +73,6 @@ import com.moneytracker.app.domain.FinanceMath
 import com.moneytracker.app.ui.components.CategoryIcon
 import com.moneytracker.app.ui.components.EmeraldPrimaryButton
 import com.moneytracker.app.ui.components.ObsidianSegmentedPill
-import com.moneytracker.app.ui.components.parseHexColor
 import com.moneytracker.app.ui.theme.MonoStyle
 import com.moneytracker.app.ui.theme.MoneyTrackerTheme
 import com.moneytracker.app.ui.theme.ObsidianColors
@@ -126,19 +124,11 @@ class QuickLogActivity : ComponentActivity() {
         val typeFromUri = intent?.data?.getQueryParameter("type")
         val initialType = (typeFromExtra ?: typeFromUri ?: "expense")
 
-        val walletFromExtra = intent?.getStringExtra(EXTRA_WALLET_ID)
-        val walletFromUri = intent?.data?.getQueryParameter("wallet")?.takeIf { it.isNotBlank() }
-        val walletId = walletFromExtra ?: walletFromUri
-
-        quickLogViewModel.initialize(
-            initialType = initialType,
-            preselectedWalletId = walletId
-        )
+        quickLogViewModel.initialize(initialType = initialType)
     }
 
     companion object {
         const val EXTRA_TYPE = "extra_quick_log_type"
-        const val EXTRA_WALLET_ID = "extra_quick_log_wallet_id"
     }
 }
 
@@ -453,27 +443,7 @@ private fun QuickLogOverlaySheet(
                         )
                     }
                 } else {
-                    // Wallet Chips
-                    ChipSectionLabel("Wallet")
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        state.wallets.forEach { wallet ->
-                            val selected = state.selectedWalletId == wallet.id
-                            QuickSelectChip(
-                                label = wallet.name,
-                                dotColor = parseHexColor(wallet.color),
-                                selected = selected,
-                                onClick = { viewModel.setWallet(wallet.id) }
-                            )
-                        }
-                    }
-
                     if (isExpense) {
-                        Spacer(modifier = Modifier.height(10.dp))
                         ChipSectionLabel("Category")
                         Row(
                             modifier = Modifier
@@ -485,7 +455,6 @@ private fun QuickLogOverlaySheet(
                                 val selected = state.selectedCategoryId == cat.id
                                 QuickSelectChip(
                                     label = cat.name,
-                                    dotColor = null,
                                     selected = selected,
                                     onClick = { viewModel.setCategory(cat.id) },
                                     leadingIcon = {
@@ -513,7 +482,6 @@ private fun QuickLogOverlaySheet(
                                     val selected = state.selectedPaymentMethodId == pm.id
                                     QuickSelectChip(
                                         label = pm.label,
-                                        dotColor = null,
                                         selected = selected,
                                         onClick = { viewModel.setPaymentMethod(pm.id) }
                                     )
@@ -709,7 +677,6 @@ private fun ChipSectionLabel(text: String) {
 @Composable
 private fun QuickSelectChip(
     label: String,
-    dotColor: Color?,
     selected: Boolean,
     onClick: () -> Unit,
     leadingIcon: (@Composable () -> Unit)? = null
@@ -737,13 +704,6 @@ private fun QuickSelectChip(
             ) {
                 if (leadingIcon != null) {
                     leadingIcon()
-                } else if (dotColor != null) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(if (selected) ObsidianColors.TextOnAccent else dotColor)
-                    )
                 }
                 Text(
                     text = label,

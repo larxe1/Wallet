@@ -20,20 +20,27 @@ import { useCategories } from '../hooks/useCategories';
 import { usePaymentMethods } from '../hooks/usePaymentMethods';
 import { useFeedback } from '../context/FeedbackContext';
 import { formatCurrency, parseLocalDate, formatDate } from '../utils/format';
+import {
+  LEDGER_START_MONTH,
+  LEDGER_START_YEAR,
+  clampToLedgerStart,
+} from '../utils/ledgerStart';
 import ExpenseForm from '../components/ExpenseForm';
 import MonthSelector from '../components/MonthSelector';
-import WalletFilter from '../components/WalletFilter';
 import MultiSelectDropdown from '../components/MultiSelectDropdown';
 import './Expenses.css';
 
 const Expenses = () => {
   const currentDate = new Date();
+  const initialPeriod = clampToLedgerStart(
+    currentDate.getMonth(),
+    currentDate.getFullYear()
+  );
   const [searchParams, setSearchParams] = useSearchParams();
   const urlQuery = searchParams.get('q') || '';
 
-  const [selectedMonth, setSelectedMonth] = useState(currentDate.getMonth());
-  const [selectedYear, setSelectedYear] = useState(currentDate.getFullYear());
-  const [selectedWalletId, setSelectedWalletId] = useState(null);
+  const [selectedMonth, setSelectedMonth] = useState(initialPeriod.month);
+  const [selectedYear, setSelectedYear] = useState(initialPeriod.year);
   const [selectedCategoryIds, setSelectedCategoryIds] = useState(new Set());
   const [selectedPaymentMethodIds, setSelectedPaymentMethodIds] = useState(new Set());
   const [searchQuery, setSearchQuery] = useState(urlQuery);
@@ -57,12 +64,6 @@ const Expenses = () => {
   useEffect(() => {
     setSearchQuery(urlQuery);
   }, [urlQuery]);
-
-  const walletMap = useMemo(() => {
-    const map = new Map();
-    wallets.forEach((w) => map.set(w.id, w));
-    return map;
-  }, [wallets]);
 
   const categoryMap = useMemo(() => {
     const map = new Map();
@@ -116,15 +117,13 @@ const Expenses = () => {
   };
 
   const handleResetFilters = () => {
-    setSelectedWalletId(null);
     setSelectedCategoryIds(new Set());
     setSelectedPaymentMethodIds(new Set());
     handleClearSearch();
   };
 
   const hasActiveFilters = Boolean(
-    selectedWalletId ||
-      selectedCategoryIds.size > 0 ||
+    selectedCategoryIds.size > 0 ||
       selectedPaymentMethodIds.size > 0 ||
       searchQuery.trim()
   );
@@ -132,23 +131,20 @@ const Expenses = () => {
   const filteredExpenses = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
     const list = expenses.filter((e) => {
-      const matchWallet = !selectedWalletId || e.wallet_id === selectedWalletId;
       const matchCategory =
         selectedCategoryIds.size === 0 || selectedCategoryIds.has(e.category_id);
       const matchPaymentMethod =
         selectedPaymentMethodIds.size === 0 ||
         selectedPaymentMethodIds.has(e.payment_method_id);
 
-      if (!matchWallet || !matchCategory || !matchPaymentMethod) return false;
+      if (!matchCategory || !matchPaymentMethod) return false;
 
       if (!query) return true;
       const cat = categoryMap.get(e.category_id);
-      const wallet = walletMap.get(e.wallet_id);
       const method = paymentMethodMap.get(e.payment_method_id);
       const haystack = [
         e.description,
         cat?.name,
-        wallet?.name,
         method?.label,
         String(e.amount),
         formatCurrency(e.amount)
@@ -175,13 +171,11 @@ const Expenses = () => {
     return list;
   }, [
     expenses,
-    selectedWalletId,
     selectedCategoryIds,
     selectedPaymentMethodIds,
     searchQuery,
     sortOrder,
     categoryMap,
-    walletMap,
     paymentMethodMap
   ]);
 
@@ -201,8 +195,8 @@ const Expenses = () => {
           <MonthSelector
             month={selectedMonth}
             year={selectedYear}
-            minMonth={7}
-            minYear={2026}
+            minMonth={LEDGER_START_MONTH}
+            minYear={LEDGER_START_YEAR}
             onChange={(m, y) => {
               setSelectedMonth(m);
               setSelectedYear(y);
@@ -262,31 +256,13 @@ const Expenses = () => {
       </section>
 
       <section className="exp-filters-panel" aria-label="Expense filters">
-        <div className="exp-filters-row">
-          <WalletFilter
-            wallets={wallets}
-            selectedWalletId={selectedWalletId}
-            onChange={setSelectedWalletId}
-          />
-          {hasActiveFilters && (
-            <button
-              type="button"
-              className="exp-reset-btn"
-              onClick={handleResetFilters}
-            >
-              <RotateCcw size={14} aria-hidden="true" />
-              <span>Reset filters</span>
-            </button>
-          )}
-        </div>
-
         <div className="exp-controls-row">
           <div className="exp-search-wrap">
             <Search size={15} className="exp-search-icon" aria-hidden="true" />
             <input
               type="search"
               className="exp-search-input"
-              placeholder="Search description, category, wallet..."
+              placeholder="Search description, category, method..."
               aria-label="Search expenses"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
@@ -331,6 +307,17 @@ const Expenses = () => {
               <option value="amount_asc">Amount (Lowest First)</option>
             </select>
           </div>
+
+          {hasActiveFilters && (
+            <button
+              type="button"
+              className="exp-reset-btn"
+              onClick={handleResetFilters}
+            >
+              <RotateCcw size={14} aria-hidden="true" />
+              <span>Reset filters</span>
+            </button>
+          )}
         </div>
       </section>
 
@@ -378,7 +365,6 @@ const Expenses = () => {
                   <th>Description</th>
                   <th>Category</th>
                   <th>Payment Method</th>
-                  <th>Wallet</th>
                   <th className="exp-col-right">Amount</th>
                   <th className="exp-col-right">Actions</th>
                 </tr>
@@ -386,7 +372,6 @@ const Expenses = () => {
               <tbody>
                 {filteredExpenses.map((expense, idx) => {
                   const cat = categoryMap.get(expense.category_id);
-                  const wallet = walletMap.get(expense.wallet_id);
                   const method = paymentMethodMap.get(expense.payment_method_id);
 
                   return (
@@ -432,16 +417,6 @@ const Expenses = () => {
                           <span className="exp-muted-text">-</span>
                         )}
                       </td>
-                      <td>
-                        <span className="exp-wallet-pill">
-                          <span
-                            className="exp-wallet-dot"
-                            style={{ backgroundColor: wallet?.color || '#28C991' }}
-                            aria-hidden="true"
-                          />
-                          <span>{wallet ? wallet.name : 'Unknown'}</span>
-                        </span>
-                      </td>
                       <td className="exp-col-right exp-amount-cell">
                         {formatCurrency(expense.amount)}
                       </td>
@@ -473,7 +448,7 @@ const Expenses = () => {
               </tbody>
               <tfoot>
                 <tr>
-                  <td colSpan={5} className="exp-total-label">
+                  <td colSpan={4} className="exp-total-label">
                     Total ({filteredExpenses.length}{' '}
                     {filteredExpenses.length === 1 ? 'entry' : 'entries'})
                   </td>
@@ -489,7 +464,6 @@ const Expenses = () => {
           <div className="exp-mobile-list" aria-label="Expenses list">
             {filteredExpenses.map((expense, idx) => {
               const cat = categoryMap.get(expense.category_id);
-              const wallet = walletMap.get(expense.wallet_id);
               const method = paymentMethodMap.get(expense.payment_method_id);
 
               return (
@@ -513,24 +487,16 @@ const Expenses = () => {
                     <div className="exp-mobile-amount">{formatCurrency(expense.amount)}</div>
                   </div>
 
-                  <div className="exp-mobile-meta">
-                    {cat && (
+                  {cat && (
+                    <div className="exp-mobile-meta">
                       <span className="exp-category-pill">
                         <span className="exp-category-emoji" aria-hidden="true">
                           {cat.icon}
                         </span>
                         <span>{cat.name}</span>
                       </span>
-                    )}
-                    <span className="exp-wallet-pill">
-                      <span
-                        className="exp-wallet-dot"
-                        style={{ backgroundColor: wallet?.color || '#28C991' }}
-                        aria-hidden="true"
-                      />
-                      <span>{wallet ? wallet.name : 'Unknown'}</span>
-                    </span>
-                  </div>
+                    </div>
+                  )}
 
                   <div className="exp-mobile-bottom">
                     <div className="exp-mobile-sub">
@@ -579,7 +545,6 @@ const Expenses = () => {
       <ExpenseForm
         isOpen={isFormOpen}
         expense={editingExpense}
-        defaultWalletId={selectedWalletId || undefined}
         onClose={handleCloseForm}
         onSave={async (data) => {
           if (editingExpense) {

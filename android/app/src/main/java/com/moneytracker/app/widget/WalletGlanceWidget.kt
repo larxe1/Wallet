@@ -91,20 +91,17 @@ private fun WalletWidgetContent(snapshot: WidgetSnapshot) {
         return
     }
 
-    val walletAccent = parseWidgetColor(snapshot.displayedWalletColor)
     val openAppIntent = Intent(context, MainActivity::class.java).apply {
         action = Intent.ACTION_MAIN
         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
     }
     val expenseIntent = buildQuickLogIntent(
         context = context,
-        type = "expense",
-        walletId = snapshot.displayedWalletId
+        type = "expense"
     )
     val incomeIntent = buildQuickLogIntent(
         context = context,
-        type = "income",
-        walletId = snapshot.displayedWalletId
+        type = "income"
     )
 
     Column(
@@ -115,7 +112,7 @@ private fun WalletWidgetContent(snapshot: WidgetSnapshot) {
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Header Row: Wallet switcher pill + Privacy toggle + Refresh
+        // Header Row: Balance title + Privacy toggle + Refresh
         Row(
             modifier = GlanceModifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
@@ -124,19 +121,18 @@ private fun WalletWidgetContent(snapshot: WidgetSnapshot) {
                 modifier = GlanceModifier
                     .background(WIDGET_ELEVATED)
                     .cornerRadius(99.dp)
-                    .clickable(actionRunCallback<CycleWalletAction>())
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
                     modifier = GlanceModifier
                         .size(8.dp)
-                        .background(walletAccent)
+                        .background(WIDGET_EMERALD)
                         .cornerRadius(4.dp)
                 ) {}
                 Spacer(modifier = GlanceModifier.width(6.dp))
                 Text(
-                    text = snapshot.displayedWalletName,
+                    text = "My Balance",
                     style = TextStyle(
                         color = ColorProvider(WIDGET_TEXT_PRIMARY),
                         fontSize = 12.sp,
@@ -201,7 +197,7 @@ private fun WalletWidgetContent(snapshot: WidgetSnapshot) {
         ) {
             Text(
                 text = FinanceMath.formatPhpCurrency(
-                    amount = snapshot.displayedBalance,
+                    amount = snapshot.totalNetBalance,
                     masked = snapshot.isPrivacyMasked
                 ),
                 style = TextStyle(
@@ -343,8 +339,7 @@ private fun SignedOutWidgetContent(context: Context) {
  */
 private fun buildQuickLogIntent(
     context: Context,
-    type: String,
-    walletId: String?
+    type: String
 ): Intent {
     val normalized = if (type.equals("income", ignoreCase = true)) "income" else "expense"
     val actionName = if (normalized == "income") {
@@ -352,27 +347,16 @@ private fun buildQuickLogIntent(
     } else {
         "com.moneytracker.app.action.QUICK_LOG_EXPENSE"
     }
-    val uriBuilder = Uri.Builder()
+    val uri = Uri.Builder()
         .scheme("moneytracker")
         .authority("quicklog")
         .appendQueryParameter("type", normalized)
-    if (!walletId.isNullOrBlank()) {
-        uriBuilder.appendQueryParameter("wallet", walletId)
-    }
+        .build()
 
     return Intent(context, QuickLogActivity::class.java).apply {
         action = actionName
-        data = uriBuilder.build()
+        data = uri
         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         putExtra(QuickLogActivity.EXTRA_TYPE, normalized)
-        if (!walletId.isNullOrBlank()) {
-            putExtra(QuickLogActivity.EXTRA_WALLET_ID, walletId)
-        }
     }
-}
-
-private fun parseWidgetColor(hex: String?): Color {
-    if (hex.isNullOrBlank()) return WIDGET_EMERALD
-    val cleaned = hex.trim().let { if (it.startsWith("#")) it else "#$it" }
-    return runCatching { Color(android.graphics.Color.parseColor(cleaned)) }.getOrDefault(WIDGET_EMERALD)
 }

@@ -33,9 +33,9 @@ data class DefaultCategorySeed(
 
 object FinanceMath {
 
-    /** Month floor: August 2026 (1-based month = 8). */
+    /** Month floor: December 2026 (1-based month = 12). */
     const val MIN_YEAR: Int = 2026
-    const val MIN_MONTH: Int = 8
+    const val MIN_MONTH: Int = 12
 
     val ISO_DATE: DateTimeFormatter = DateTimeFormatter.ISO_LOCAL_DATE
     private val MONTH_SHORT_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM", Locale.US)
@@ -78,9 +78,9 @@ object FinanceMath {
         }
     }
 
-    /** Dashboard & Widget exclude any wallet named "Alex" (case-insensitive). */
-    fun isExcludedFromDashboard(walletName: String): Boolean {
-        return walletName.trim().equals("alex", ignoreCase = true)
+    /** Returns the single primary wallet (first wallet sorted by sortOrder). */
+    fun primaryWallet(wallets: List<Wallet>): Wallet? {
+        return wallets.minByOrNull { it.sortOrder }
     }
 
     fun formatPhpCurrency(
@@ -330,8 +330,7 @@ object FinanceMath {
     fun projectRecurringForMonth(
         recurring: List<RecurringTransaction>,
         year: Int,
-        month: Int,
-        walletId: String? = null
+        month: Int
     ): Pair<List<Expense>, List<Income>> {
         val ym = YearMonth.of(year, month.coerceIn(1, 12))
         val daysInMonth = ym.lengthOfMonth()
@@ -340,7 +339,7 @@ object FinanceMath {
         val projectedIncome = mutableListOf<Income>()
 
         recurring
-            .filter { it.isActive && (walletId == null || it.walletId == walletId) }
+            .filter { it.isActive }
             .forEach { rule ->
                 val occurrences = mutableListOf<LocalDate>()
                 val freq = rule.frequencyType.lowercase(Locale.US)
@@ -451,7 +450,6 @@ object FinanceMath {
     fun computeRecurringSummary(
         items: List<RecurringTransaction>,
         today: LocalDate = LocalDate.now(),
-        walletIdFilter: String? = null,
         visibleWalletIds: Set<String>? = null
     ): RecurringSummary {
         var monthlyIncome = 0.0
@@ -460,10 +458,10 @@ object FinanceMath {
         var hasInterval = false
 
         val scopedItems = items.filter { item ->
-            when {
-                walletIdFilter != null && walletIdFilter != "all" -> item.walletId == walletIdFilter
-                visibleWalletIds != null && visibleWalletIds.isNotEmpty() -> visibleWalletIds.contains(item.walletId)
-                else -> true
+            if (visibleWalletIds != null && visibleWalletIds.isNotEmpty()) {
+                visibleWalletIds.contains(item.walletId)
+            } else {
+                true
             }
         }
 
@@ -504,8 +502,7 @@ object FinanceMath {
     }
 
     /**
-     * Computes full per-wallet and aggregated Dashboard metrics, excluding any wallet named "Alex".
-     * Exact parity with web useDashboard.js + Dashboard.jsx.
+     * Computes single-wallet Dashboard metrics using the primary wallet sorted by sortOrder.
      */
     fun computeDashboardByWallet(
         wallets: List<Wallet>,
@@ -514,13 +511,11 @@ object FinanceMath {
         year: Int,
         month: Int,
         timeframe: DashboardTimeframe = DashboardTimeframe.MONTHLY,
-        selectedWalletId: String? = null,
         excludedCategoryIds: Set<String> = emptySet()
     ): DashboardSummary {
         val safeMonth = month.coerceIn(1, 12)
-        val visibleWallets = wallets
-            .filterNot { isExcludedFromDashboard(it.name) }
-            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+        val primary = primaryWallet(wallets)
+        val visibleWallets = listOfNotNull(primary)
 
         val visibleIds = visibleWallets.map { it.id }.toSet()
 
@@ -639,31 +634,7 @@ object FinanceMath {
         val allTotalIncome = walletsData.sumOf { it.totalIncome }
         val allTotalExpenses = walletsData.sumOf { it.totalExpenses }
 
-        val activeWalletEntry = if (selectedWalletId.isNullOrBlank() || selectedWalletId == "all") {
-            null
-        } else {
-            walletsData.find { it.wallet.id == selectedWalletId }
-        }
-
-        if (activeWalletEntry != null) {
-            val filteredCats = activeWalletEntry.expenses.filterNot {
-                it.categoryId != null && excludedCategoryIds.contains(it.categoryId)
-            }
-            return DashboardSummary(
-                walletsData = walletsData,
-                activeWalletName = activeWalletEntry.wallet.name,
-                totalIncome = activeWalletEntry.totalIncome,
-                totalExpenses = activeWalletEntry.totalExpenses,
-                allTotalIncome = allTotalIncome,
-                allTotalExpenses = allTotalExpenses,
-                rawCategorySpends = activeWalletEntry.expenses,
-                filteredCategorySpends = filteredCats,
-                trendData = activeWalletEntry.trendData,
-                averages = activeWalletEntry.averages
-            )
-        }
-
-        // Combined across all non-Alex wallets
+        // Combined metrics for the single primary wallet
         val combinedCatMap = linkedMapOf<String, CategorySpend>()
         walletsData.forEach { wData ->
             wData.expenses.forEach { spend ->
@@ -705,7 +676,7 @@ object FinanceMath {
 
         return DashboardSummary(
             walletsData = walletsData,
-            activeWalletName = "All Wallets",
+            activeWalletName = primary?.name ?: "My Balance",
             totalIncome = allTotalIncome,
             totalExpenses = allTotalExpenses,
             allTotalIncome = allTotalIncome,

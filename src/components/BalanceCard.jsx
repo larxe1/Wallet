@@ -1,18 +1,16 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Plus, ArrowUpRight, ArrowDownLeft, Layers, Wallet } from 'lucide-react';
+import { Plus, ArrowUpRight, ArrowDownLeft, Wallet } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import AnimatedNumber from './AnimatedNumber';
 import './BalanceCard.css';
 
 export default function BalanceCard({
-  walletName,
+  walletName = 'My Balance',
   walletColor = '#28C991',
   totalIncome = 0,
   totalExpenses = 0,
   isPrivacyMode = false,
   isFront = true,
-  isCombined = false,
-  walletCount = 0,
   onQuickAdd,
   onClick,
   depth = 0,
@@ -115,13 +113,10 @@ export default function BalanceCard({
         <div className="bc-wallet-pill">
           <span
             className="bc-wallet-dot"
-            style={{ backgroundColor: isCombined ? '#35D49A' : walletColor }}
+            style={{ backgroundColor: walletColor }}
           />
-          {isCombined ? <Layers size={13} aria-hidden="true" /> : <Wallet size={13} aria-hidden="true" />}
+          <Wallet size={13} aria-hidden="true" />
           <span className="bc-title">{walletName}</span>
-          {isCombined && walletCount > 0 && (
-            <span className="bc-count-tag">{walletCount}</span>
-          )}
         </div>
 
         {isFront && onQuickAdd && (

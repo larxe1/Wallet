@@ -1,6 +1,5 @@
 package com.moneytracker.app.ui.screens.income
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,7 +17,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
@@ -42,7 +40,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
@@ -61,7 +58,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.moneytracker.app.data.model.Income
 import com.moneytracker.app.data.model.TransactionSortOrder
-import com.moneytracker.app.data.model.Wallet
 import com.moneytracker.app.domain.FinanceMath
 import com.moneytracker.app.ui.components.ConfirmDeleteDialog
 import com.moneytracker.app.ui.components.EmeraldPrimaryButton
@@ -70,8 +66,6 @@ import com.moneytracker.app.ui.components.IncomeFormSheet
 import com.moneytracker.app.ui.components.KpiStatTile
 import com.moneytracker.app.ui.components.MonthSelectorPill
 import com.moneytracker.app.ui.components.ObsidianSurfaceCard
-import com.moneytracker.app.ui.components.WalletFilterChips
-import com.moneytracker.app.ui.components.parseHexColor
 import com.moneytracker.app.ui.theme.MonoStyle
 import com.moneytracker.app.ui.theme.ObsidianColors
 import com.moneytracker.app.viewmodel.IncomeViewModel
@@ -110,8 +104,6 @@ fun IncomeScreen(
             viewModel.clearMessage()
         }
     }
-
-    val walletMap = remember(uiState.wallets) { uiState.wallets.associateBy { it.id } }
 
     Box(modifier = Modifier.fillMaxSize()) {
         PullToRefreshBox(
@@ -182,15 +174,6 @@ fun IncomeScreen(
                 }
             }
 
-            // Wallet Filter Chips
-            item(key = "wallet_filter") {
-                WalletFilterChips(
-                    wallets = uiState.wallets,
-                    selectedWalletId = uiState.selectedWalletId,
-                    onSelect = { viewModel.setWalletFilter(it) }
-                )
-            }
-
             // Search + Sort + Reset
             item(key = "search_and_sort") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -199,7 +182,7 @@ fun IncomeScreen(
                         onValueChange = { viewModel.setSearchQuery(it) },
                         placeholder = {
                             Text(
-                                text = "Search income description or wallet...",
+                                text = "Search income description...",
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -356,7 +339,7 @@ fun IncomeScreen(
                         icon = Icons.Rounded.TrendingUp,
                         title = "No income found",
                         subtitle = if (uiState.hasActiveFilters) {
-                            "No income records match your active search or wallet filter."
+                            "No income records match your search."
                         } else {
                             "No income recorded for this month yet."
                         },
@@ -373,10 +356,8 @@ fun IncomeScreen(
                 }
             } else {
                 items(uiState.filteredIncome, key = { it.id }) { inc ->
-                    val wallet = walletMap[inc.walletId]
                     IncomeLedgerCard(
                         income = inc,
-                        wallet = wallet,
                         onEdit = {
                             editingIncome = inc
                             isFormOpen = true
@@ -455,7 +436,6 @@ fun IncomeScreen(
         IncomeFormSheet(
             editingIncome = editingIncome,
             wallets = uiState.wallets,
-            defaultWalletId = uiState.selectedWalletId,
             onDismiss = {
                 isFormOpen = false
                 editingIncome = null
@@ -496,12 +476,9 @@ fun IncomeScreen(
 @Composable
 private fun IncomeLedgerCard(
     income: Income,
-    wallet: Wallet?,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val walletName = wallet?.name ?: income.wallets?.name ?: "Unknown"
-    val walletColor = parseHexColor(wallet?.color ?: income.wallets?.color)
     val titleText = income.description?.takeIf { it.isNotBlank() } ?: "Income"
 
     ObsidianSurfaceCard(
@@ -524,45 +501,14 @@ private fun IncomeLedgerCard(
                     overflow = TextOverflow.Ellipsis
                 )
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = ObsidianColors.JadeMuted,
-                        border = BorderStroke(1.dp, ObsidianColors.Hairline)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(walletColor)
-                            )
-                            Text(
-                                text = walletName,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = ObsidianColors.TextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-
-                    Text(
-                        text = FinanceMath.formatDateDisplay(income.incomeDate, "MMM dd, yyyy")
-                            .ifBlank { income.incomeDate },
-                        style = MonoStyle.copy(fontSize = 12.sp),
-                        color = ObsidianColors.TextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                Text(
+                    text = FinanceMath.formatDateDisplay(income.incomeDate, "MMM dd, yyyy")
+                        .ifBlank { income.incomeDate },
+                    style = MonoStyle.copy(fontSize = 12.sp),
+                    color = ObsidianColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
 
             Spacer(modifier = Modifier.width(10.dp))
