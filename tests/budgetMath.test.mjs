@@ -2,14 +2,24 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   computeBudgetPlan,
+  computeCashOnHand,
   computeNextRecurringDate,
   computeTodaySpent,
+  DEFAULT_BUDGET_SETTINGS,
   defaultExpenseClassForCategory,
+  fromCents,
   getRecurringOccurrencesInMonth,
+  isEssentialExpense,
+  isGroceryBudgetExpense,
+  isGroceryCategory,
+  isLinkedRecurringExpense,
   isSchemaMissingError,
+  matchesRecurringExpenseRow,
+  matchesRecurringIncomeRow,
   monthsInclusive,
   projectRecurringForMonth,
   resolveExpenseClass,
+  toCents,
 } from '../src/utils/budgetMath.js';
 
 const EPS = 1e-6;
@@ -274,11 +284,12 @@ test('computeBudgetPlan: essential vs non-essential recurring, sinking funds, em
 
   assert.equal(monthsInclusive(2027, 1, 2027, 3), 3);
 
-  // Percent emergency mode (20%)
+  // Percent emergency mode (20%) with explicit grocery_budget = 3000 matching the 3000 Grocery expense
   // plannedIncome = 50,000
-  // committedEssentials = 0 (rent already posted) + 12,000 + 3,000 = 15,000
+  // committedEssentials = 12,000 (posted linked Rent; Grocery is now tracked under Grocery Budget, not Essentials)
   // sinkingFundMonthly = 3,000 + 2,000 = 5,000
-  // moneyLeftToAllocate = 50,000 - 15,000 - 5,000 = 30,000
+  // groceryBudget = 3,000 (spent = 3,000, remaining = 0, overage = 0)
+  // moneyLeftToAllocate = 50,000 - 12,000 - 5,000 - 3,000 = 30,000
   // emergencyAllocation = 30,000 * 20% = 6,000
   // wantsAllowance = 30,000 - 6,000 = 24,000
   // wantsCommittedAndSpent = 550 (unposted Netflix) + 1,450 (dining) = 2,000
@@ -290,14 +301,18 @@ test('computeBudgetPlan: essential vs non-essential recurring, sinking funds, em
     monthExpenses,
     monthIncome: [],
     recurring,
-    budgetSettings: { emergency_mode: 'percent', emergency_value: 20 },
+    budgetSettings: { emergency_mode: 'percent', emergency_value: 20, grocery_budget: 3000 },
     sinkingFunds,
     variableBillMonths: [],
     todayYmd: '2027-01-12',
   });
 
   assertNear(planPct.plannedIncome, 50000);
-  assertNear(planPct.committedEssentials, 15000);
+  assertNear(planPct.committedEssentials, 12000);
+  assertNear(planPct.groceryBudget, 3000);
+  assertNear(planPct.grocerySpent, 3000);
+  assertNear(planPct.groceryRemaining, 0);
+  assertNear(planPct.groceryOverage, 0);
   assertNear(planPct.sinkingFundMonthly, 5000);
   assertNear(planPct.moneyLeftToAllocate, 30000);
   assertNear(planPct.emergencyAllocation, 6000);
@@ -316,7 +331,7 @@ test('computeBudgetPlan: essential vs non-essential recurring, sinking funds, em
     monthExpenses: [],
     monthIncome: [],
     recurring,
-    budgetSettings: { emergency_mode: 'fixed', emergency_value: 8000 },
+    budgetSettings: { emergency_mode: 'fixed', emergency_value: 8000, grocery_budget: 0 },
     sinkingFunds: [],
     variableBillMonths: [],
     todayYmd: '2027-01-12',
@@ -347,7 +362,7 @@ test('computeBudgetPlan: variable bill open vs settled 50/50 spillover vs overag
     is_active: true,
   };
   const monthIncome = [{ id: 'i1', wallet_id: 'w1', amount: 20000, income_date: '2027-01-01', budget_allocation: 'budget' }];
-  const settings = { emergency_mode: 'percent', emergency_value: 20 };
+  const settings = { emergency_mode: 'percent', emergency_value: 20, grocery_budget: 0 };
 
   // Case 1: OPEN under budget (actual = 3,800, cap = 5,000) -> reserves full 5,000, no spillover yet
   const openPlan = computeBudgetPlan({
@@ -435,7 +450,7 @@ test('computeBudgetPlan: variable bill open vs settled 50/50 spillover vs overag
     ],
     monthIncome: [{ id: 'i-g', wallet_id: 'w1', amount: 50000, income_date: '2027-01-01', budget_allocation: 'budget' }],
     recurring: [gamingCap],
-    budgetSettings: { emergency_mode: 'percent', emergency_value: 20 },
+    budgetSettings: { emergency_mode: 'percent', emergency_value: 20, grocery_budget: 0 },
     variableBillMonths: [{ recurring_id: 'r-gaming', year: 2027, month: 1, is_settled: true }],
     todayYmd: '2027-01-20',
   });
@@ -526,7 +541,12 @@ test('income allocation routing: exclude (Current Money), budget, wants, emergen
     monthIncome,
     allIncome,
     recurring,
-    budgetSettings: { emergency_mode: 'percent', emergency_value: 20, emergency_current_balance: 10000 },
+    budgetSettings: {
+      emergency_mode: 'percent',
+      emergency_value: 20,
+      emergency_current_balance: 10000,
+      grocery_budget: 0,
+    },
     sinkingFunds,
     todayYmd: '2026-12-01',
   });
@@ -551,4 +571,507 @@ test('income allocation routing: exclude (Current Money), budget, wants, emergen
   assert.equal(plan.incomeBreakdown.length, 1);
   assert.equal(plan.essentialBreakdown.length, 1);
   assert.equal(plan.sinkingBreakdown.length, 1);
+});
+
+test('centavo-exact waterfall reconciliation: zero 1-centavo drift on 31049.44 @ 20%, 100.05 @ 10%, and 41000 / 9 sinking fund', () => {
+  assert.equal(toCents(31049.44), 3104944);
+  assert.equal(fromCents(3104944), 31049.44);
+  assert.equal(DEFAULT_BUDGET_SETTINGS.grocery_budget, 8000);
+
+  // User exact real-world numbers: 76977 income - 41372 essentials - (41000 / 9 = 4555.56) sinking = 31049.44
+  const recurring = [
+    {
+      id: 'r-ess',
+      type: 'expense',
+      amount: 41372,
+      description: 'Essential Commitments',
+      wallet_id: 'w1',
+      frequency_type: 'monthly',
+      day_of_month: 5,
+      expense_class: 'essential',
+      is_active: true,
+    },
+  ];
+  const sinkingFunds = [
+    {
+      id: 'sf-9m',
+      name: '9-Month Fund',
+      target_amount: 41000,
+      saved_amount: 0,
+      target_date: '2027-08-31', // Dec 2026 .. Aug 2027 = 9 months inclusive -> 41000 / 9 = 4555.555... -> 4555.56
+      is_active: true,
+    },
+  ];
+  const monthIncome = [
+    { id: 'inc-1', wallet_id: 'w1', amount: 76977, income_date: '2026-12-01', budget_allocation: 'budget' },
+  ];
+
+  // With grocery_budget = 0 -> moneyLeftToAllocate = 31049.44 -> 20% EF = 6209.89 + Wants = 24839.55 = 31049.44 exact!
+  const planExact = computeBudgetPlan({
+    year: 2026,
+    month: 12,
+    monthExpenses: [],
+    monthIncome,
+    recurring,
+    budgetSettings: { emergency_mode: 'percent', emergency_value: 20, grocery_budget: 0 },
+    sinkingFunds,
+    todayYmd: '2026-12-01',
+  });
+
+  assert.equal(planExact.sinkingFundMonthly, 4555.56);
+  assert.equal(planExact.moneyLeftToAllocate, 31049.44);
+  assert.equal(planExact.emergencyAllocation, 6209.89);
+  assert.equal(planExact.wantsAllowance, 24839.55);
+  assert.equal(
+    toCents(planExact.emergencyAllocation) + toCents(planExact.wantsAllowance),
+    toCents(planExact.moneyLeftToAllocate),
+  );
+  assert.equal(
+    toCents(planExact.committedEssentials) +
+      toCents(planExact.sinkingFundMonthly) +
+      toCents(planExact.groceryBudget) +
+      toCents(planExact.emergencyAllocation) +
+      toCents(planExact.wantsAllowance),
+    toCents(planExact.plannedIncome),
+  );
+
+  // Classic 0.005 half-centavo trap: 100.05 at 10% -> 10.01 EF + 90.04 Wants = 100.05 exact!
+  const planTrap = computeBudgetPlan({
+    year: 2027,
+    month: 1,
+    monthExpenses: [],
+    monthIncome: [
+      { id: 'i-trap', wallet_id: 'w1', amount: 100.05, income_date: '2027-01-01', budget_allocation: 'budget' },
+    ],
+    recurring: [],
+    budgetSettings: { emergency_mode: 'percent', emergency_value: 10, grocery_budget: 0 },
+    todayYmd: '2027-01-01',
+  });
+  assert.equal(planTrap.moneyLeftToAllocate, 100.05);
+  assert.equal(planTrap.emergencyAllocation, 10.01);
+  assert.equal(planTrap.wantsAllowance, 90.04);
+  assert.equal(
+    toCents(planTrap.emergencyAllocation) + toCents(planTrap.wantsAllowance),
+    toCents(planTrap.moneyLeftToAllocate),
+  );
+
+  // Odd centavo variable-bill spillover split: leftover 100.05 at 50% -> 50.03 Wants + 50.02 EF = 100.05 exact!
+  const oddVarPlan = computeBudgetPlan({
+    year: 2027,
+    month: 1,
+    monthExpenses: [
+      { id: 'e-v', wallet_id: 'w1', amount: 100, expense_date: '2027-01-10', variable_bill_id: 'r-v', expense_class: 'essential' },
+    ],
+    monthIncome: [
+      { id: 'i-v', wallet_id: 'w1', amount: 1000, income_date: '2027-01-01', budget_allocation: 'budget' },
+    ],
+    recurring: [
+      {
+        id: 'r-v',
+        type: 'expense',
+        amount: 200.05,
+        wallet_id: 'w1',
+        frequency_type: 'monthly',
+        day_of_month: 10,
+        expense_class: 'essential',
+        is_variable_bill: true,
+        spillover_wants_pct: 50,
+        is_active: true,
+      },
+    ],
+    budgetSettings: { emergency_mode: 'percent', emergency_value: 20, grocery_budget: 0 },
+    variableBillMonths: [{ recurring_id: 'r-v', year: 2027, month: 1, is_settled: true }],
+    todayYmd: '2027-01-10',
+  });
+  assert.equal(oddVarPlan.totalSpilloverToWants, 50.03);
+  assert.equal(oddVarPlan.totalSpilloverToEmergency, 50.02);
+  assert.equal(
+    toCents(oddVarPlan.committedEssentials) +
+      toCents(oddVarPlan.emergencyAllocation) +
+      toCents(oddVarPlan.wantsAllowance),
+    toCents(oddVarPlan.plannedIncome),
+  );
+});
+
+test('grocery budget: default 8000 post-grocery EF, underspend reserves full budget, overspend cuts Wants, matches Grocery & Groceries', () => {
+  assert.equal(isGroceryCategory('Grocery'), true);
+  assert.equal(isGroceryCategory('  groceries '), true);
+  assert.equal(isGroceryCategory('Dining'), false);
+
+  const monthIncome = [
+    { id: 'i1', wallet_id: 'w1', amount: 40000, income_date: '2027-01-01', budget_allocation: 'budget' },
+  ];
+
+  // 1. Default 8000 grocery_budget (omitted in settings), underspent (3500 Grocery + 2000 Groceries = 5500)
+  // moneyLeftToAllocate = 40000 - 8000 = 32000 (full 8000 reserved before EF!)
+  // EF (20% post-grocery) = 6400; Wants = 25600; groceryRemaining = 2500; groceryOverage = 0
+  const underPlan = computeBudgetPlan({
+    year: 2027,
+    month: 1,
+    monthExpenses: [
+      { id: 'g1', wallet_id: 'w1', amount: 3500, expense_date: '2027-01-05', expense_class: 'non_essential', categories: { name: 'Grocery' } },
+      { id: 'g2', wallet_id: 'w1', amount: 2000, expense_date: '2027-01-12', expense_class: 'essential', categories: { name: 'Groceries' } },
+    ],
+    monthIncome,
+    recurring: [],
+    budgetSettings: { emergency_mode: 'percent', emergency_value: 20 },
+    todayYmd: '2027-01-15',
+  });
+
+  assert.equal(underPlan.groceryBudget, 8000);
+  assert.equal(underPlan.grocerySpent, 5500);
+  assert.equal(underPlan.groceryRemaining, 2500);
+  assert.equal(underPlan.groceryOverage, 0);
+  assert.equal(underPlan.committedEssentials, 0);
+  assert.equal(underPlan.postedNonEssentialExpenses, 0);
+  assert.equal(underPlan.moneyLeftToAllocate, 32000);
+  assert.equal(underPlan.emergencyAllocation, 6400);
+  assert.equal(underPlan.wantsAllowance, 25600);
+  assert.equal(underPlan.wantsLeftMonth, 25600);
+
+  // 2. Overspending: 9500 spent vs 8000 budget -> 1500 overage deducted from Wants Allowance, EF untouched!
+  const overPlan = computeBudgetPlan({
+    year: 2027,
+    month: 1,
+    monthExpenses: [
+      { id: 'g1', wallet_id: 'w1', amount: 6000, expense_date: '2027-01-05', categories: { name: 'Grocery' } },
+      { id: 'g2', wallet_id: 'w1', amount: 3500, expense_date: '2027-01-15', categories: { name: 'Groceries' } },
+    ],
+    monthIncome,
+    recurring: [],
+    budgetSettings: { emergency_mode: 'percent', emergency_value: 20, grocery_budget: 8000 },
+    todayYmd: '2027-01-15',
+  });
+
+  assert.equal(overPlan.groceryBudget, 8000);
+  assert.equal(overPlan.grocerySpent, 9500);
+  assert.equal(overPlan.groceryRemaining, -1500);
+  assert.equal(overPlan.groceryOverage, 1500);
+  assert.equal(overPlan.emergencyAllocation, 6400); // untouched
+  assert.equal(overPlan.wantsAllowance, 24100); // 25600 - 1500
+  assert.equal(overPlan.wantsLeftMonth, 24100);
+  assert.ok(
+    overPlan.wantsAllowanceBreakdown.some(
+      (b) => b.label === 'Grocery Overage' && b.amount === -1500,
+    ),
+  );
+  // Zero-based conservation with actual grocery spend: 9500 + 6400 + 24100 = 40000
+  assert.equal(
+    toCents(overPlan.grocerySpent) + toCents(overPlan.emergencyAllocation) + toCents(overPlan.wantsAllowance),
+    toCents(overPlan.plannedIncome),
+  );
+
+  // 3. Custom grocery budget (e.g., 12500)
+  const customPlan = computeBudgetPlan({
+    year: 2027,
+    month: 1,
+    monthExpenses: [],
+    monthIncome,
+    budgetSettings: { emergency_mode: 'percent', emergency_value: 20, grocery_budget: 12500 },
+    todayYmd: '2027-01-15',
+  });
+  assert.equal(customPlan.groceryBudget, 12500);
+  assert.equal(customPlan.moneyLeftToAllocate, 27500);
+  assert.equal(customPlan.emergencyAllocation, 5500);
+  assert.equal(customPlan.wantsAllowance, 22000);
+});
+
+test('recurring-only Essential Commitments: one-time essential rows flow to Wants, linked recurring & variable bills stay Essential', () => {
+  const oneTimeLegacyEssential = {
+    id: 'e-legacy',
+    wallet_id: 'w1',
+    amount: 2500,
+    expense_date: '2027-01-05',
+    expense_class: 'essential', // old DB row with NO recurring_id / is_recurring / variable_bill_id
+    categories: { name: 'Healthcare' },
+  };
+  const oneTimeGrocery = {
+    id: 'e-groc',
+    wallet_id: 'w1',
+    amount: 1800,
+    expense_date: '2027-01-06',
+    expense_class: 'essential',
+    categories: { name: 'Grocery' },
+  };
+  const linkedRecurringEssential = {
+    id: 'e-rec-ess',
+    wallet_id: 'w1',
+    amount: 10000,
+    expense_date: '2027-01-05',
+    is_recurring: true,
+    recurring_id: 'r-rent',
+    expense_class: 'essential',
+    categories: { name: 'Rent' },
+  };
+  const linkedVarBillEssential = {
+    id: 'e-vb-ess',
+    wallet_id: 'w1',
+    amount: 3200,
+    expense_date: '2027-01-10',
+    variable_bill_id: 'r-meralco',
+    expense_class: 'essential',
+    categories: { name: 'Bills' },
+  };
+  const linkedRecurringWants = {
+    id: 'e-rec-wants',
+    wallet_id: 'w1',
+    amount: 550,
+    expense_date: '2027-01-12',
+    is_recurring: true,
+    recurring_id: 'r-netflix',
+    expense_class: 'non_essential',
+    categories: { name: 'Subscriptions' },
+  };
+
+  assert.equal(isLinkedRecurringExpense(oneTimeLegacyEssential), false);
+  assert.equal(isEssentialExpense(oneTimeLegacyEssential, 'Healthcare'), false);
+  assert.equal(isGroceryBudgetExpense(oneTimeLegacyEssential, 'Healthcare'), false);
+
+  assert.equal(isEssentialExpense(oneTimeGrocery, 'Grocery'), false);
+  assert.equal(isGroceryBudgetExpense(oneTimeGrocery, 'Grocery'), true);
+
+  assert.equal(isLinkedRecurringExpense(linkedRecurringEssential), true);
+  assert.equal(isEssentialExpense(linkedRecurringEssential, 'Rent'), true);
+
+  assert.equal(isLinkedRecurringExpense(linkedVarBillEssential), true);
+  assert.equal(isEssentialExpense(linkedVarBillEssential, 'Bills'), true);
+
+  assert.equal(isLinkedRecurringExpense(linkedRecurringWants), true);
+  assert.equal(isEssentialExpense(linkedRecurringWants, 'Subscriptions'), false);
+
+  const recurring = [
+    {
+      id: 'r-rent',
+      type: 'expense',
+      amount: 10000,
+      description: 'Rent',
+      wallet_id: 'w1',
+      frequency_type: 'monthly',
+      day_of_month: 5,
+      expense_class: 'essential',
+      is_active: true,
+    },
+    {
+      id: 'r-meralco',
+      type: 'expense',
+      amount: 4000,
+      description: 'Meralco',
+      wallet_id: 'w1',
+      frequency_type: 'monthly',
+      day_of_month: 10,
+      expense_class: 'essential',
+      is_variable_bill: true,
+      is_active: true,
+    },
+    {
+      id: 'r-netflix',
+      type: 'expense',
+      amount: 550,
+      description: 'Netflix',
+      wallet_id: 'w1',
+      frequency_type: 'monthly',
+      day_of_month: 12,
+      expense_class: 'non_essential',
+      is_active: true,
+    },
+  ];
+
+  const plan = computeBudgetPlan({
+    year: 2027,
+    month: 1,
+    monthExpenses: [
+      oneTimeLegacyEssential,
+      oneTimeGrocery,
+      linkedRecurringEssential,
+      linkedVarBillEssential,
+      linkedRecurringWants,
+    ],
+    monthIncome: [
+      { id: 'i1', wallet_id: 'w1', amount: 50000, income_date: '2027-01-01', budget_allocation: 'budget' },
+    ],
+    recurring,
+    budgetSettings: { emergency_mode: 'percent', emergency_value: 20, grocery_budget: 8000 },
+    todayYmd: '2027-01-15',
+  });
+
+  // Essentials: Rent (10,000 posted) + Meralco (4,000 cap) = 14,000 (legacy one-time 2,500 excluded!)
+  assert.equal(plan.postedEssentialExpenses, 10000);
+  assert.equal(plan.essentialVariableBillsReserved, 4000);
+  assert.equal(plan.committedEssentials, 14000);
+  // Grocery: 1,800 tracked in Grocery Budget
+  assert.equal(plan.grocerySpent, 1800);
+  // Wants spent: legacy one-time 2,500 + posted Netflix 550 = 3,050
+  assert.equal(plan.postedNonEssentialExpenses, 3050);
+  assert.equal(plan.wantsCommittedAndSpent, 3050);
+});
+
+test('computeCashOnHand: thisMonth & allTime include unposted recurring without double-counting once posted', () => {
+  const recurringTransactions = [
+    {
+      id: 'r-padala',
+      type: 'income',
+      amount: 60000,
+      description: 'Padala',
+      wallet_id: 'w1',
+      frequency_type: 'flexible_monthly',
+      is_active: true,
+    },
+    {
+      id: 'r-bonus-inc',
+      type: 'income',
+      amount: 5000,
+      description: 'Midmonth Stipend',
+      wallet_id: 'w1',
+      frequency_type: 'monthly',
+      day_of_month: 25,
+      is_active: true,
+    },
+    {
+      id: 'r-loan',
+      type: 'expense',
+      amount: 19498,
+      description: 'Car Loan',
+      wallet_id: 'w1',
+      frequency_type: 'monthly',
+      day_of_month: 17,
+      expense_class: 'essential',
+      is_active: true,
+    },
+    {
+      id: 'r-meralco',
+      type: 'expense',
+      amount: 5000,
+      description: 'Meralco',
+      wallet_id: 'w1',
+      frequency_type: 'monthly',
+      day_of_month: 20,
+      expense_class: 'essential',
+      is_variable_bill: true,
+      is_active: true,
+    },
+  ];
+
+  // Prior month history + current month posted cash (before recurring income/bills are posted)
+  const incomeBefore = [
+    { id: 'i-nov', wallet_id: 'w1', amount: 10000, description: 'Nov Income', income_date: '2026-11-15', budget_allocation: 'budget' },
+    { id: 'i-cur', wallet_id: 'w1', amount: 16926, description: 'Current Money', income_date: '2026-12-01', budget_allocation: 'exclude' },
+  ];
+  const expensesBefore = [
+    { id: 'e-nov', wallet_id: 'w1', amount: 4000, description: 'Nov Food', expense_date: '2026-11-20' },
+    { id: 'e-dec-var-partial', wallet_id: 'w1', amount: 3000, description: 'Meralco Part 1', expense_date: '2026-12-05', variable_bill_id: 'r-meralco' },
+  ];
+
+  const before = computeCashOnHand({
+    income: incomeBefore,
+    expenses: expensesBefore,
+    recurringTransactions,
+    selectedYear: 2026,
+    selectedMonth: 12,
+    nowYear: 2026,
+    nowMonth: 12,
+  });
+
+  // thisMonth (Dec 2026):
+  // postedInflow = 16,926; unpostedInflow = 60,000 + 5,000 = 65,000 -> inflow = 81,926
+  // postedOutflow = 3,000 (partial Meralco); unpostedOutflow = 19,498 (Loan) + 2,000 (Meralco remaining 5000-3000) = 21,498 -> outflow = 24,498
+  // balance = 81,926 - 24,498 = 57,428
+  assert.equal(before.thisMonth.postedInflow, 16926);
+  assert.equal(before.thisMonth.unpostedRecurringInflow, 65000);
+  assert.equal(before.thisMonth.inflow, 81926);
+  assert.equal(before.thisMonth.postedOutflow, 3000);
+  assert.equal(before.thisMonth.unpostedRecurringOutflow, 21498);
+  assert.equal(before.thisMonth.outflow, 24498);
+  assert.equal(before.thisMonth.balance, 57428);
+  assert.equal(before.thisMonth.hasUnpostedRecurring, true);
+
+  // allTime: posted history (10,000 + 16,926 = 26,926; 4,000 + 3,000 = 7,000) + current month unposted (65,000 in, 21,498 out)
+  assert.equal(before.allTime.postedInflow, 26926);
+  assert.equal(before.allTime.unpostedRecurringInflow, 65000);
+  assert.equal(before.allTime.inflow, 91926);
+  assert.equal(before.allTime.postedOutflow, 7000);
+  assert.equal(before.allTime.unpostedRecurringOutflow, 21498);
+  assert.equal(before.allTime.outflow, 28498);
+  assert.equal(before.allTime.balance, 63428);
+  assert.equal(before.allTime.hasUnpostedRecurring, true);
+
+  // After posting Padala (via recurring_id), Stipend (via fallback description+amount), Car Loan, and overpaying Meralco (+3200 -> 6200 total > 5000 cap):
+  const after = computeCashOnHand({
+    income: [
+      ...incomeBefore,
+      { id: 'i-padala', wallet_id: 'w1', amount: 60000, description: 'Padala', income_date: '2026-12-03', recurring_id: 'r-padala', budget_allocation: 'budget' },
+      { id: 'i-stipend', wallet_id: 'w1', amount: 5000, description: 'midmonth stipend', income_date: '2026-12-25', budget_allocation: 'wants' },
+    ],
+    expenses: [
+      ...expensesBefore,
+      { id: 'e-loan', wallet_id: 'w1', amount: 19498, description: 'Car Loan', expense_date: '2026-12-17', recurring_id: 'r-loan' },
+      { id: 'e-meralco-2', wallet_id: 'w1', amount: 3200, description: 'Meralco Part 2', expense_date: '2026-12-20', variable_bill_id: 'r-meralco' },
+    ],
+    recurringTransactions,
+    selectedYear: 2026,
+    selectedMonth: 12,
+    nowYear: 2026,
+    nowMonth: 12,
+  });
+
+  // Zero double-counting! Unposted recurring drops to 0 for both inflow and outflow.
+  assert.equal(after.thisMonth.postedInflow, 81926);
+  assert.equal(after.thisMonth.unpostedRecurringInflow, 0);
+  assert.equal(after.thisMonth.inflow, 81926);
+  assert.equal(after.thisMonth.postedOutflow, 25698); // 3000 + 19498 + 3200
+  assert.equal(after.thisMonth.unpostedRecurringOutflow, 0);
+  assert.equal(after.thisMonth.outflow, 25698);
+  assert.equal(after.thisMonth.balance, 56228);
+  assert.equal(after.thisMonth.hasUnpostedRecurring, false);
+
+  // Viewing a future month (Jan 2027 while now is Dec 2026):
+  // allTime STILL uses Dec 2026 (nowYear/nowMonth) unposted recurring only — never projects future months!
+  const viewingFuture = computeCashOnHand({
+    income: [
+      ...incomeBefore,
+      { id: 'i-padala', wallet_id: 'w1', amount: 60000, description: 'Padala', income_date: '2026-12-03', recurring_id: 'r-padala', budget_allocation: 'budget' },
+      { id: 'i-stipend', wallet_id: 'w1', amount: 5000, description: 'Midmonth Stipend', income_date: '2026-12-25', recurring_id: 'r-bonus-inc' },
+    ],
+    expenses: [
+      ...expensesBefore,
+      { id: 'e-loan', wallet_id: 'w1', amount: 19498, description: 'Car Loan', expense_date: '2026-12-17', recurring_id: 'r-loan' },
+      { id: 'e-meralco-2', wallet_id: 'w1', amount: 2000, description: 'Meralco Part 2', expense_date: '2026-12-20', variable_bill_id: 'r-meralco' },
+    ],
+    recurringTransactions,
+    selectedYear: 2027,
+    selectedMonth: 1,
+    nowYear: 2026,
+    nowMonth: 12,
+  });
+
+  // Jan 2027 thisMonth projects Jan 2027 unposted recurring (65,000 in, 24,498 out)
+  assert.equal(viewingFuture.thisMonth.inflow, 65000);
+  assert.equal(viewingFuture.thisMonth.outflow, 24498);
+  assert.equal(viewingFuture.thisMonth.hasUnpostedRecurring, true);
+  // allTime uses Dec 2026 (already fully posted -> 0 unposted!)
+  assert.equal(viewingFuture.allTime.unpostedRecurringInflow, 0);
+  assert.equal(viewingFuture.allTime.unpostedRecurringOutflow, 0);
+  assert.equal(viewingFuture.allTime.hasUnpostedRecurring, false);
+
+  // Fallback matching parity: exact centavo equality for fixed rules, description + optional category_id for variable bills
+  const fixedIncRule = { id: 'r-fi', description: 'Stipend', amount: 100.01 };
+  assert.equal(matchesRecurringIncomeRow({ description: 'stipend', amount: 100.01 }, fixedIncRule), true);
+  assert.equal(matchesRecurringIncomeRow({ description: 'stipend', amount: 100.02 }, fixedIncRule), false);
+
+  const fixedExpRule = { id: 'r-fe', description: 'Spotify', amount: 100.01, is_variable_bill: false };
+  assert.equal(matchesRecurringExpenseRow({ description: 'spotify', amount: 100.01 }, fixedExpRule), true);
+  assert.equal(matchesRecurringExpenseRow({ description: 'spotify', amount: 100.02 }, fixedExpRule), false);
+
+  const varExpRule = { id: 'r-ve', description: 'Meralco', amount: 5000, category_id: 'cat-bills', is_variable_bill: true };
+  assert.equal(
+    matchesRecurringExpenseRow({ description: 'meralco', amount: 3800, category_id: 'cat-bills' }, varExpRule),
+    true,
+  );
+  assert.equal(
+    matchesRecurringExpenseRow({ description: 'meralco', amount: 3800, category_id: null }, varExpRule),
+    true,
+  );
+  assert.equal(
+    matchesRecurringExpenseRow({ description: 'meralco', amount: 3800, category_id: 'cat-other' }, varExpRule),
+    false,
+  );
 });

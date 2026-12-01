@@ -2,7 +2,15 @@ import { useState, useCallback } from 'react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import { format, subMonths } from 'date-fns';
-import { daysInMonth, formatYmd, parseYmd, todayLocalYmd } from '../utils/budgetMath';
+import {
+  computeCashOnHand,
+  daysInMonth,
+  formatYmd,
+  fromCents,
+  parseYmd,
+  toCents,
+  todayLocalYmd,
+} from '../utils/budgetMath';
 
 export const useDashboard = () => {
   const { user } = useAuth();
@@ -32,8 +40,8 @@ export const useDashboard = () => {
           anchorDate = new Date(safeYear, month1Based - 1, 1);
         }
 
-        // Parallel fetch: 3 requests total instead of 16 sequential month-by-month loops
-        const [walletsRes, expensesRes, incomeRes] = await Promise.all([
+        // Parallel fetch: wallets, expenses, income, and active recurring rules
+        const [walletsRes, expensesRes, incomeRes, recurringRes] = await Promise.all([
           supabase
             .from('wallets')
             .select('id, name, color, sort_order')
@@ -42,11 +50,7 @@ export const useDashboard = () => {
           supabase
             .from('expenses')
             .select(`
-              id,
-              amount,
-              category_id,
-              wallet_id,
-              expense_date,
+              *,
               categories(name, icon),
               wallets(name)
             `)
@@ -55,6 +59,11 @@ export const useDashboard = () => {
             .from('income')
             .select('*')
             .eq('user_id', user.id),
+          supabase
+            .from('recurring_transactions')
+            .select('*')
+            .eq('user_id', user.id)
+            .eq('is_active', true),
         ]);
 
         if (walletsRes.error) throw walletsRes.error;
@@ -64,6 +73,7 @@ export const useDashboard = () => {
         const rawWallets = walletsRes.data || [];
         const allExpenses = expensesRes.data || [];
         const allIncome = incomeRes.data || [];
+        const allRecurring = recurringRes.error ? [] : recurringRes.data || [];
 
         // Build trend windows
         const trendWindows = [];
@@ -214,22 +224,45 @@ export const useDashboard = () => {
               a.wallet.name.localeCompare(b.wallet.name),
           );
 
-        const allTotalIncome = walletsData.reduce((s, w) => s + w.totalIncome, 0);
-        const allTotalExpenses = walletsData.reduce((s, w) => s + w.totalExpenses, 0);
-        const periodIncome = walletsData.reduce((s, w) => s + w.periodIncome, 0);
-        const periodExpenses = walletsData.reduce((s, w) => s + w.periodExpenses, 0);
-        const todaySpent = walletsData.reduce((s, w) => s + w.todaySpent, 0);
+        const allTotalIncome = fromCents(
+          walletsData.reduce((s, w) => s + toCents(w.totalIncome), 0),
+        );
+        const allTotalExpenses = fromCents(
+          walletsData.reduce((s, w) => s + toCents(w.totalExpenses), 0),
+        );
+        const periodIncome = fromCents(
+          walletsData.reduce((s, w) => s + toCents(w.periodIncome), 0),
+        );
+        const periodExpenses = fromCents(
+          walletsData.reduce((s, w) => s + toCents(w.periodExpenses), 0),
+        );
+        const todaySpent = fromCents(
+          walletsData.reduce((s, w) => s + toCents(w.todaySpent), 0),
+        );
+
+        const now = new Date();
+        const cashOnHand = computeCashOnHand({
+          income: allIncome,
+          expenses: allExpenses,
+          recurringTransactions: allRecurring,
+          selectedYear: safeYear,
+          selectedMonth: month1Based,
+          nowYear: now.getFullYear(),
+          nowMonth: now.getMonth() + 1,
+          visibleWalletIds: rawWallets.length > 0 ? rawWallets.map((w) => w.id) : null,
+        });
 
         setData({
           walletsData,
           allIncome,
           allTotalIncome,
           allTotalExpenses,
-          netBalance: allTotalIncome - allTotalExpenses,
+          netBalance: fromCents(toCents(allTotalIncome) - toCents(allTotalExpenses)),
           periodIncome,
           periodExpenses,
-          periodNet: periodIncome - periodExpenses,
+          periodNet: fromCents(toCents(periodIncome) - toCents(periodExpenses)),
           todaySpent,
+          cashOnHand,
         });
       } catch (err) {
         setError(err.message);
@@ -240,5 +273,5 @@ export const useDashboard = () => {
     [user],
   );
 
-  return { fetchDashboardData, data, loading, error };
+  return { fetchDashboardData, data, cashOnHand: data?.cashOnHand ?? null, loading, error };
 };

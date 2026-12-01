@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.moneytracker.app.data.model.BudgetBreakdownItem
 import com.moneytracker.app.data.model.BudgetPlanSummary
+import com.moneytracker.app.data.model.CashOnHandSummary
 import com.moneytracker.app.data.model.Category
 import com.moneytracker.app.data.model.DashboardTimeframe
 import com.moneytracker.app.data.model.FlexiblePendingItem
@@ -247,10 +248,10 @@ fun DashboardScreen(
                 }
             }
 
-            // Cash on Hand Card (cumulative balance + quick-log actions)
+            // Cash on Hand Card (This Month / All Time balance + recurring + quick-log actions)
             item(key = "balance_card") {
                 CashOnHandCard(
-                    balance = netBalance,
+                    cashOnHand = state.cashOnHand,
                     isPrivacyMode = state.isPrivacyMode,
                     onQuickAdd = { type -> quickAddType = type }
                 )
@@ -653,13 +654,14 @@ fun DashboardScreen(
             moneyLeftToAllocate = budgetPlan?.moneyLeftToAllocate ?: 0.0,
             isPrivacyMode = state.isPrivacyMode,
             onDismiss = { showEmergencySheet = false },
-            onSave = { mode, value, balance, target, spilloverPct, onComplete ->
+            onSave = { mode, value, balance, target, spilloverPct, groceryBudget, onComplete ->
                 viewModel.saveBudgetSettings(
                     emergencyMode = mode,
                     emergencyValue = value,
                     emergencyCurrentBalance = balance,
                     emergencyTarget = target,
                     defaultSpilloverWantsPct = spilloverPct,
+                    groceryBudget = groceryBudget,
                     onComplete = onComplete
                 )
             }
@@ -832,11 +834,16 @@ private fun SchemaMigrationBanner() {
 
 @Composable
 private fun CashOnHandCard(
-    balance: Double,
+    cashOnHand: CashOnHandSummary,
     isPrivacyMode: Boolean,
     onQuickAdd: (type: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var cashMode by remember { mutableStateOf("this_month") }
+    val isAllTime = cashMode == "all_time"
+    val activePeriod = if (isAllTime) cashOnHand.allTime else cashOnHand.thisMonth
+    val balance = activePeriod.balance
+
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
@@ -855,30 +862,64 @@ private fun CashOnHandCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(9.dp)
-                            .clip(CircleShape)
-                            .background(ObsidianColors.EmeraldPrimary)
-                    )
-                    Text(
-                        text = "Cash on Hand",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = ObsidianColors.TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(ObsidianColors.EmeraldPrimary)
+                        )
+                        Text(
+                            text = "Cash on Hand",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = ObsidianColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    if (activePeriod.hasUnpostedRecurring) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(ObsidianColors.ElectricViolet.copy(alpha = 0.16f))
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = "Incl. recurring",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = ObsidianColors.ElectricViolet,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
+
+                ObsidianSegmentedPill(
+                    options = listOf(
+                        "this_month" to "This Month",
+                        "all_time" to "All Time"
+                    ),
+                    selected = cashMode,
+                    onSelect = { cashMode = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    containerColor = ObsidianColors.JadeSurface
+                )
 
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "CUMULATIVE NET BALANCE",
+                        text = if (isAllTime) "ALL-TIME BALANCE" else "THIS MONTH BALANCE",
                         style = MaterialTheme.typography.labelSmall.copy(
                             letterSpacing = 0.8.sp,
                             fontWeight = FontWeight.Medium
@@ -904,6 +945,62 @@ private fun CashOnHandCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(ObsidianColors.JadeSurface)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = if (isAllTime) "All-Time Inflow" else "This Month Inflow",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ObsidianColors.TextMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = FinanceMath.formatPhpCurrency(
+                                amount = activePeriod.inflow,
+                                compact = activePeriod.inflow >= 1_000_000.0,
+                                masked = isPrivacyMode
+                            ),
+                            style = MonoStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+                            color = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.EmeraldPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = if (isAllTime) "All-Time Outflow" else "This Month Outflow",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ObsidianColors.TextMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = FinanceMath.formatPhpCurrency(
+                                amount = activePeriod.outflow,
+                                compact = activePeriod.outflow >= 1_000_000.0,
+                                masked = isPrivacyMode
+                            ),
+                            style = MonoStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+                            color = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.Danger,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
                 Row(
@@ -1157,6 +1254,26 @@ private fun MoneyLeftBreakdownCard(
             isExpanded = expandedKey == "sinking",
             onToggleExpand = { expandedKey = if (expandedKey == "sinking") null else "sinking" },
             isPrivacyMode = isPrivacyMode
+        )
+
+        val grocerySpentText = FinanceMath.formatPhpCurrency(plan.grocerySpent, masked = isPrivacyMode)
+        val grocerySubtext = if (plan.groceryOverage > 0.0) {
+            val groceryOverText = FinanceMath.formatPhpCurrency(plan.groceryOverage, masked = isPrivacyMode)
+            "$grocerySpentText spent · $groceryOverText over → Wants"
+        } else {
+            val groceryLeftText = FinanceMath.formatPhpCurrency(plan.groceryRemaining, masked = isPrivacyMode)
+            "$grocerySpentText spent · $groceryLeftText left"
+        }
+        WaterfallLine(
+            label = "- Grocery Budget",
+            subtitle = grocerySubtext,
+            subtitleColor = if (plan.groceryOverage > 0.0 && !isPrivacyMode) {
+                ObsidianColors.Danger
+            } else {
+                ObsidianColors.TextSecondary
+            },
+            amountText = "-${FinanceMath.formatPhpCurrency(plan.groceryBudget, masked = isPrivacyMode)}",
+            amountColor = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.TextPrimary
         )
 
         HorizontalDivider(
@@ -1426,6 +1543,7 @@ private fun WaterfallLine(
     subtitle: String?,
     amountText: String,
     amountColor: Color,
+    subtitleColor: Color = ObsidianColors.TextSecondary,
     emphasized: Boolean = false,
     breakdown: List<BudgetBreakdownItem> = emptyList(),
     isExpanded: Boolean = false,
@@ -1483,7 +1601,7 @@ private fun WaterfallLine(
                     Text(
                         text = subtitle,
                         style = MaterialTheme.typography.bodySmall,
-                        color = ObsidianColors.TextSecondary,
+                        color = subtitleColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )

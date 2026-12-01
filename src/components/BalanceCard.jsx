@@ -7,15 +7,23 @@ import './BalanceCard.css';
 export default function BalanceCard({
   walletName = 'Cash on Hand',
   walletColor = '#28C991',
+  cashOnHand = null,
+  monthLabel = '',
   totalIncome = 0,
   totalExpenses = 0,
   isPrivacyMode = false,
   onQuickAdd,
 }) {
+  const [periodMode, setPeriodMode] = useState('month');
   const [quickMenuOpen, setQuickMenuOpen] = useState(false);
   const menuRef = useRef(null);
 
-  const balance = (Number(totalIncome) || 0) - (Number(totalExpenses) || 0);
+  const isMonthMode = periodMode === 'month';
+  const activeData = isMonthMode ? cashOnHand?.thisMonth : cashOnHand?.allTime;
+  const inflow = activeData ? Number(activeData.inflow) || 0 : Number(totalIncome) || 0;
+  const outflow = activeData ? Number(activeData.outflow) || 0 : Number(totalExpenses) || 0;
+  const balance = activeData ? Number(activeData.balance) || 0 : inflow - outflow;
+  const hasUnpostedRecurring = Boolean(activeData?.hasUnpostedRecurring);
   const isNegative = balance < 0;
 
   useEffect(() => {
@@ -94,62 +102,96 @@ export default function BalanceCard({
           <span className="bc-title">{walletName}</span>
         </div>
 
-        {onQuickAdd && (
-          <div className="bc-quick-add-wrap" ref={menuRef}>
+        <div className="bc-header-actions">
+          <div className="bc-period-toggle" role="group" aria-label="Cash on hand period">
             <button
               type="button"
-              className={`bc-quick-add-btn ${quickMenuOpen ? 'open' : ''}`}
-              onClick={handleQuickAddToggle}
-              aria-label="Quick add transaction"
-              aria-expanded={quickMenuOpen}
-              aria-haspopup="menu"
-              title="Quick add transaction"
+              className={`bc-period-btn ${isMonthMode ? 'active' : ''}`}
+              aria-pressed={isMonthMode}
+              onClick={() => setPeriodMode('month')}
             >
-              <Plus size={17} strokeWidth={2.5} />
+              This Month
             </button>
-
-            <AnimatePresence>
-              {quickMenuOpen && (
-                <motion.div
-                  className="bc-quick-menu"
-                  role="menu"
-                  initial={{ opacity: 0, y: -6, scale: 0.95 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, y: -6, scale: 0.95 }}
-                  transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-                >
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="bc-quick-menu-item"
-                    onClick={(e) => handleAction('expense', e)}
-                  >
-                    <span className="bc-menu-icon expense">
-                      <ArrowUpRight size={14} />
-                    </span>
-                    <span>Add Expense</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="bc-quick-menu-item"
-                    onClick={(e) => handleAction('income', e)}
-                  >
-                    <span className="bc-menu-icon income">
-                      <ArrowDownLeft size={14} />
-                    </span>
-                    <span>Add Income</span>
-                  </button>
-                </motion.div>
-              )}
-            </AnimatePresence>
+            <button
+              type="button"
+              className={`bc-period-btn ${!isMonthMode ? 'active' : ''}`}
+              aria-pressed={!isMonthMode}
+              onClick={() => setPeriodMode('all_time')}
+            >
+              All Time
+            </button>
           </div>
-        )}
+
+          {onQuickAdd && (
+            <div className="bc-quick-add-wrap" ref={menuRef}>
+              <button
+                type="button"
+                className={`bc-quick-add-btn ${quickMenuOpen ? 'open' : ''}`}
+                onClick={handleQuickAddToggle}
+                aria-label="Quick add transaction"
+                aria-expanded={quickMenuOpen}
+                aria-haspopup="menu"
+                title="Quick add transaction"
+              >
+                <Plus size={17} strokeWidth={2.5} />
+              </button>
+
+              <AnimatePresence>
+                {quickMenuOpen && (
+                  <motion.div
+                    className="bc-quick-menu"
+                    role="menu"
+                    initial={{ opacity: 0, y: -6, scale: 0.95 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: -6, scale: 0.95 }}
+                    transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="bc-quick-menu-item"
+                      onClick={(e) => handleAction('expense', e)}
+                    >
+                      <span className="bc-menu-icon expense">
+                        <ArrowUpRight size={14} />
+                      </span>
+                      <span>Add Expense</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="bc-quick-menu-item"
+                      onClick={(e) => handleAction('income', e)}
+                    >
+                      <span className="bc-menu-icon income">
+                        <ArrowDownLeft size={14} />
+                      </span>
+                      <span>Add Income</span>
+                    </button>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Main Balance */}
       <div className="bc-balance-section">
-        <span className="bc-label">All-Time Balance</span>
+        <div className="bc-label-row">
+          <span className="bc-label">
+            {isMonthMode ? 'This Month Balance' : 'All-Time Balance'}
+            {isMonthMode && monthLabel ? ` · ${monthLabel}` : ''}
+          </span>
+          {hasUnpostedRecurring && (
+            <span
+              className="bc-recurring-pill"
+              title="Includes scheduled recurring income and expenses not yet posted"
+            >
+              Incl. recurring
+            </span>
+          )}
+        </div>
         <div className={`bc-balance ${isNegative && !isPrivacyMode ? 'is-negative' : ''}`}>
           <AnimatedNumber value={balance} masked={isPrivacyMode} />
         </div>
@@ -157,15 +199,19 @@ export default function BalanceCard({
 
       <div className="bc-details">
         <div className="bc-stat">
-          <span className="bc-stat-label">All-Time Inflow</span>
+          <span className="bc-stat-label">
+            {isMonthMode ? 'This Month Inflow' : 'All-Time Inflow'}
+          </span>
           <span className="bc-stat-value">
-            <AnimatedNumber value={totalIncome} masked={isPrivacyMode} />
+            <AnimatedNumber value={inflow} masked={isPrivacyMode} />
           </span>
         </div>
         <div className="bc-stat bc-stat-right">
-          <span className="bc-stat-label">All-Time Outflow</span>
+          <span className="bc-stat-label">
+            {isMonthMode ? 'This Month Outflow' : 'All-Time Outflow'}
+          </span>
           <span className="bc-stat-value">
-            <AnimatedNumber value={totalExpenses} masked={isPrivacyMode} />
+            <AnimatedNumber value={outflow} masked={isPrivacyMode} />
           </span>
         </div>
       </div>

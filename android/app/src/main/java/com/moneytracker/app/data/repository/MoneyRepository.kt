@@ -58,6 +58,7 @@ data class DashboardBundle(
     val summary: DashboardSummary,
     val monthExpenses: List<Expense>,
     val monthIncome: List<Income>,
+    val allExpenses: List<Expense> = emptyList(),
     val allIncome: List<Income> = emptyList(),
     val recurring: List<RecurringTransaction>,
     val wallets: List<Wallet>,
@@ -371,6 +372,7 @@ class MoneyRepository(
             summary = summary,
             monthExpenses = monthExpenses,
             monthIncome = monthIncome,
+            allExpenses = allExpenses,
             allIncome = allIncome,
             recurring = recurring,
             wallets = wallets,
@@ -434,7 +436,8 @@ class MoneyRepository(
         emergencyValue: Double,
         emergencyCurrentBalance: Double,
         emergencyTarget: Double,
-        defaultSpilloverWantsPct: Double
+        defaultSpilloverWantsPct: Double,
+        groceryBudget: Double = 8000.0
     ): BudgetSettings {
         val userId = requireUserId()
         val normalizedMode = if (emergencyMode.equals("fixed", ignoreCase = true)) "fixed" else "percent"
@@ -446,6 +449,7 @@ class MoneyRepository(
                 emergencyCurrentBalance = emergencyCurrentBalance.coerceAtLeast(0.0),
                 emergencyTarget = emergencyTarget.coerceAtLeast(0.0),
                 defaultSpilloverWantsPct = defaultSpilloverWantsPct.coerceIn(0.0, 100.0),
+                groceryBudget = groceryBudget.coerceAtLeast(0.0),
                 updatedAt = Instant.now().toString()
             )
         )

@@ -147,6 +147,7 @@ data class BudgetSettings(
     @SerialName("emergency_current_balance") val emergencyCurrentBalance: Double = 0.0,
     @SerialName("emergency_target") val emergencyTarget: Double = 0.0,
     @SerialName("default_spillover_wants_pct") val defaultSpilloverWantsPct: Double = 50.0,
+    @SerialName("grocery_budget") val groceryBudget: Double = 8000.0,
     @SerialName("updated_at") val updatedAt: String? = null
 )
 
@@ -300,6 +301,7 @@ data class BudgetSettingsUpsert(
     @SerialName("emergency_current_balance") val emergencyCurrentBalance: Double = 0.0,
     @SerialName("emergency_target") val emergencyTarget: Double = 0.0,
     @SerialName("default_spillover_wants_pct") val defaultSpilloverWantsPct: Double = 50.0,
+    @SerialName("grocery_budget") val groceryBudget: Double = 8000.0,
     @SerialName("updated_at") val updatedAt: String? = null
 )
 
@@ -521,7 +523,27 @@ data class BudgetPlanSummary(
     val emergencyBreakdown: List<BudgetBreakdownItem> = emptyList(),
     val wantsAllowanceBreakdown: List<BudgetBreakdownItem> = emptyList(),
     val wantsSpentBreakdown: List<BudgetBreakdownItem> = emptyList(),
+    val groceryBudget: Double = 0.0,
+    val grocerySpent: Double = 0.0,
+    val groceryRemaining: Double = 0.0,
+    val groceryOverage: Double = 0.0,
     val budgetSettings: BudgetSettings
+)
+
+data class CashOnHandPeriod(
+    val balance: Double = 0.0,
+    val inflow: Double = 0.0,
+    val outflow: Double = 0.0,
+    val postedInflow: Double = 0.0,
+    val postedOutflow: Double = 0.0,
+    val unpostedRecurringInflow: Double = 0.0,
+    val unpostedRecurringOutflow: Double = 0.0,
+    val hasUnpostedRecurring: Boolean = false
+)
+
+data class CashOnHandSummary(
+    val thisMonth: CashOnHandPeriod = CashOnHandPeriod(),
+    val allTime: CashOnHandPeriod = CashOnHandPeriod()
 )
 
 // --- Home Screen Widget Snapshot Models ---

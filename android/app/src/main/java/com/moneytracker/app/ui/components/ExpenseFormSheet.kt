@@ -160,20 +160,30 @@ fun ExpenseFormSheet(
             editingExpense?.paymentMethodId ?: paymentMethods.firstOrNull()?.id
         )
     }
-    var expenseClass by remember(editingExpense?.id) {
-        val initialCatName = editingExpense?.categories?.name
-            ?: categories.find { it.id == (editingExpense?.categoryId ?: categories.firstOrNull()?.id) }?.name
-        mutableStateOf(
-            if (editingExpense != null) {
-                FinanceMath.resolveExpenseClass(editingExpense.expenseClass, initialCatName)
-            } else {
-                FinanceMath.defaultExpenseClassForCategory(initialCatName)
-            }
-        )
-    }
-    var hasUserOverriddenClass by remember(editingExpense?.id) { mutableStateOf(false) }
+    val isLinkedRecurring = FinanceMath.isLinkedRecurringExpense(editingExpense)
     var selectedVariableBillId by remember(editingExpense?.id) {
         mutableStateOf(editingExpense?.variableBillId)
+    }
+    val selectedVariableBill = remember(selectedVariableBillId, variableBillRules) {
+        selectedVariableBillId?.let { billId -> variableBillRules.find { it.id == billId } }
+    }
+    val effectiveExpenseClass = remember(
+        editingExpense?.id,
+        isLinkedRecurring,
+        selectedVariableBillId,
+        selectedVariableBill,
+        categories
+    ) {
+        when {
+            selectedVariableBill != null -> FinanceMath.resolveRecurringExpenseClass(selectedVariableBill)
+            isLinkedRecurring && editingExpense != null -> {
+                val initialCatName = editingExpense.categories?.name
+                    ?: categories.find { it.id == editingExpense.categoryId }?.name
+                editingExpense.expenseClass?.takeIf { it.isNotBlank() }
+                    ?: FinanceMath.resolveExpenseClass(null, initialCatName)
+            }
+            else -> FinanceMath.EXPENSE_CLASS_NON_ESSENTIAL
+        }
     }
     var dateStr by remember(editingExpense?.id, defaultDate) {
         val initial = editingExpense?.expenseDate
@@ -194,11 +204,7 @@ fun ExpenseFormSheet(
             selectedWalletId = FinanceMath.primaryWallet(wallets)?.id.orEmpty()
         }
         if (!isEditing && selectedCategoryId == null && categories.isNotEmpty()) {
-            val firstCat = categories.first()
-            selectedCategoryId = firstCat.id
-            if (!hasUserOverriddenClass) {
-                expenseClass = FinanceMath.defaultExpenseClassForCategory(firstCat.name)
-            }
+            selectedCategoryId = categories.first().id
         }
         if (!isEditing && selectedPaymentMethodId == null && paymentMethods.isNotEmpty()) {
             selectedPaymentMethodId = paymentMethods.first().id
@@ -446,10 +452,6 @@ fun ExpenseFormSheet(
                             selected = selected,
                             onClick = {
                                 selectedCategoryId = category.id
-                                if (!isEditing) {
-                                    expenseClass = FinanceMath.defaultExpenseClassForCategory(category.name)
-                                    hasUserOverriddenClass = false
-                                }
                             },
                             leadingIcon = {
                                 CategoryIcon(
@@ -484,27 +486,39 @@ fun ExpenseFormSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // Essential / Non-Essential Budget Class Toggle
-            Text(
-                text = "Budget Type",
-                style = MaterialTheme.typography.labelLarge,
-                color = ObsidianColors.TextSecondary
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            ObsidianSegmentedPill(
-                options = listOf(
-                    FinanceMath.EXPENSE_CLASS_ESSENTIAL to "Essential",
-                    FinanceMath.EXPENSE_CLASS_NON_ESSENTIAL to "Non-Essential"
-                ),
-                selected = expenseClass,
-                onSelect = { next ->
-                    expenseClass = next
-                    hasUserOverriddenClass = true
-                },
-                modifier = Modifier.fillMaxWidth()
-            )
+            if (isLinkedRecurring && editingExpense != null) {
+                Spacer(modifier = Modifier.height(14.dp))
+                val originLabel = if (!selectedVariableBillId.isNullOrBlank() || !editingExpense.variableBillId.isNullOrBlank()) {
+                    "Variable Bill"
+                } else {
+                    "Recurring"
+                }
+                val isEssential = effectiveExpenseClass == FinanceMath.EXPENSE_CLASS_ESSENTIAL
+                val classLabel = if (isEssential) "Essential" else "Non-Essential"
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (isEssential) {
+                        ObsidianColors.EmeraldPrimary.copy(alpha = 0.14f)
+                    } else {
+                        ObsidianColors.Warning.copy(alpha = 0.14f)
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (isEssential) {
+                            ObsidianColors.EmeraldPrimary.copy(alpha = 0.35f)
+                        } else {
+                            ObsidianColors.Warning.copy(alpha = 0.35f)
+                        }
+                    )
+                ) {
+                    Text(
+                        text = "$originLabel • $classLabel",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (isEssential) ObsidianColors.EmeraldBright else ObsidianColors.Warning,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+            }
 
             // Optional Variable Bill Attribution
             if (variableBillRules.isNotEmpty()) {
@@ -800,7 +814,7 @@ fun ExpenseFormSheet(
                                     description.trim(),
                                     dateStr,
                                     months,
-                                    expenseClass,
+                                    effectiveExpenseClass,
                                     selectedVariableBillId
                                 )
                             }

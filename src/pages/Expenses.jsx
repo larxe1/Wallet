@@ -21,7 +21,7 @@ import { useCategories } from '../hooks/useCategories';
 import { usePaymentMethods } from '../hooks/usePaymentMethods';
 import { useFeedback } from '../context/FeedbackContext';
 import { formatCurrency, parseLocalDate, formatDate } from '../utils/format';
-import { resolveExpenseClass } from '../utils/budgetMath';
+import { isEssentialExpense, isGroceryBudgetExpense } from '../utils/budgetMath';
 import {
   LEDGER_START_MONTH,
   LEDGER_START_YEAR,
@@ -205,10 +205,10 @@ const Expenses = () => {
       const amt = Number(e.amount || 0);
       total += amt;
       const cat = categoryMap.get(e.category_id);
-      const cls = resolveExpenseClass(e.expense_class, cat?.name || e.categories?.name);
-      if (cls === 'essential') {
+      const catName = cat?.name || e.categories?.name;
+      if (isEssentialExpense(e, catName)) {
         essential += amt;
-      } else {
+      } else if (!isGroceryBudgetExpense(e, catName)) {
         wants += amt;
       }
     });
@@ -398,10 +398,9 @@ const Expenses = () => {
                 {filteredExpenses.map((expense, idx) => {
                   const cat = categoryMap.get(expense.category_id);
                   const method = paymentMethodMap.get(expense.payment_method_id);
-                  const expClass = resolveExpenseClass(
-                    expense.expense_class,
-                    cat?.name || expense.categories?.name,
-                  );
+                  const catName = cat?.name || expense.categories?.name;
+                  const isEssential = isEssentialExpense(expense, catName);
+                  const isGrocery = isGroceryBudgetExpense(expense, catName);
                   const linkedBill = expense.variable_bill_id
                     ? variableBillMap.get(expense.variable_bill_id)
                     : null;
@@ -428,13 +427,22 @@ const Expenses = () => {
                             )}
                           </span>
                           <div className="exp-tag-row">
-                            <span
-                              className={`exp-class-pill ${
-                                expClass === 'essential' ? 'is-essential' : 'is-wants'
-                              }`}
-                            >
-                              {expClass === 'essential' ? 'Essential' : 'Wants'}
-                            </span>
+                            {isEssential ? (
+                              <span className="exp-class-pill is-essential">Essential</span>
+                            ) : isGrocery ? (
+                              <span
+                                className="exp-class-pill"
+                                style={{
+                                  background: 'rgba(56, 189, 248, 0.14)',
+                                  border: '1px solid rgba(56, 189, 248, 0.28)',
+                                  color: '#38BDF8',
+                                }}
+                              >
+                                Grocery
+                              </span>
+                            ) : (
+                              <span className="exp-class-pill is-wants">Wants</span>
+                            )}
                             {linkedBill && (
                               <span className="exp-bill-pill">
                                 {linkedBill.description || 'Variable Bill'}
@@ -514,10 +522,9 @@ const Expenses = () => {
             {filteredExpenses.map((expense, idx) => {
               const cat = categoryMap.get(expense.category_id);
               const method = paymentMethodMap.get(expense.payment_method_id);
-              const expClass = resolveExpenseClass(
-                expense.expense_class,
-                cat?.name || expense.categories?.name,
-              );
+              const catName = cat?.name || expense.categories?.name;
+              const isEssential = isEssentialExpense(expense, catName);
+              const isGrocery = isGroceryBudgetExpense(expense, catName);
 
               return (
                 <motion.article
@@ -549,13 +556,22 @@ const Expenses = () => {
                         <span>{cat.name}</span>
                       </span>
                     )}
-                    <span
-                      className={`exp-class-pill ${
-                        expClass === 'essential' ? 'is-essential' : 'is-wants'
-                      }`}
-                    >
-                      {expClass === 'essential' ? 'Essential' : 'Wants'}
-                    </span>
+                    {isEssential ? (
+                      <span className="exp-class-pill is-essential">Essential</span>
+                    ) : isGrocery ? (
+                      <span
+                        className="exp-class-pill"
+                        style={{
+                          background: 'rgba(56, 189, 248, 0.14)',
+                          border: '1px solid rgba(56, 189, 248, 0.28)',
+                          color: '#38BDF8',
+                        }}
+                      >
+                        Grocery
+                      </span>
+                    ) : (
+                      <span className="exp-class-pill is-wants">Wants</span>
+                    )}
                   </div>
 
                   <div className="exp-mobile-bottom">

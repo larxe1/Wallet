@@ -222,6 +222,7 @@ fun EmergencyFundSheet(
         emergencyCurrentBalance: Double,
         emergencyTarget: Double,
         defaultSpilloverWantsPct: Double,
+        groceryBudget: Double,
         onComplete: (Boolean) -> Unit
     ) -> Unit
 ) {
@@ -234,6 +235,9 @@ fun EmergencyFundSheet(
     }
     var valueText by remember(settings) {
         mutableStateOf(formatSheetDecimal(settings.emergencyValue))
+    }
+    var groceryBudgetText by remember(settings) {
+        mutableStateOf(formatSheetDecimal(settings.groceryBudget))
     }
     var balanceText by remember(settings) {
         mutableStateOf(formatSheetDecimal(settings.emergencyCurrentBalance))
@@ -248,7 +252,8 @@ fun EmergencyFundSheet(
     var isSaving by remember { mutableStateOf(false) }
 
     val parsedVal = valueText.toDoubleOrNull() ?: 0.0
-    val pool = max(0.0, moneyLeftToAllocate)
+    val parsedGrocery = (groceryBudgetText.toDoubleOrNull() ?: settings.groceryBudget).coerceAtLeast(0.0)
+    val pool = max(0.0, moneyLeftToAllocate - (parsedGrocery - settings.groceryBudget))
     val previewAllocation = if (mode == "fixed") {
         min(pool, max(0.0, parsedVal))
     } else {
@@ -271,11 +276,60 @@ fun EmergencyFundSheet(
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            SheetHeaderRow(title = "Emergency Fund Settings", onDismiss = onDismiss)
+            SheetHeaderRow(title = "Budget & Emergency Settings", onDismiss = onDismiss)
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Monthly Grocery Budget",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = ObsidianColors.TextSecondary
+                    )
+                    Text(
+                        text = FinanceMath.formatPhpCurrency(parsedGrocery, masked = isPrivacyMode),
+                        style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                        color = ObsidianColors.EmeraldPrimary
+                    )
+                }
+                OutlinedTextField(
+                    value = groceryBudgetText,
+                    onValueChange = {
+                        groceryBudgetText = sanitizeDecimalInput(it)
+                        errorMessage = null
+                    },
+                    singleLine = true,
+                    placeholder = { Text("8000", color = ObsidianColors.TextMuted) },
+                    prefix = { Text("₱", style = MonoStyle, color = ObsidianColors.TextSecondary) },
+                    textStyle = MonoStyle.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = obsidianFieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Slider(
+                    value = parsedGrocery.coerceIn(0.0, 30000.0).toFloat(),
+                    onValueChange = { raw ->
+                        val snapped = ((raw / 500f).roundToInt() * 500).coerceIn(0, 30000)
+                        groceryBudgetText = snapped.toString()
+                        errorMessage = null
+                    },
+                    valueRange = 0f..30000f,
+                    steps = 59,
+                    colors = SliderDefaults.colors(
+                        thumbColor = ObsidianColors.EmeraldPrimary,
+                        activeTrackColor = ObsidianColors.EmeraldPrimary,
+                        inactiveTrackColor = ObsidianColors.JadeMuted
+                    )
+                )
+            }
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "Monthly Allocation Mode",
+                    text = "Emergency Allocation Mode",
                     style = MaterialTheme.typography.labelMedium,
                     color = ObsidianColors.TextSecondary
                 )
@@ -323,6 +377,21 @@ fun EmergencyFundSheet(
                     colors = obsidianFieldColors(),
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (mode == "percent") {
+                    Slider(
+                        value = parsedVal.coerceIn(0.0, 100.0).toFloat(),
+                        onValueChange = { raw ->
+                            valueText = raw.roundToInt().coerceIn(0, 100).toString()
+                            errorMessage = null
+                        },
+                        valueRange = 0f..100f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = ObsidianColors.EmeraldPrimary,
+                            activeTrackColor = ObsidianColors.EmeraldPrimary,
+                            inactiveTrackColor = ObsidianColors.JadeMuted
+                        )
+                    )
+                }
                 Text(
                     text = "Estimated this month: ${FinanceMath.formatPhpCurrency(previewAllocation, masked = isPrivacyMode)}",
                     style = MaterialTheme.typography.bodySmall,
@@ -422,6 +491,11 @@ fun EmergencyFundSheet(
                 text = if (isSaving) "Saving..." else "Save Settings",
                 enabled = !isSaving,
                 onClick = {
+                    val gb = groceryBudgetText.toDoubleOrNull()
+                    if (gb == null || gb < 0.0) {
+                        errorMessage = "Enter a valid non-negative grocery budget."
+                        return@EmeraldPrimaryButton
+                    }
                     val v = valueText.toDoubleOrNull()
                     if (v == null || v < 0.0) {
                         errorMessage = "Enter a valid non-negative allocation value."
@@ -434,7 +508,7 @@ fun EmergencyFundSheet(
                     val curBal = (balanceText.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
                     val tgt = (targetText.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
                     isSaving = true
-                    onSave(mode, v, curBal, tgt, wantsPctInt.toDouble()) { ok ->
+                    onSave(mode, v, curBal, tgt, wantsPctInt.toDouble(), gb) { ok ->
                         isSaving = false
                         if (ok) onDismiss()
                     }

@@ -8,6 +8,21 @@ import {
   MIGRATION_REQUIRED_ERROR,
 } from '../utils/budgetMath';
 
+function normalizeBudgetSettings(raw, userId) {
+  const merged = { ...DEFAULT_BUDGET_SETTINGS, ...(raw || {}) };
+  if (userId && !merged.user_id) {
+    merged.user_id = userId;
+  }
+  const rawGrocery =
+    raw?.grocery_budget !== undefined && raw?.grocery_budget !== null && raw?.grocery_budget !== ''
+      ? Number(raw.grocery_budget)
+      : DEFAULT_BUDGET_SETTINGS.grocery_budget;
+  merged.grocery_budget = Number.isFinite(rawGrocery)
+    ? Math.max(0, rawGrocery)
+    : DEFAULT_BUDGET_SETTINGS.grocery_budget;
+  return merged;
+}
+
 /**
  * Manages budget_settings, sinking_funds, and variable_bill_months with pre-migration resilience.
  * Note: `month` follows the JS 0-indexed convention (0..11), matching useExpenses / useIncome / useDashboard.
@@ -55,16 +70,12 @@ export const useBudgetPlan = (month, year) => {
       if (settingsRes.error) {
         if (isSchemaMissingError(settingsRes.error)) {
           missingSchema = true;
-          setBudgetSettings({ ...DEFAULT_BUDGET_SETTINGS, user_id: user.id });
+          setBudgetSettings(normalizeBudgetSettings(null, user.id));
         } else {
           throw settingsRes.error;
         }
       } else {
-        setBudgetSettings(
-          settingsRes.data
-            ? { ...DEFAULT_BUDGET_SETTINGS, ...settingsRes.data }
-            : { ...DEFAULT_BUDGET_SETTINGS, user_id: user.id },
-        );
+        setBudgetSettings(normalizeBudgetSettings(settingsRes.data, user.id));
       }
 
       if (fundsRes.error) {
@@ -93,7 +104,7 @@ export const useBudgetPlan = (month, year) => {
     } catch (err) {
       if (isSchemaMissingError(err)) {
         setSchemaMigrationRequired(true);
-        setBudgetSettings({ ...DEFAULT_BUDGET_SETTINGS, user_id: user.id });
+        setBudgetSettings(normalizeBudgetSettings(null, user.id));
         setSinkingFunds([]);
         setVariableBillMonths([]);
       } else {
@@ -113,6 +124,14 @@ export const useBudgetPlan = (month, year) => {
     setLoading(true);
     setError(null);
     try {
+      const rawGrocery =
+        updates.grocery_budget !== undefined && updates.grocery_budget !== null && updates.grocery_budget !== ''
+          ? Number(updates.grocery_budget)
+          : Number(budgetSettings.grocery_budget ?? DEFAULT_BUDGET_SETTINGS.grocery_budget);
+      const groceryBudget = Number.isFinite(rawGrocery)
+        ? Math.max(0, rawGrocery)
+        : DEFAULT_BUDGET_SETTINGS.grocery_budget;
+
       const payload = {
         user_id: user.id,
         emergency_mode: updates.emergency_mode ?? budgetSettings.emergency_mode ?? 'percent',
@@ -124,19 +143,40 @@ export const useBudgetPlan = (month, year) => {
         default_spillover_wants_pct: Number(
           updates.default_spillover_wants_pct ?? budgetSettings.default_spillover_wants_pct ?? 50,
         ),
+        grocery_budget: groceryBudget,
         updated_at: new Date().toISOString(),
       };
 
-      const { data: saved, error: err } = await supabase
+      let { data: saved, error: err } = await supabase
         .from('budget_settings')
         .upsert([payload], { onConflict: 'user_id' })
         .select('*')
         .single();
 
+      if (err && isSchemaMissingError(err)) {
+        const { grocery_budget: _gb, ...legacyPayload } = payload;
+        const retry = await supabase
+          .from('budget_settings')
+          .upsert([legacyPayload], { onConflict: 'user_id' })
+          .select('*')
+          .single();
+        if (!retry.error) {
+          const normalized = normalizeBudgetSettings(
+            { ...retry.data, grocery_budget: groceryBudget },
+            user.id,
+          );
+          setBudgetSettings(normalized);
+          return { data: normalized, error: null };
+        }
+        saved = retry.data;
+        err = retry.error;
+      }
+
       if (err) throw err;
-      setBudgetSettings({ ...DEFAULT_BUDGET_SETTINGS, ...saved });
+      const normalized = normalizeBudgetSettings(saved, user.id);
+      setBudgetSettings(normalized);
       setSchemaMigrationRequired(false);
-      return { data: saved, error: null };
+      return { data: normalized, error: null };
     } catch (err) {
       const msg = isSchemaMissingError(err) ? MIGRATION_REQUIRED_ERROR : err.message;
       if (isSchemaMissingError(err)) setSchemaMigrationRequired(true);

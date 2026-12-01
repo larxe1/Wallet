@@ -63,6 +63,7 @@ export default function BudgetPlanPanel({
     emergency_current_balance: String(budgetSettings?.emergency_current_balance ?? 0),
     emergency_target: String(budgetSettings?.emergency_target ?? 0),
     default_spillover_wants_pct: String(budgetSettings?.default_spillover_wants_pct ?? 50),
+    grocery_budget: String(budgetSettings?.grocery_budget ?? 8000),
   });
 
   const [fundFormOpen, setFundFormOpen] = useState(false);
@@ -83,6 +84,8 @@ export default function BudgetPlanPanel({
   const renderBudgetRow = ({
     keyId,
     label,
+    note,
+    noteClass = '',
     value,
     valueClass = '',
     rowClass = '',
@@ -109,6 +112,7 @@ export default function BudgetPlanPanel({
       >
         <div className="bp-wf-label">
           <span>{label}</span>
+          {note && <span className={`bp-wf-note tabular-nums ${noteClass}`.trim()}>{note}</span>}
         </div>
         <span className={`bp-wf-val tabular-nums ${valueClass}`}>{value}</span>
 
@@ -136,6 +140,7 @@ export default function BudgetPlanPanel({
       emergency_current_balance: String(budgetSettings?.emergency_current_balance ?? 0),
       emergency_target: String(budgetSettings?.emergency_target ?? 0),
       default_spillover_wants_pct: String(budgetSettings?.default_spillover_wants_pct ?? 50),
+      grocery_budget: String(budgetSettings?.grocery_budget ?? 8000),
     });
     setEditingEmergency((prev) => !prev);
   };
@@ -148,6 +153,11 @@ export default function BudgetPlanPanel({
       rawSpillover !== '' && rawSpillover != null && Number.isFinite(Number(rawSpillover))
         ? Number(rawSpillover)
         : 50;
+    const rawGrocery = emergencyDraft.grocery_budget;
+    const parsedGrocery =
+      rawGrocery !== '' && rawGrocery != null && Number.isFinite(Number(rawGrocery))
+        ? Math.max(0, Number(rawGrocery))
+        : 8000;
     const res = await onSaveBudgetSettings({
       emergency_mode: emergencyDraft.emergency_mode,
       emergency_value: Math.max(0, Number(emergencyDraft.emergency_value) || 0),
@@ -157,6 +167,7 @@ export default function BudgetPlanPanel({
       ),
       emergency_target: Math.max(0, Number(emergencyDraft.emergency_target) || 0),
       default_spillover_wants_pct: Math.min(100, Math.max(0, parsedSpillover)),
+      grocery_budget: parsedGrocery,
     });
     if (!res?.error) {
       setEditingEmergency(false);
@@ -242,12 +253,45 @@ export default function BudgetPlanPanel({
   };
 
   const wantsNegative = plan.wantsLeftMonth < 0;
+  const groceryBudget = Number(plan.groceryBudget ?? budgetSettings?.grocery_budget ?? 8000);
+  const grocerySpent = Number(plan.grocerySpent ?? 0);
+  const groceryRemaining = Number(plan.groceryRemaining ?? groceryBudget - grocerySpent);
+  const groceryOverage = Number(plan.groceryOverage ?? Math.max(0, grocerySpent - groceryBudget));
+  const grocerySubtext =
+    groceryOverage > 0
+      ? `${fmt(grocerySpent)} spent · ${fmt(groceryOverage)} over → Wants`
+      : `${fmt(grocerySpent)} spent · ${fmt(Math.max(0, groceryRemaining))} left`;
+
+  const baseWantsBreakdown = Array.isArray(plan.wantsAllowanceBreakdown)
+    ? plan.wantsAllowanceBreakdown
+    : [];
+  const hasGroceryOverageItem = baseWantsBreakdown.some(
+    (item) =>
+      item?.kind === 'grocery_overage' ||
+      String(item?.label || '').toLowerCase().includes('grocery'),
+  );
+  const wantsAllowanceItems =
+    groceryOverage > 0 && !hasGroceryOverageItem
+      ? [
+          ...baseWantsBreakdown,
+          { label: '- Grocery Overage', amount: -groceryOverage, kind: 'grocery_overage' },
+        ]
+      : baseWantsBreakdown;
+
   const emergencyTarget = Number(budgetSettings?.emergency_target) || 0;
   const emergencyBalance = Number(
     plan.effectiveEmergencyBalance ?? budgetSettings?.emergency_current_balance ?? 0,
   );
   const emergencyPctProgress =
     emergencyTarget > 0 ? Math.min(100, Math.round((emergencyBalance / emergencyTarget) * 100)) : 0;
+  const grocerySliderVal = Math.min(
+    30000,
+    Math.max(0, Number(emergencyDraft.grocery_budget) || 0),
+  );
+  const emergencyPctSliderVal = Math.min(
+    100,
+    Math.max(0, Number(emergencyDraft.emergency_value) || 0),
+  );
 
   return (
     <section className="bp-section" aria-label="Monthly budget plan">
@@ -340,7 +384,7 @@ export default function BudgetPlanPanel({
               aria-expanded={editingEmergency}
             >
               <Settings2 size={14} aria-hidden="true" />
-              <span>Emergency Fund</span>
+              <span>Budget Settings</span>
             </button>
           </div>
 
@@ -370,6 +414,17 @@ export default function BudgetPlanPanel({
               valueClass: 'is-deduct',
               items: plan.sinkingBreakdown,
               popoverTitle: 'Sinking Funds',
+            })}
+
+            {renderBudgetRow({
+              keyId: 'grocery',
+              label: '- Grocery Budget',
+              note: grocerySubtext,
+              noteClass: groceryOverage > 0 ? 'is-danger' : '',
+              value: `-${fmt(groceryBudget)}`,
+              valueClass: groceryOverage > 0 ? 'is-danger' : 'is-deduct',
+              items: plan.groceryBreakdown || [],
+              popoverTitle: 'Grocery Budget',
             })}
 
             <div className="bp-wf-row is-subtotal">
@@ -403,8 +458,13 @@ export default function BudgetPlanPanel({
             {renderBudgetRow({
               keyId: 'wants-allowance',
               label: '= Wants Allowance',
+              note:
+                groceryOverage > 0
+                  ? `- Grocery Overage (${fmt(groceryOverage)}) deducted`
+                  : undefined,
+              noteClass: groceryOverage > 0 ? 'is-danger' : '',
               value: fmt(plan.wantsAllowance),
-              items: plan.wantsAllowanceBreakdown,
+              items: wantsAllowanceItems,
               popoverTitle: 'Wants Allowance',
             })}
 
@@ -440,15 +500,49 @@ export default function BudgetPlanPanel({
           {editingEmergency && (
             <form className="bp-inline-editor" onSubmit={handleSaveEmergency}>
               <div className="bp-editor-header">
-                <h3>Emergency Fund Settings</h3>
+                <h3>Budget &amp; Allocation Settings</h3>
                 <button
                   type="button"
                   className="bp-icon-close"
                   onClick={() => setEditingEmergency(false)}
-                  aria-label="Close emergency settings"
+                  aria-label="Close budget settings"
                 >
                   <X size={15} />
                 </button>
+              </div>
+
+              <div className="bp-field bp-field-full">
+                <div className="bp-slider-header">
+                  <span>Grocery Budget (₱ / month)</span>
+                  <span className="bp-slider-hint tabular-nums">
+                    Deducted before Emergency Fund &amp; Wants
+                  </span>
+                </div>
+                <div className="bp-slider-row">
+                  <input
+                    type="range"
+                    min={0}
+                    max={30000}
+                    step={500}
+                    aria-label="Grocery Budget slider"
+                    value={grocerySliderVal}
+                    onChange={(e) =>
+                      setEmergencyDraft((prev) => ({ ...prev, grocery_budget: e.target.value }))
+                    }
+                  />
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    className="bp-slider-num"
+                    aria-label="Grocery Budget amount"
+                    value={emergencyDraft.grocery_budget}
+                    onChange={(e) =>
+                      setEmergencyDraft((prev) => ({ ...prev, grocery_budget: e.target.value }))
+                    }
+                    required
+                  />
+                </div>
               </div>
 
               <div className="bp-mode-toggle" role="group" aria-label="Emergency mode">
@@ -477,23 +571,61 @@ export default function BudgetPlanPanel({
               </div>
 
               <div className="bp-editor-grid">
-                <label className="bp-field">
+                <label
+                  className={`bp-field ${
+                    emergencyDraft.emergency_mode === 'percent' ? 'bp-field-full' : ''
+                  }`}
+                >
                   <span>
                     {emergencyDraft.emergency_mode === 'percent'
-                      ? 'Allocation (%)'
+                      ? 'Emergency Fund Allocation (%)'
                       : 'Monthly Amount (₱)'}
                   </span>
-                  <input
-                    type="number"
-                    min="0"
-                    step={emergencyDraft.emergency_mode === 'percent' ? '1' : '0.01'}
-                    max={emergencyDraft.emergency_mode === 'percent' ? '100' : undefined}
-                    value={emergencyDraft.emergency_value}
-                    onChange={(e) =>
-                      setEmergencyDraft((prev) => ({ ...prev, emergency_value: e.target.value }))
-                    }
-                    required
-                  />
+                  {emergencyDraft.emergency_mode === 'percent' ? (
+                    <div className="bp-slider-row">
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={1}
+                        aria-label="Emergency Fund allocation percentage slider"
+                        value={emergencyPctSliderVal}
+                        onChange={(e) =>
+                          setEmergencyDraft((prev) => ({
+                            ...prev,
+                            emergency_value: e.target.value,
+                          }))
+                        }
+                      />
+                      <input
+                        type="number"
+                        min="0"
+                        max="100"
+                        step="1"
+                        className="bp-slider-num"
+                        aria-label="Emergency Fund allocation percentage"
+                        value={emergencyDraft.emergency_value}
+                        onChange={(e) =>
+                          setEmergencyDraft((prev) => ({
+                            ...prev,
+                            emergency_value: e.target.value,
+                          }))
+                        }
+                        required
+                      />
+                    </div>
+                  ) : (
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={emergencyDraft.emergency_value}
+                      onChange={(e) =>
+                        setEmergencyDraft((prev) => ({ ...prev, emergency_value: e.target.value }))
+                      }
+                      required
+                    />
+                  )}
                 </label>
 
                 <label className="bp-field">

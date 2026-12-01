@@ -184,6 +184,17 @@ class SupabaseClient(
         @SerialName("is_active") val isActive: Boolean = true
     )
 
+    @Serializable
+    private data class LegacyBudgetSettingsUpsert(
+        @SerialName("user_id") val userId: String,
+        @SerialName("emergency_mode") val emergencyMode: String = "percent",
+        @SerialName("emergency_value") val emergencyValue: Double = 20.0,
+        @SerialName("emergency_current_balance") val emergencyCurrentBalance: Double = 0.0,
+        @SerialName("emergency_target") val emergencyTarget: Double = 0.0,
+        @SerialName("default_spillover_wants_pct") val defaultSpilloverWantsPct: Double = 50.0,
+        @SerialName("updated_at") val updatedAt: String? = null
+    )
+
     // --- Auth (GoTrue) ---
 
     @Serializable
@@ -1022,6 +1033,43 @@ class SupabaseClient(
                 resp.status.value,
                 extractErrorCode(text)
             )
+            val isMissingGroceryCol = isSchemaMissingException(err) && (
+                text.lowercase().contains("grocery_budget") ||
+                    err.errorCode?.uppercase() in setOf("PGRST204", "42703")
+                )
+            if (isMissingGroceryCol) {
+                val legacy = LegacyBudgetSettingsUpsert(
+                    userId = payload.userId,
+                    emergencyMode = payload.emergencyMode,
+                    emergencyValue = payload.emergencyValue,
+                    emergencyCurrentBalance = payload.emergencyCurrentBalance,
+                    emergencyTarget = payload.emergencyTarget,
+                    defaultSpilloverWantsPct = payload.defaultSpilloverWantsPct,
+                    updatedAt = payload.updatedAt
+                )
+                val (retryResp, retryText) = executeAuthenticated { session ->
+                    httpClient.post("$baseUrl/rest/v1/budget_settings") {
+                        applySupabaseAuth(session, prefer = "resolution=merge-duplicates,return=representation")
+                        parameter("on_conflict", "user_id")
+                        contentType(ContentType.Application.Json)
+                        setBody(json.encodeToString(listOf(legacy)))
+                    }
+                }
+                if (!retryResp.status.isSuccess()) {
+                    val retryErr = SupabaseException(
+                        extractErrorMessage(retryText, "Failed to save budget settings"),
+                        retryResp.status.value,
+                        extractErrorCode(retryText)
+                    )
+                    if (isSchemaMissingException(retryErr)) {
+                        throw SupabaseException(MIGRATION_REQUIRED_ERROR, retryErr.statusCode, retryErr.errorCode)
+                    }
+                    throw retryErr
+                }
+                val retryList: List<BudgetSettings> = json.decodeFromString(retryText)
+                return retryList.firstOrNull()
+                    ?: throw SupabaseException("Budget settings save returned empty response")
+            }
             if (isSchemaMissingException(err)) {
                 throw SupabaseException(MIGRATION_REQUIRED_ERROR, err.statusCode, err.errorCode)
             }

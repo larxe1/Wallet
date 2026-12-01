@@ -3,6 +3,7 @@ import { supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import { format } from 'date-fns';
 import {
+  isLinkedRecurringExpense,
   isSchemaMissingError,
   MIGRATION_REQUIRED_ERROR,
   resolveExpenseClass,
@@ -17,9 +18,12 @@ const EXPENSE_SELECT = `
 
 function normalizeExpenseRow(row) {
   if (!row) return row;
+  const resolvedClass = isLinkedRecurringExpense(row)
+    ? resolveExpenseClass(row.expense_class, row.categories?.name)
+    : 'non_essential';
   return {
     ...row,
-    expense_class: resolveExpenseClass(row.expense_class, row.categories?.name),
+    expense_class: resolvedClass,
     variable_bill_id: row.variable_bill_id ?? null,
   };
 }
@@ -93,8 +97,12 @@ export const useExpenses = (month, year) => {
     setLoading(true);
     setError(null);
     try {
+      const expenseClass = isLinkedRecurringExpense(expense)
+        ? resolveExpenseClass(expense.expense_class, expense.categories?.name)
+        : 'non_essential';
       const payload = {
         ...expense,
+        expense_class: expenseClass,
         user_id: user.id,
         expense_date: expense.expense_date || format(new Date(), 'yyyy-MM-dd'),
       };
@@ -136,6 +144,9 @@ export const useExpenses = (month, year) => {
     try {
       const payloads = expensesArray.map((exp) => ({
         ...exp,
+        expense_class: isLinkedRecurringExpense(exp)
+          ? resolveExpenseClass(exp.expense_class, exp.categories?.name)
+          : 'non_essential',
         user_id: user.id,
         expense_date: exp.expense_date || format(new Date(), 'yyyy-MM-dd'),
       }));
@@ -174,21 +185,33 @@ export const useExpenses = (month, year) => {
     setLoading(true);
     setError(null);
     try {
+      const existing = data.find((e) => e.id === id);
+      const mergedCheck = existing ? { ...existing, ...updates } : updates;
+      const cleanUpdates =
+        updates.expense_class !== undefined
+          ? {
+              ...updates,
+              expense_class: isLinkedRecurringExpense(mergedCheck)
+                ? resolveExpenseClass(updates.expense_class, mergedCheck.categories?.name)
+                : 'non_essential',
+            }
+          : updates;
+
       let { data: updated, error: err } = await supabase
         .from('expenses')
-        .update(updates)
+        .update(cleanUpdates)
         .eq('id', id)
         .eq('user_id', user.id)
         .select(EXPENSE_SELECT)
         .single();
 
       if (err && isSchemaMissingError(err)) {
-        if (updates.variable_bill_id) {
+        if (cleanUpdates.variable_bill_id) {
           throw new Error(MIGRATION_REQUIRED_ERROR);
         }
         const retry = await supabase
           .from('expenses')
-          .update(stripV2ExpenseFields(updates))
+          .update(stripV2ExpenseFields(cleanUpdates))
           .eq('id', id)
           .eq('user_id', user.id)
           .select(EXPENSE_SELECT)

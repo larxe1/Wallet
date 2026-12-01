@@ -23,8 +23,9 @@ import { useFeedback } from '../context/FeedbackContext';
 import { formatCurrency, parseLocalDate, formatDate } from '../utils/format';
 import {
   formatYmd,
+  isEssentialExpense,
+  isGroceryBudgetExpense,
   projectRecurringForMonth,
-  resolveExpenseClass,
   resolveRecurringExpenseClass,
   todayLocalYmd,
 } from '../utils/budgetMath';
@@ -500,10 +501,9 @@ const Calendar = () => {
                     ))}
 
                     {dayExpenses.map((exp) => {
-                      const expClass = resolveExpenseClass(
-                        exp.expense_class,
-                        exp.categories?.name,
-                      );
+                      const catName = exp.categories?.name;
+                      const isEssential = isEssentialExpense(exp, catName);
+                      const isGrocery = isGroceryBudgetExpense(exp, catName);
                       return (
                         <div
                           key={exp.id}
@@ -529,13 +529,21 @@ const Calendar = () => {
                               </span>
                               <div className="cal-tx-sub">
                                 {exp.categories?.name && <span>{exp.categories.name}</span>}
-                                <span
-                                  className={`cal-class-pill ${
-                                    expClass === 'essential' ? 'is-essential' : 'is-wants'
-                                  }`}
-                                >
-                                  {expClass === 'essential' ? 'Essential' : 'Wants'}
-                                </span>
+                                {isEssential ? (
+                                  <span className="cal-class-pill is-essential">Essential</span>
+                                ) : isGrocery ? (
+                                  <span
+                                    className="cal-class-pill"
+                                    style={{
+                                      background: 'rgba(56, 189, 248, 0.14)',
+                                      color: '#38BDF8',
+                                    }}
+                                  >
+                                    Grocery
+                                  </span>
+                                ) : (
+                                  <span className="cal-class-pill is-wants">Wants</span>
+                                )}
                                 {exp.isProjected && (
                                   <span className="cal-projected-pill">
                                     <Repeat size={10} aria-hidden="true" />

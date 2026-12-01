@@ -5,7 +5,7 @@ import { X, Calculator, Layers, ShieldCheck, Sparkles, AlertTriangle, Gauge } fr
 import { parseLocalDate } from '../utils/format';
 import { getPrimaryWalletId } from '../utils/ledgerStart';
 import {
-  defaultExpenseClassForCategory,
+  isLinkedRecurringExpense,
   resolveExpenseClass,
   resolveRecurringExpenseClass,
 } from '../utils/budgetMath';
@@ -42,11 +42,31 @@ const ExpenseForm = ({
   const [paymentMethodId, setPaymentMethodId] = useState('');
   const [date, setDate] = useState(format(new Date(), 'yyyy-MM-dd'));
   const [expenseClass, setExpenseClass] = useState('non_essential');
-  const [expenseClassTouched, setExpenseClassTouched] = useState(false);
   const [variableBillId, setVariableBillId] = useState('');
   const [isInstallment, setIsInstallment] = useState(false);
   const [installmentMonths, setInstallmentMonths] = useState(2);
   const [showCalc, setShowCalc] = useState(false);
+
+  const selectedBill = variableBillId
+    ? variableBills.find((b) => b.id === variableBillId) || null
+    : null;
+  const isLinkedToRecurringRule = Boolean(expense?.is_recurring || expense?.recurring_id);
+  const isLinkedRecurring = isLinkedToRecurringRule || Boolean(variableBillId);
+  const effectiveExpenseClass = (() => {
+    if (variableBillId) {
+      if (selectedBill) {
+        return resolveRecurringExpenseClass(selectedBill);
+      }
+      if (expense && variableBillId === (expense.variable_bill_id || '')) {
+        return expenseClass;
+      }
+      return 'non_essential';
+    }
+    if (isLinkedToRecurringRule) {
+      return expenseClass;
+    }
+    return 'non_essential';
+  })();
 
   useEffect(() => {
     if (!isOpen) {
@@ -69,8 +89,12 @@ const ExpenseForm = ({
         rawDate ? format(parseLocalDate(rawDate), 'yyyy-MM-dd') : format(new Date(), 'yyyy-MM-dd'),
       );
       const cat = categories.find((c) => c.id === catId);
-      setExpenseClass(resolveExpenseClass(expense.expense_class, cat?.name || expense.categories?.name));
-      setExpenseClassTouched(true);
+      const linked = isLinkedRecurringExpense(expense);
+      setExpenseClass(
+        linked
+          ? resolveExpenseClass(expense.expense_class, cat?.name || expense.categories?.name)
+          : 'non_essential',
+      );
       setVariableBillId(expense.variable_bill_id || '');
       setIsInstallment(false);
       setInstallmentMonths(2);
@@ -86,8 +110,7 @@ const ExpenseForm = ({
           ? format(parseLocalDate(defaultDate), 'yyyy-MM-dd')
           : format(new Date(), 'yyyy-MM-dd'),
       );
-      setExpenseClass(defaultExpenseClassForCategory(firstCat?.name));
-      setExpenseClassTouched(false);
+      setExpenseClass('non_essential');
       setVariableBillId('');
       setIsInstallment(false);
       setInstallmentMonths(2);
@@ -109,20 +132,10 @@ const ExpenseForm = ({
 
   const handleCategoryChange = (nextCatId) => {
     setCategoryId(nextCatId);
-    if (!expense && !expenseClassTouched) {
-      const cat = categories.find((c) => c.id === nextCatId);
-      setExpenseClass(defaultExpenseClassForCategory(cat?.name));
-    }
   };
 
   const handleVariableBillChange = (nextBillId) => {
     setVariableBillId(nextBillId);
-    if (nextBillId && !expense && !expenseClassTouched) {
-      const bill = variableBills.find((b) => b.id === nextBillId);
-      if (bill) {
-        setExpenseClass(resolveRecurringExpenseClass(bill));
-      }
-    }
   };
 
   const handleSubmit = (e) => {
@@ -146,7 +159,7 @@ const ExpenseForm = ({
       category_id: categoryId,
       payment_method_id: paymentMethodId,
       expense_date: date,
-      expense_class: expenseClass,
+      expense_class: effectiveExpenseClass,
       variable_bill_id: variableBillId || null,
       is_installment: isInstallment,
       installment_months: isInstallment ? parseInt(installmentMonths, 10) || 2 : 1,
@@ -273,38 +286,32 @@ const ExpenseForm = ({
                 </select>
               </div>
 
-              {/* Essential vs Non-Essential Toggle */}
-              <div className="ww-field">
-                <label>Budget Classification</label>
-                <div className="ww-class-toggle" role="group" aria-label="Expense classification">
-                  <button
-                    type="button"
-                    className={`ww-class-btn ${expenseClass === 'essential' ? 'is-essential' : ''}`}
-                    aria-pressed={expenseClass === 'essential'}
-                    onClick={() => {
-                      setExpenseClass('essential');
-                      setExpenseClassTouched(true);
-                    }}
-                  >
-                    <ShieldCheck size={14} aria-hidden="true" />
-                    <span>Essential</span>
-                  </button>
-                  <button
-                    type="button"
+              {isLinkedRecurring && (
+                <div className="ww-field">
+                  <label>Budget Classification</label>
+                  <div
                     className={`ww-class-btn ${
-                      expenseClass === 'non_essential' ? 'is-wants' : ''
+                      effectiveExpenseClass === 'essential' ? 'is-essential' : 'is-wants'
                     }`}
-                    aria-pressed={expenseClass === 'non_essential'}
-                    onClick={() => {
-                      setExpenseClass('non_essential');
-                      setExpenseClassTouched(true);
-                    }}
+                    style={{ cursor: 'default', justifyContent: 'space-between' }}
                   >
-                    <Sparkles size={14} aria-hidden="true" />
-                    <span>Non-Essential (Wants)</span>
-                  </button>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                      {effectiveExpenseClass === 'essential' ? (
+                        <ShieldCheck size={14} aria-hidden="true" />
+                      ) : (
+                        <Sparkles size={14} aria-hidden="true" />
+                      )}
+                      <span>
+                        Linked to {variableBillId || expense?.variable_bill_id ? 'Variable Bill' : 'Recurring'} •{' '}
+                        {effectiveExpenseClass === 'essential' ? 'Essential' : 'Non-Essential'}
+                      </span>
+                    </span>
+                    <span style={{ fontSize: '0.72rem', opacity: 0.8 }}>
+                      Managed in Recurring
+                    </span>
+                  </div>
                 </div>
-              </div>
+              )}
 
               {variableBills.length > 0 && (
                 <div className="ww-field">

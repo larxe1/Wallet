@@ -908,7 +908,11 @@ private fun DailyAgendaCard(
                     }
                     dayExpenses.forEach { exp ->
                         val catName = exp.categories?.name?.takeIf { it.isNotBlank() }
-                        val resolvedClass = FinanceMath.resolveExpenseClass(exp.expenseClass, catName)
+                        val resolvedClass = if (FinanceMath.isEssentialExpense(exp, catName)) {
+                            FinanceMath.EXPENSE_CLASS_ESSENTIAL
+                        } else {
+                            FinanceMath.EXPENSE_CLASS_NON_ESSENTIAL
+                        }
                         AgendaTransactionRow(
                             title = exp.description?.takeIf { it.isNotBlank() }
                                 ?: catName

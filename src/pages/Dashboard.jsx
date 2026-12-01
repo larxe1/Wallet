@@ -417,6 +417,11 @@ const Dashboard = () => {
     return format(new Date(selectedYear, selectedMonth, 1), 'yyyy-MM-dd');
   }, [selectedMonth, selectedYear]);
 
+  const monthLabel = useMemo(
+    () => format(new Date(selectedYear, selectedMonth, 1), 'MMM yyyy'),
+    [selectedYear, selectedMonth],
+  );
+
   const handleQuickAdd = (type) => {
     setQuickAddType(type);
   };
@@ -985,6 +990,8 @@ const Dashboard = () => {
           <BalanceCard
             walletName="Cash on Hand"
             walletColor={primaryWalletColor}
+            cashOnHand={dashboardData?.cashOnHand}
+            monthLabel={monthLabel}
             totalIncome={aggregated.totalIncome}
             totalExpenses={aggregated.totalExpenses}
             isPrivacyMode={isPrivacyMode}

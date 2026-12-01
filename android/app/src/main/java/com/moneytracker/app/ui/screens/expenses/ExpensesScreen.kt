@@ -153,7 +153,7 @@ fun ExpensesScreen(
                 val essentialTotal = remember(uiState.filteredExpenses, categoryMap) {
                     uiState.filteredExpenses.sumOf { exp ->
                         val catName = categoryMap[exp.categoryId]?.name ?: exp.categories?.name
-                        if (FinanceMath.resolveExpenseClass(exp.expenseClass, catName) == FinanceMath.EXPENSE_CLASS_ESSENTIAL) {
+                        if (FinanceMath.isEssentialExpense(exp, catName)) {
                             exp.amount
                         } else {
                             0.0
@@ -646,8 +646,7 @@ private fun ExpenseLedgerCard(
     val pmType = paymentMethod?.type ?: expense.paymentMethods?.type
     val pmLabel = paymentMethod?.label ?: expense.paymentMethods?.label
     val titleText = expense.description?.takeIf { it.isNotBlank() } ?: catName
-    val resolvedClass = FinanceMath.resolveExpenseClass(expense.expenseClass, catName)
-    val isEssential = resolvedClass == FinanceMath.EXPENSE_CLASS_ESSENTIAL
+    val isEssential = FinanceMath.isEssentialExpense(expense, catName)
 
     ObsidianSurfaceCard(
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)

@@ -490,18 +490,6 @@ private fun QuickLogOverlaySheet(
                                 }
                             }
                         }
-
-                        Spacer(modifier = Modifier.height(10.dp))
-                        ChipSectionLabel("Budget Type")
-                        ObsidianSegmentedPill(
-                            options = listOf(
-                                FinanceMath.EXPENSE_CLASS_ESSENTIAL to "Essential",
-                                FinanceMath.EXPENSE_CLASS_NON_ESSENTIAL to "Non-Essential"
-                            ),
-                            selected = state.expenseClass,
-                            onSelect = { viewModel.setExpenseClass(it) },
-                            modifier = Modifier.fillMaxWidth()
-                        )
                     } else {
                         ChipSectionLabel("Where does this go?")
                         val allocOptions = listOf(

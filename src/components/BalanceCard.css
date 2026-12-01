@@ -39,26 +39,69 @@
 
 .bc-header {
   position: relative;
-  z-index: 2;
+  z-index: 40;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
 }
 
 .bc-wallet-pill {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 5px 11px;
+  gap: 6px;
+  padding: 5px 10px;
   border-radius: 999px;
   background: rgba(5, 22, 16, 0.36);
   border: 1px solid rgba(255, 255, 255, 0.14);
   color: #f4fbf8;
-  font-size: 0.78rem;
+  font-size: 0.74rem;
   font-weight: 600;
   letter-spacing: 0.01em;
-  max-width: calc(100% - 46px);
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.bc-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.bc-period-toggle {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 999px;
+  background: rgba(5, 22, 16, 0.42);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.bc-period-btn {
+  padding: 4px 8px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: rgba(236, 253, 245, 0.78);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.bc-period-btn:hover {
+  color: #ffffff;
+}
+
+.bc-period-btn.active {
+  background: rgba(255, 255, 255, 0.94);
+  color: #072219;
+  font-weight: 700;
+}
+
+.bc-period-btn:focus-visible {
+  outline: 2px solid #ffffff;
+  outline-offset: 1px;
 }
 
 .bc-wallet-dot {
@@ -172,14 +215,38 @@
   margin-top: 6px;
 }
 
+.bc-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 2px;
+  min-width: 0;
+}
+
 .bc-label {
   display: block;
-  font-size: 0.74rem;
+  font-size: 0.72rem;
   font-weight: 600;
   letter-spacing: 0.03em;
   text-transform: uppercase;
   color: rgba(236, 253, 245, 0.82);
-  margin-bottom: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bc-recurring-pill {
+  flex-shrink: 0;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(5, 22, 16, 0.42);
+  border: 1px solid rgba(200, 248, 101, 0.32);
+  color: #dffdb0;
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
 }
 
 .bc-balance {
@@ -230,4 +297,20 @@
   font-weight: 700;
   color: #ffffff;
   font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 400px) {
+  .balance-card {
+    padding: 16px 16px 40px;
+  }
+
+  .bc-wallet-pill {
+    padding: 4px 8px;
+    font-size: 0.7rem;
+  }
+
+  .bc-period-btn {
+    padding: 3px 7px;
+    font-size: 0.64rem;
+  }
 }

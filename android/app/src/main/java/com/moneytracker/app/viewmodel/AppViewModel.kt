@@ -9,6 +9,7 @@ import com.moneytracker.app.data.local.WidgetSnapshotStore
 import com.moneytracker.app.data.model.AuthSession
 import com.moneytracker.app.data.model.BudgetPlanSummary
 import com.moneytracker.app.data.model.BudgetSettings
+import com.moneytracker.app.data.model.CashOnHandSummary
 import com.moneytracker.app.data.model.Category
 import com.moneytracker.app.data.model.DashboardSummary
 import com.moneytracker.app.data.model.DashboardTimeframe
@@ -175,6 +176,7 @@ data class DashboardUiState(
     val excludedCategoryIds: Set<String> = emptySet(),
     val activeChartTab: DashboardChartTab = DashboardChartTab.TREND,
     val summary: DashboardSummary? = null,
+    val cashOnHand: CashOnHandSummary = CashOnHandSummary(),
     val budgetPlan: BudgetPlanSummary? = null,
     val budgetSettings: BudgetSettings = BudgetSettings(),
     val sinkingFunds: List<SinkingFund> = emptyList(),
@@ -240,6 +242,17 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
                     visibleWalletIds = visibleIds
                 )
                 val pace = FinanceMath.computePaceDelta(bundle.summary.trendData)
+                val now = LocalDate.now()
+                val cashOnHand = FinanceMath.computeCashOnHand(
+                    income = bundle.allIncome,
+                    expenses = bundle.allExpenses,
+                    recurringTransactions = bundle.recurring,
+                    selectedYear = state.selectedYear,
+                    selectedMonth = state.selectedMonth,
+                    nowYear = now.year,
+                    nowMonth = now.monthValue,
+                    visibleWalletIds = visibleIds
+                )
                 val budgetPlan = FinanceMath.computeBudgetPlan(
                     year = state.selectedYear,
                     month = state.selectedMonth,
@@ -256,6 +269,7 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
                 _uiState.update {
                     it.copy(
                         summary = bundle.summary,
+                        cashOnHand = cashOnHand,
                         budgetPlan = budgetPlan,
                         budgetSettings = bundle.budgetSettings,
                         sinkingFunds = bundle.sinkingFunds,
@@ -330,6 +344,7 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
         emergencyCurrentBalance: Double,
         emergencyTarget: Double,
         defaultSpilloverWantsPct: Double,
+        groceryBudget: Double = 8000.0,
         onComplete: (Boolean) -> Unit = {}
     ) {
         viewModelScope.launch {
@@ -339,7 +354,8 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
                     emergencyValue = emergencyValue,
                     emergencyCurrentBalance = emergencyCurrentBalance,
                     emergencyTarget = emergencyTarget,
-                    defaultSpilloverWantsPct = defaultSpilloverWantsPct
+                    defaultSpilloverWantsPct = defaultSpilloverWantsPct,
+                    groceryBudget = groceryBudget
                 )
             }.onSuccess {
                 _uiState.update { it.copy(message = "Budget settings saved") }
@@ -1709,7 +1725,7 @@ class QuickLogViewModel(private val repository: MoneyRepository) : ViewModel() {
                         selectedWalletId = chosenWallet,
                         selectedCategoryId = firstCat?.id.orEmpty(),
                         selectedPaymentMethodId = pms.firstOrNull()?.id.orEmpty(),
-                        expenseClass = FinanceMath.defaultExpenseClassForCategory(firstCat?.name),
+                        expenseClass = FinanceMath.EXPENSE_CLASS_NON_ESSENTIAL,
                         isLoading = false
                     )
                 }
@@ -1767,10 +1783,9 @@ class QuickLogViewModel(private val repository: MoneyRepository) : ViewModel() {
 
     fun setCategory(categoryId: String) {
         _uiState.update { state ->
-            val cat = state.categories.find { it.id == categoryId }
             state.copy(
                 selectedCategoryId = categoryId,
-                expenseClass = FinanceMath.defaultExpenseClassForCategory(cat?.name)
+                expenseClass = FinanceMath.EXPENSE_CLASS_NON_ESSENTIAL
             )
         }
     }
@@ -1854,7 +1869,7 @@ class QuickLogViewModel(private val repository: MoneyRepository) : ViewModel() {
                         description = state.description,
                         expenseDate = state.dateStr,
                         installmentMonths = if (state.isInstallment) state.installmentMonths else 1,
-                        expenseClass = state.expenseClass
+                        expenseClass = FinanceMath.EXPENSE_CLASS_NON_ESSENTIAL
                     )
                 }
             }.onSuccess {
