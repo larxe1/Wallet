@@ -16,6 +16,7 @@ import {
   RefreshCw,
   Plus,
   CalendarClock,
+  Sparkles,
 } from 'lucide-react';
 import { useDashboard } from '../hooks/useDashboard';
 import { useExpenses } from '../hooks/useExpenses';
@@ -48,6 +49,7 @@ import MonthSelector from '../components/MonthSelector';
 import CategoryFilter from '../components/CategoryFilter';
 import ExpenseForm from '../components/ExpenseForm';
 import IncomeForm from '../components/IncomeForm';
+import AiExportModal from '../components/AiExportModal';
 import CategoryIcon from '../components/CategoryIcon';
 import './Dashboard.css';
 
@@ -139,6 +141,8 @@ const Dashboard = () => {
   const [isCatFilterOpen, setIsCatFilterOpen] = useState(false);
 
   const [quickAddType, setQuickAddType] = useState(null); // 'expense' | 'income' | null
+  const [editingIncome, setEditingIncome] = useState(null);
+  const [showAiExport, setShowAiExport] = useState(false);
 
   const catPopoverRef = useRef(null);
   const shouldReduceMotion = useReducedMotion();
@@ -150,7 +154,7 @@ const Dashboard = () => {
     addExpense,
     addMultipleExpenses,
   } = useExpenses(selectedMonth, selectedYear);
-  const { income, fetchIncome, addIncome } = useIncome(selectedMonth, selectedYear);
+  const { income, fetchIncome, addIncome, updateIncome } = useIncome(selectedMonth, selectedYear);
   const { recurring, updateRecurring } = useRecurring();
   const {
     budgetSettings,
@@ -348,10 +352,18 @@ const Dashboard = () => {
         monthExpenses: expenses,
         monthIncome: income,
         allIncome: dashboardData?.allIncome,
+        allExpenses: dashboardData?.allExpenses,
         recurring,
         todayYmd: todayLocalYmd(),
       }),
-    [computePlan, expenses, income, dashboardData?.allIncome, recurring],
+    [
+      computePlan,
+      expenses,
+      income,
+      dashboardData?.allIncome,
+      dashboardData?.allExpenses,
+      recurring,
+    ],
   );
 
   const variableBills = useMemo(
@@ -423,7 +435,24 @@ const Dashboard = () => {
   );
 
   const handleQuickAdd = (type) => {
+    if (type === 'income') {
+      setEditingIncome(null);
+    }
     setQuickAddType(type);
+  };
+
+  const handleAssignIncome = (incomeId) => {
+    if (!incomeId) return;
+    const found =
+      (income || []).find((i) => i.id === incomeId) ||
+      (dashboardData?.allIncome || []).find((i) => i.id === incomeId) ||
+      null;
+    if (!found) {
+      showToast('Income record not found in current view.', 'error');
+      return;
+    }
+    setQuickAddType(null);
+    setEditingIncome(found);
   };
 
   const handleSaveQuickExpense = async (formData) => {
@@ -471,13 +500,23 @@ const Dashboard = () => {
 
   const handleSaveQuickIncome = async (formData) => {
     try {
-      const res = await addIncome(formData);
-      if (res?.error) {
-        showToast(res.error, 'error');
-        return;
+      if (editingIncome) {
+        const res = await updateIncome(editingIncome.id, formData);
+        if (res?.error) {
+          showToast(res.error, 'error');
+          return;
+        }
+        showToast('Income updated', 'success');
+        setEditingIncome(null);
+      } else {
+        const res = await addIncome(formData);
+        if (res?.error) {
+          showToast(res.error, 'error');
+          return;
+        }
+        showToast('Income added', 'success');
+        setQuickAddType(null);
       }
-      showToast('Income added', 'success');
-      setQuickAddType(null);
       await Promise.all([
         fetchDashboardData(selectedMonth, selectedYear, timeframe),
         fetchIncome({ month: selectedMonth + 1, year: selectedYear }),
@@ -704,6 +743,17 @@ const Dashboard = () => {
             </div>
 
             <div className="dash-header-controls">
+              <button
+                type="button"
+                className="dash-privacy-btn"
+                onClick={() => setShowAiExport(true)}
+                aria-label="Export financial snapshot for AI"
+                title="Export for AI"
+              >
+                <Sparkles size={15} />
+                <span>Export for AI</span>
+              </button>
+
               <button
                 type="button"
                 className={`dash-privacy-btn ${isPrivacyMode ? 'is-masked' : ''}`}
@@ -1216,6 +1266,7 @@ const Dashboard = () => {
           onDeleteSinkingFund={handleDeleteSinkingFund}
           onToggleVariableBillSettled={handleToggleVariableBillSettled}
           onLogFlexibleRecurring={handleLogFlexibleRecurring}
+          onAssignIncome={handleAssignIncome}
         />
       </div>
 
@@ -1232,12 +1283,30 @@ const Dashboard = () => {
       />
 
       <IncomeForm
-        isOpen={quickAddType === 'income'}
-        onClose={() => setQuickAddType(null)}
+        isOpen={quickAddType === 'income' || Boolean(editingIncome)}
+        income={editingIncome}
+        onClose={() => {
+          setQuickAddType(null);
+          setEditingIncome(null);
+        }}
         onSave={handleSaveQuickIncome}
         wallets={wallets}
         sinkingFunds={sinkingFunds}
         defaultDate={defaultQuickDate}
+      />
+
+      <AiExportModal
+        isOpen={showAiExport}
+        onClose={() => setShowAiExport(false)}
+        periodLabel={monthLabel}
+        plan={budgetPlan}
+        budgetSettings={budgetSettings}
+        cashOnHand={dashboardData?.cashOnHand}
+        recurring={recurring}
+        sinkingFunds={sinkingFunds}
+        monthExpenses={expenses}
+        monthIncome={income}
+        categories={categories}
       />
     </div>
   );

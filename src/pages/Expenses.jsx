@@ -204,6 +204,7 @@ const Expenses = () => {
     filteredExpenses.forEach((e) => {
       const amt = Number(e.amount || 0);
       total += amt;
+      if (e.use_emergency_fund) return;
       const cat = categoryMap.get(e.category_id);
       const catName = cat?.name || e.categories?.name;
       if (isEssentialExpense(e, catName)) {
@@ -399,11 +400,13 @@ const Expenses = () => {
                   const cat = categoryMap.get(expense.category_id);
                   const method = paymentMethodMap.get(expense.payment_method_id);
                   const catName = cat?.name || expense.categories?.name;
-                  const isEssential = isEssentialExpense(expense, catName);
-                  const isGrocery = isGroceryBudgetExpense(expense, catName);
-                  const linkedBill = expense.variable_bill_id
-                    ? variableBillMap.get(expense.variable_bill_id)
-                    : null;
+                  const isEmergencyFund = Boolean(expense.use_emergency_fund);
+                  const isEssential = !isEmergencyFund && isEssentialExpense(expense, catName);
+                  const isGrocery = !isEmergencyFund && isGroceryBudgetExpense(expense, catName);
+                  const linkedBill =
+                    !isEmergencyFund && expense.variable_bill_id
+                      ? variableBillMap.get(expense.variable_bill_id)
+                      : null;
 
                   return (
                     <motion.tr
@@ -427,7 +430,18 @@ const Expenses = () => {
                             )}
                           </span>
                           <div className="exp-tag-row">
-                            {isEssential ? (
+                            {isEmergencyFund ? (
+                              <span
+                                className="exp-class-pill"
+                                style={{
+                                  background: 'rgba(142, 124, 248, 0.16)',
+                                  border: '1px solid rgba(142, 124, 248, 0.34)',
+                                  color: '#B4A8FC',
+                                }}
+                              >
+                                Emergency Fund
+                              </span>
+                            ) : isEssential ? (
                               <span className="exp-class-pill is-essential">Essential</span>
                             ) : isGrocery ? (
                               <span
@@ -523,8 +537,9 @@ const Expenses = () => {
               const cat = categoryMap.get(expense.category_id);
               const method = paymentMethodMap.get(expense.payment_method_id);
               const catName = cat?.name || expense.categories?.name;
-              const isEssential = isEssentialExpense(expense, catName);
-              const isGrocery = isGroceryBudgetExpense(expense, catName);
+              const isEmergencyFund = Boolean(expense.use_emergency_fund);
+              const isEssential = !isEmergencyFund && isEssentialExpense(expense, catName);
+              const isGrocery = !isEmergencyFund && isGroceryBudgetExpense(expense, catName);
 
               return (
                 <motion.article
@@ -556,7 +571,18 @@ const Expenses = () => {
                         <span>{cat.name}</span>
                       </span>
                     )}
-                    {isEssential ? (
+                    {isEmergencyFund ? (
+                      <span
+                        className="exp-class-pill"
+                        style={{
+                          background: 'rgba(142, 124, 248, 0.16)',
+                          border: '1px solid rgba(142, 124, 248, 0.34)',
+                          color: '#B4A8FC',
+                        }}
+                      >
+                        Emergency Fund
+                      </span>
+                    ) : isEssential ? (
                       <span className="exp-class-pill is-essential">Essential</span>
                     ) : isGrocery ? (
                       <span

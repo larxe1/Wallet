@@ -35,6 +35,7 @@ import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.rounded.Calculate
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
@@ -471,6 +472,89 @@ private fun QuickLogOverlaySheet(
                             }
                         }
 
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (state.useEmergencyFund) {
+                                ObsidianColors.SkyBlue.copy(alpha = 0.14f)
+                            } else {
+                                ObsidianColors.JadeElevated
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (state.useEmergencyFund) {
+                                    ObsidianColors.SkyBlue.copy(alpha = 0.45f)
+                                } else {
+                                    ObsidianColors.Hairline
+                                }
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Shield,
+                                        contentDescription = null,
+                                        tint = if (state.useEmergencyFund) ObsidianColors.SkyBlue else ObsidianColors.TextSecondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Paid from Emergency Fund",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = ObsidianColors.TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Switch(
+                                    checked = state.useEmergencyFund,
+                                    onCheckedChange = { viewModel.setUseEmergencyFund(it) },
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = ObsidianColors.TextOnAccent,
+                                        checkedTrackColor = ObsidianColors.SkyBlue,
+                                        uncheckedThumbColor = ObsidianColors.TextSecondary,
+                                        uncheckedTrackColor = ObsidianColors.JadeSurface
+                                    )
+                                )
+                            }
+                        }
+
+                        val selectedCat = state.categories.find { it.id == state.selectedCategoryId }
+                        val hintText: String
+                        val hintColor: Color
+                        when {
+                            state.useEmergencyFund -> {
+                                hintText = "Deducts from your Emergency Fund (won't affect Wants or Grocery)"
+                                hintColor = ObsidianColors.SkyBlue
+                            }
+                            FinanceMath.isGroceryCategory(selectedCat?.name) -> {
+                                hintText = "Counts toward your Grocery Budget"
+                                hintColor = ObsidianColors.EmeraldBright
+                            }
+                            else -> {
+                                hintText = "Counts toward Wants Allowance"
+                                hintColor = ObsidianColors.Warning
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = hintText,
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                            color = hintColor,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+
                         if (state.paymentMethods.isNotEmpty()) {
                             Spacer(modifier = Modifier.height(10.dp))
                             ChipSectionLabel("Payment Method")
@@ -493,11 +577,14 @@ private fun QuickLogOverlaySheet(
                     } else {
                         ChipSectionLabel("Where does this go?")
                         val allocOptions = listOf(
-                            FinanceMath.INCOME_ALLOC_EXCLUDE to "Cash Only",
-                            FinanceMath.INCOME_ALLOC_BUDGET to "Monthly Budget",
+                            FinanceMath.INCOME_ALLOC_SPLIT to "50/50 Split",
                             FinanceMath.INCOME_ALLOC_WANTS to "Wants",
-                            FinanceMath.INCOME_ALLOC_EMERGENCY to "Emergency Fund",
-                            FinanceMath.INCOME_ALLOC_SINKING to "Sinking Fund"
+                            FinanceMath.INCOME_ALLOC_EMERGENCY to "Emergency",
+                            FinanceMath.INCOME_ALLOC_GROCERY to "Grocery",
+                            FinanceMath.INCOME_ALLOC_SINKING to "Sinking",
+                            FinanceMath.INCOME_ALLOC_NEXT_MONTH to "Next Month",
+                            FinanceMath.INCOME_ALLOC_EXCLUDE to "Decide Later",
+                            FinanceMath.INCOME_ALLOC_BUDGET to "Budget"
                         )
                         Row(
                             modifier = Modifier
@@ -512,6 +599,20 @@ private fun QuickLogOverlaySheet(
                                     onClick = { viewModel.setBudgetAllocation(key) }
                                 )
                             }
+                        }
+                        if (state.budgetAllocation == FinanceMath.INCOME_ALLOC_SPLIT) {
+                            val amt = state.evaluatedAmount ?: FinanceMath.evaluateCalcExpression(state.expression) ?: 0.0
+                            val totalCents = FinanceMath.toCents(amt.coerceAtLeast(0.0))
+                            val efCents = totalCents / 2L
+                            val wantsCents = totalCents - efCents
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "50/50 Split: ${FinanceMath.formatPhpCurrency(FinanceMath.fromCents(wantsCents))} Wants · ${FinanceMath.formatPhpCurrency(FinanceMath.fromCents(efCents))} Emergency",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ObsidianColors.EmeraldBright,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
 
                         if (state.budgetAllocation == FinanceMath.INCOME_ALLOC_SINKING) {

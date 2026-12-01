@@ -2,15 +2,86 @@ import { useState, useEffect } from 'react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import { format } from 'date-fns';
-import { isSchemaMissingError } from '../utils/budgetMath';
+import {
+  INCOME_ALLOCATIONS,
+  isIncomeAllocationConstraintError,
+  isSchemaMissingError,
+  normalizeAllocationSplits,
+  toCents,
+  V2_3_MIGRATION_REQUIRED_ERROR,
+} from '../utils/budgetMath';
 
-const INCOME_ALLOCATION_MIGRATION_ERROR =
-  'Run supabase/migrations/20261201_v2_1_income_allocation.sql in Supabase SQL Editor first.';
+const INCOME_ALLOCATION_MIGRATION_ERROR = V2_3_MIGRATION_REQUIRED_ERROR;
+const V2_1_INCOME_ALLOCATIONS = new Set(['exclude', 'budget', 'wants', 'emergency', 'sinking']);
 
 const INCOME_SELECT = `
   *,
   wallets(name, color)
 `;
+
+function isIncomeMigrationError(err) {
+  return isSchemaMissingError(err) || isIncomeAllocationConstraintError(err);
+}
+
+function normalizeIncomePayload(input, existingRow = null, isUpdate = false) {
+  const payload = { ...input };
+  const hasAllocChange =
+    !isUpdate ||
+    input.budget_allocation !== undefined ||
+    input.allocation_splits !== undefined;
+
+  if (!hasAllocChange) {
+    return payload;
+  }
+
+  const rawAlloc = String(
+    input.budget_allocation ?? existingRow?.budget_allocation ?? '',
+  )
+    .trim()
+    .toLowerCase();
+  const hasRecurring = Boolean(input.recurring_id ?? existingRow?.recurring_id);
+  const alloc = INCOME_ALLOCATIONS.includes(rawAlloc)
+    ? rawAlloc
+    : hasRecurring
+      ? 'budget'
+      : 'exclude';
+
+  payload.budget_allocation = alloc;
+
+  if (alloc === 'split') {
+    const rawSplits = input.allocation_splits ?? existingRow?.allocation_splits ?? {};
+    const amountRef = input.amount !== undefined ? input.amount : existingRow?.amount;
+    if (amountRef !== undefined && amountRef !== null) {
+      const norm = normalizeAllocationSplits(rawSplits, toCents(amountRef));
+      payload.allocation_splits = {
+        wants: norm.wants,
+        grocery: norm.grocery,
+        emergency: norm.emergency,
+        sinking: norm.sinking,
+        sinking_fund_id: norm.sinking_fund_id,
+        next_month: norm.next_month,
+      };
+    } else {
+      const norm = normalizeAllocationSplits(rawSplits, Number.MAX_SAFE_INTEGER);
+      payload.allocation_splits = {
+        wants: norm.wants,
+        grocery: norm.grocery,
+        emergency: norm.emergency,
+        sinking: norm.sinking,
+        sinking_fund_id: norm.sinking_fund_id,
+        next_month: norm.next_month,
+      };
+    }
+    payload.sinking_fund_id = null;
+  } else {
+    payload.allocation_splits = null;
+    if (alloc !== 'sinking') {
+      payload.sinking_fund_id = null;
+    }
+  }
+
+  return payload;
+}
 
 export const useIncome = (month, year) => {
   const { user } = useAuth();
@@ -70,11 +141,11 @@ export const useIncome = (month, year) => {
     setLoading(true);
     setError(null);
     try {
-      const payload = {
+      const payload = normalizeIncomePayload({
         ...income,
         user_id: user.id,
         income_date: income.income_date || format(new Date(), 'yyyy-MM-dd'),
-      };
+      });
       let { data: newInc, error: err } = await supabase
         .from('income')
         .insert([payload])
@@ -84,28 +155,44 @@ export const useIncome = (month, year) => {
       if (
         err &&
         isSchemaMissingError(err) &&
-        (!payload.budget_allocation || payload.budget_allocation === 'exclude') &&
-        !payload.sinking_fund_id
+        V2_1_INCOME_ALLOCATIONS.has(payload.budget_allocation) &&
+        !payload.allocation_splits
       ) {
-        const {
-          budget_allocation: _omitAlloc,
-          sinking_fund_id: _omitFund,
-          ...legacyPayload
-        } = payload;
-        const retry = await supabase
+        const { allocation_splits: _omitSplits, ...v21Payload } = payload;
+        const retryV21 = await supabase
           .from('income')
-          .insert([legacyPayload])
+          .insert([v21Payload])
           .select(INCOME_SELECT)
           .single();
-        newInc = retry.data;
-        err = retry.error;
+        newInc = retryV21.data;
+        err = retryV21.error;
+
+        if (
+          err &&
+          isSchemaMissingError(err) &&
+          (!v21Payload.budget_allocation || v21Payload.budget_allocation === 'exclude') &&
+          !v21Payload.sinking_fund_id
+        ) {
+          const {
+            budget_allocation: _omitAlloc,
+            sinking_fund_id: _omitFund,
+            ...legacyPayload
+          } = v21Payload;
+          const retryLegacy = await supabase
+            .from('income')
+            .insert([legacyPayload])
+            .select(INCOME_SELECT)
+            .single();
+          newInc = retryLegacy.data;
+          err = retryLegacy.error;
+        }
       }
 
       if (err) throw err;
       setData((prev) => [newInc, ...prev]);
       return { data: newInc, error: null };
     } catch (err) {
-      const msg = isSchemaMissingError(err) ? INCOME_ALLOCATION_MIGRATION_ERROR : err.message;
+      const msg = isIncomeMigrationError(err) ? INCOME_ALLOCATION_MIGRATION_ERROR : err.message;
       setError(msg);
       return { data: null, error: msg };
     } finally {
@@ -117,19 +204,41 @@ export const useIncome = (month, year) => {
     setLoading(true);
     setError(null);
     try {
-      const { data: updated, error: err } = await supabase
+      const existing = data.find((i) => i.id === id) || null;
+      const payload = normalizeIncomePayload(updates, existing, true);
+
+      let { data: updated, error: err } = await supabase
         .from('income')
-        .update(updates)
+        .update(payload)
         .eq('id', id)
         .eq('user_id', user.id)
         .select(INCOME_SELECT)
         .single();
 
+      if (
+        err &&
+        isSchemaMissingError(err) &&
+        'allocation_splits' in payload &&
+        !payload.allocation_splits &&
+        (!payload.budget_allocation || V2_1_INCOME_ALLOCATIONS.has(payload.budget_allocation))
+      ) {
+        const { allocation_splits: _omitSplits, ...v21Updates } = payload;
+        const retry = await supabase
+          .from('income')
+          .update(v21Updates)
+          .eq('id', id)
+          .eq('user_id', user.id)
+          .select(INCOME_SELECT)
+          .single();
+        updated = retry.data;
+        err = retry.error;
+      }
+
       if (err) throw err;
       setData((prev) => prev.map((i) => (i.id === id ? updated : i)));
       return { data: updated, error: null };
     } catch (err) {
-      const msg = isSchemaMissingError(err) ? INCOME_ALLOCATION_MIGRATION_ERROR : err.message;
+      const msg = isIncomeMigrationError(err) ? INCOME_ALLOCATION_MIGRATION_ERROR : err.message;
       setError(msg);
       return { data: null, error: msg };
     } finally {

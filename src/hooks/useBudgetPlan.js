@@ -62,9 +62,7 @@ export const useBudgetPlan = (month, year) => {
         supabase
           .from('variable_bill_months')
           .select('*')
-          .eq('user_id', user.id)
-          .eq('year', targetYear)
-          .eq('month', targetMonth1Based),
+          .eq('user_id', user.id),
       ]);
 
       if (settingsRes.error) {
@@ -339,6 +337,7 @@ export const useBudgetPlan = (month, year) => {
     ({
       monthExpenses = [],
       monthIncome = [],
+      allExpenses = null,
       allIncome = null,
       recurring = [],
       todayYmd,
@@ -349,6 +348,7 @@ export const useBudgetPlan = (month, year) => {
         month: targetMonth1Based,
         monthExpenses,
         monthIncome,
+        allExpenses,
         allIncome,
         recurring,
         budgetSettings,

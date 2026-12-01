@@ -444,7 +444,7 @@ fun CalendarScreen(
                 showExpenseSheet = false
                 sheetDefaultDate = null
             },
-            onSave = { walletId, categoryId, paymentMethodId, amount, description, expenseDate, installmentMonths, expenseClass, variableBillId ->
+            onSave = { walletId, categoryId, paymentMethodId, amount, description, expenseDate, installmentMonths, expenseClass, variableBillId, useEmergencyFund ->
                 viewModel.addExpense(
                     walletId = walletId,
                     categoryId = categoryId,
@@ -454,7 +454,8 @@ fun CalendarScreen(
                     expenseDate = expenseDate,
                     installmentMonths = installmentMonths,
                     expenseClass = expenseClass,
-                    variableBillId = variableBillId
+                    variableBillId = variableBillId,
+                    useEmergencyFund = useEmergencyFund
                 ) { success ->
                     if (success) {
                         showExpenseSheet = false
@@ -475,14 +476,15 @@ fun CalendarScreen(
                 showIncomeSheet = false
                 sheetDefaultDate = null
             },
-            onSave = { walletId, amount, description, incomeDate, budgetAllocation, sinkingFundId ->
+            onSave = { walletId, amount, description, incomeDate, budgetAllocation, sinkingFundId, allocationSplits ->
                 viewModel.addIncome(
                     walletId = walletId,
                     amount = amount,
                     description = description,
                     incomeDate = incomeDate,
                     budgetAllocation = budgetAllocation,
-                    sinkingFundId = sinkingFundId
+                    sinkingFundId = sinkingFundId,
+                    allocationSplits = allocationSplits
                 ) { success ->
                     if (success) {
                         showIncomeSheet = false
@@ -920,6 +922,7 @@ private fun DailyAgendaCard(
                             categoryName = catName,
                             categoryIcon = exp.categories?.icon,
                             expenseClass = resolvedClass,
+                            useEmergencyFund = exp.useEmergencyFund,
                             isIncome = false,
                             isProjected = exp.isProjected,
                             amountText = "-${FinanceMath.formatPhpCurrency(exp.amount)}",
@@ -957,6 +960,7 @@ private fun AgendaTransactionRow(
     categoryName: String?,
     categoryIcon: String?,
     expenseClass: String?,
+    useEmergencyFund: Boolean = false,
     isIncome: Boolean,
     isProjected: Boolean,
     amountText: String,
@@ -1041,19 +1045,30 @@ private fun AgendaTransactionRow(
                     )
                 }
 
-                if (!isIncome && expenseClass != null) {
+                if (!isIncome && (expenseClass != null || useEmergencyFund)) {
+                    val badgeLabel = when {
+                        useEmergencyFund -> "Emergency Fund"
+                        isEssential -> "Essential"
+                        else -> "Wants"
+                    }
+                    val badgeColor = when {
+                        useEmergencyFund -> ObsidianColors.SkyBlue
+                        isEssential -> ObsidianColors.EmeraldBright
+                        else -> ObsidianColors.Warning
+                    }
+                    val badgeBg = when {
+                        useEmergencyFund -> ObsidianColors.SkyBlue.copy(alpha = 0.16f)
+                        isEssential -> ObsidianColors.EmeraldPrimary.copy(alpha = 0.14f)
+                        else -> ObsidianColors.Warning.copy(alpha = 0.14f)
+                    }
                     Surface(
                         shape = RoundedCornerShape(6.dp),
-                        color = if (isEssential) {
-                            ObsidianColors.EmeraldPrimary.copy(alpha = 0.14f)
-                        } else {
-                            ObsidianColors.Warning.copy(alpha = 0.14f)
-                        }
+                        color = badgeBg
                     ) {
                         Text(
-                            text = if (isEssential) "Essential" else "Wants",
+                            text = badgeLabel,
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (isEssential) ObsidianColors.EmeraldBright else ObsidianColors.Warning,
+                            color = badgeColor,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                             maxLines = 1
                         )

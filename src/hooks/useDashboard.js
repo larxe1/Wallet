@@ -71,7 +71,10 @@ export const useDashboard = () => {
         if (incomeRes.error) throw incomeRes.error;
 
         const rawWallets = walletsRes.data || [];
-        const allExpenses = expensesRes.data || [];
+        const allExpenses = (expensesRes.data || []).map((row) => ({
+          ...row,
+          use_emergency_fund: Boolean(row.use_emergency_fund),
+        }));
         const allIncome = incomeRes.data || [];
         const allRecurring = recurringRes.error ? [] : recurringRes.data || [];
 
@@ -254,6 +257,7 @@ export const useDashboard = () => {
 
         setData({
           walletsData,
+          allExpenses,
           allIncome,
           allTotalIncome,
           allTotalExpenses,

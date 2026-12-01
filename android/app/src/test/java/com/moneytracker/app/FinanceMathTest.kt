@@ -6,6 +6,7 @@ import com.moneytracker.app.data.model.DashboardTimeframe
 import com.moneytracker.app.data.model.Expense
 import com.moneytracker.app.data.model.ExpenseInsert
 import com.moneytracker.app.data.model.Income
+import com.moneytracker.app.data.model.IncomeAllocationSplits
 import com.moneytracker.app.data.model.PaceDeltaTone
 import com.moneytracker.app.data.model.RecurringTransaction
 import com.moneytracker.app.data.model.SinkingFund
@@ -1172,5 +1173,546 @@ class FinanceMathTest {
         assertEquals(0.0, plan.postedEssentialExpenses, 1e-6)
         assertEquals(0.0, plan.postedNonEssentialExpenses, 1e-6)
         assertEquals(20000.0, plan.wantsAllowance, 1e-6)
+    }
+
+    @Test
+    fun computeBudgetPlan_windfallSplitsAndGroceryAndNextMonthCarryover_freezeBaseWaterfall() {
+        val baseSalary = Income(
+            id = "i-sal",
+            walletId = "w1",
+            amount = 60000.0,
+            description = "Salary",
+            incomeDate = "2026-12-01",
+            budgetAllocation = "budget"
+        )
+        val mom5050 = Income(
+            id = "i-mom",
+            walletId = "w1",
+            amount = 5000.0,
+            description = "Mom Gift",
+            incomeDate = "2026-12-10",
+            budgetAllocation = "split",
+            allocationSplits = IncomeAllocationSplits(wants = 2500.0, emergency = 2500.0)
+        )
+        val groceryBonus = Income(
+            id = "i-groc",
+            walletId = "w1",
+            amount = 2000.0,
+            description = "Grocery Bonus",
+            incomeDate = "2026-12-12",
+            budgetAllocation = "grocery"
+        )
+        val customSplit = Income(
+            id = "i-custom",
+            walletId = "w1",
+            amount = 5000.0,
+            description = "Freelance",
+            incomeDate = "2026-12-15",
+            budgetAllocation = "split",
+            allocationSplits = IncomeAllocationSplits(
+                wants = 1000.0,
+                grocery = 0.0,
+                emergency = 0.0,
+                sinking = 1500.0,
+                sinkingFundId = "sf-1",
+                nextMonth = 1500.0
+            )
+        )
+        val nextMonthDec = Income(
+            id = "i-next",
+            walletId = "w1",
+            amount = 2500.0,
+            description = "Year-End Bonus",
+            incomeDate = "2026-12-20",
+            budgetAllocation = "next_month"
+        )
+
+        val recurring = listOf(
+            RecurringTransaction(
+                id = "r-rent",
+                type = "expense",
+                amount = 10000.0,
+                description = "Rent",
+                walletId = "w1",
+                frequencyType = "monthly",
+                dayOfMonth = 5,
+                expenseClass = "essential"
+            )
+        )
+        val sinkingFunds = listOf(
+            SinkingFund(
+                id = "sf-1",
+                name = "Laptop",
+                targetAmount = 10000.0,
+                savedAmount = 2000.0,
+                targetDate = "2026-12-31",
+                monthlyOverride = 2000.0
+            )
+        )
+        val settings = BudgetSettings(
+            emergencyMode = "percent",
+            emergencyValue = 20.0,
+            emergencyCurrentBalance = 10000.0,
+            groceryBudget = 8000.0
+        )
+
+        val decIncome = listOf(baseSalary, mom5050, groceryBonus, customSplit, nextMonthDec)
+        val decExpenses = listOf(
+            Expense(
+                id = "e-groc",
+                walletId = "w1",
+                amount = 9500.0,
+                expenseDate = "2026-12-18",
+                categories = CategorySummaryRef("Grocery", "grocery")
+            )
+        )
+
+        val decPlan = FinanceMath.computeBudgetPlan(
+            year = 2026,
+            month = 12,
+            monthExpenses = decExpenses,
+            monthIncome = decIncome,
+            recurring = recurring,
+            budgetSettings = settings,
+            sinkingFunds = sinkingFunds,
+            today = LocalDate.of(2026, 12, 22),
+            allIncome = decIncome,
+            allExpenses = decExpenses
+        )
+
+        // Base waterfall stays frozen at 60k salary - 10k rent - 2k sinking - 8k base grocery = 40k
+        assertEquals(60000.0, decPlan.plannedIncome, 1e-6)
+        assertEquals(40000.0, decPlan.moneyLeftToAllocate, 1e-6)
+        assertEquals(8000.0, decPlan.baseEmergencyAllocation, 1e-6)
+
+        // Grocery windfall raises effective cap (8k + 2k = 10k) -> 9500 spent leaves 500, 0 overage
+        assertEquals(8000.0, decPlan.groceryBudget, 1e-6)
+        assertEquals(2000.0, decPlan.extraGroceryIncome, 1e-6)
+        assertEquals(10000.0, decPlan.effectiveGroceryBudget, 1e-6)
+        assertEquals(500.0, decPlan.groceryRemaining, 1e-6)
+        assertEquals(0.0, decPlan.groceryOverage, 1e-6)
+
+        // Direct Wants (2500 + 1000 = 3500) added to base 32000 = 35500
+        assertEquals(3500.0, decPlan.extraWantsIncome, 1e-6)
+        assertEquals(35500.0, decPlan.wantsAllowance, 1e-6)
+
+        // Direct EF (2500) raises effective EF balance (10k + 2500 = 12500)
+        assertEquals(2500.0, decPlan.monthDirectEmergencyIncome, 1e-6)
+        assertEquals(12500.0, decPlan.effectiveEmergencyBalance, 1e-6)
+
+        // Sinking direct (1500) raises effectiveSaved (2000 + 1500 = 3500)
+        assertEquals(1500.0, decPlan.monthDirectSinkingIncome, 1e-6)
+        assertEquals(3500.0, decPlan.sinkingFundContributions.first().effectiveSaved, 1e-6)
+
+        // Custom split unallocated remainder (5000 - 1000 - 1500 - 1500 = 1000) goes to otherCash with id
+        assertEquals(1000.0, decPlan.otherCashTotal, 1e-6)
+        assertEquals("i-custom", decPlan.otherCashItems.first().id)
+
+        // Next month saved = 1500 (split) + 2500 (next_month) = 4000
+        assertEquals(4000.0, decPlan.savedForNextMonth, 1e-6)
+        assertEquals(13500.0, decPlan.extraAllocationsTotal, 1e-6)
+
+        // In Jan 2027, 4000 carries over into plannedIncome
+        val janPlan = FinanceMath.computeBudgetPlan(
+            year = 2027,
+            month = 1,
+            monthExpenses = emptyList(),
+            monthIncome = listOf(
+                Income(id = "i-jan-sal", walletId = "w1", amount = 60000.0, incomeDate = "2027-01-01", budgetAllocation = "budget")
+            ),
+            recurring = emptyList(),
+            budgetSettings = BudgetSettings(emergencyMode = "percent", emergencyValue = 0.0, groceryBudget = 0.0),
+            today = LocalDate.of(2026, 12, 22),
+            allIncome = decIncome
+        )
+        assertEquals(4000.0, janPlan.priorMonthCarryover, 1e-6)
+        assertEquals(64000.0, janPlan.plannedIncome, 1e-6)
+        assertTrue(janPlan.incomeBreakdown.any { it.kind == "carryover" && it.amount == 4000.0 })
+
+        // Split normalization caps strictly in order if sum exceeds total
+        val capped = FinanceMath.normalizeAllocationSplits(
+            IncomeAllocationSplits(wants = 3000.0, grocery = 2500.0, emergency = 1000.0, sinking = 500.0, nextMonth = 500.0),
+            totalAmount = 5000.0
+        )
+        assertEquals(3000.0, capped.wants, 1e-6)
+        assertEquals(2000.0, capped.grocery, 1e-6)
+        assertEquals(0.0, capped.emergency, 1e-6)
+        assertEquals(0.0, capped.sinking, 1e-6)
+        assertEquals(0.0, capped.nextMonth, 1e-6)
+    }
+
+    @Test
+    fun computeBudgetPlan_priorMonthAutoSweep_handlesGroceryUnsettledSettledAndFloor() {
+        val decElec = RecurringTransaction(
+            id = "r-elec",
+            type = "expense",
+            amount = 4000.0,
+            description = "Electricity",
+            walletId = "w1",
+            categoryId = "cat-elec",
+            frequencyType = "monthly",
+            dayOfMonth = 15,
+            isVariableBill = true,
+            spilloverWantsPct = 50.0
+        )
+        val decWater = RecurringTransaction(
+            id = "r-water",
+            type = "expense",
+            amount = 1000.0,
+            description = "Water",
+            walletId = "w1",
+            categoryId = "cat-water",
+            frequencyType = "monthly",
+            dayOfMonth = 15,
+            isVariableBill = true,
+            spilloverWantsPct = 50.0
+        )
+        val allExpenses = listOf(
+            Expense(
+                id = "e-dec-groc",
+                walletId = "w1",
+                amount = 6000.0,
+                expenseDate = "2026-12-10",
+                categories = CategorySummaryRef("Grocery", "grocery")
+            ),
+            Expense(
+                id = "e-dec-elec",
+                walletId = "w1",
+                amount = 3200.0,
+                expenseDate = "2026-12-15",
+                variableBillId = "r-elec"
+            ),
+            Expense(
+                id = "e-dec-water",
+                walletId = "w1",
+                amount = 600.0,
+                expenseDate = "2026-12-16",
+                variableBillId = "r-water"
+            )
+        )
+        val janIncome = listOf(
+            Income(id = "i-jan", walletId = "w1", amount = 50000.0, incomeDate = "2027-01-01", budgetAllocation = "budget")
+        )
+        val settings = BudgetSettings(
+            emergencyMode = "percent",
+            emergencyValue = 20.0,
+            groceryBudget = 8000.0,
+            defaultSpilloverWantsPct = 50.0
+        )
+        // Water is settled in Dec 2026 -> must NOT double-sweep in Jan 2027!
+        val vbm = listOf(
+            VariableBillMonth(recurringId = "r-water", year = 2026, month = 12, isSettled = true)
+        )
+
+        val janAfterDecEnd = FinanceMath.computeBudgetPlan(
+            year = 2027,
+            month = 1,
+            monthExpenses = emptyList(),
+            monthIncome = janIncome,
+            recurring = listOf(decElec, decWater),
+            budgetSettings = settings,
+            variableBillMonths = vbm,
+            today = LocalDate.of(2027, 1, 5),
+            allExpenses = allExpenses
+        )
+
+        // Grocery leftover: 8000 - 6000 = 2000; Elec unsettled leftover: 4000 - 3200 = 800; Water settled -> skipped!
+        assertEquals(2000.0, janAfterDecEnd.priorMonthAutoSweep.groceryLeftover, 1e-6)
+        assertEquals(800.0, janAfterDecEnd.priorMonthAutoSweep.billsLeftover, 1e-6)
+        assertEquals(2800.0, janAfterDecEnd.priorMonthAutoSweep.total, 1e-6)
+        assertEquals(1400.0, janAfterDecEnd.priorMonthAutoSweep.toWants, 1e-6)
+        assertEquals(1400.0, janAfterDecEnd.priorMonthAutoSweep.toEmergency, 1e-6)
+
+        // Jan base Left to Allocate = 50000 - 4000(elec cap) - 1000(water cap) - 8000(groc) = 37000 (NOT reduced by sweep!)
+        assertEquals(37000.0, janAfterDecEnd.moneyLeftToAllocate, 1e-6)
+        // Jan base EF = 20% of 37000 = 7400; total EF allocation = 7400 + 1400 = 8800
+        assertEquals(7400.0, janAfterDecEnd.baseEmergencyAllocation, 1e-6)
+        assertEquals(8800.0, janAfterDecEnd.emergencyAllocation, 1e-6)
+        // Jan base Wants = 29600; total Wants allowance = 29600 + 1400 = 31000
+        assertEquals(31000.0, janAfterDecEnd.wantsAllowance, 1e-6)
+
+        // Before Dec ends, auto-sweep must not fire
+        val janBeforeDecEnd = FinanceMath.computeBudgetPlan(
+            year = 2027,
+            month = 1,
+            monthExpenses = emptyList(),
+            monthIncome = janIncome,
+            recurring = listOf(decElec, decWater),
+            budgetSettings = settings,
+            variableBillMonths = vbm,
+            today = LocalDate.of(2026, 12, 20),
+            allExpenses = allExpenses
+        )
+        assertEquals(0.0, janBeforeDecEnd.priorMonthAutoSweep.total, 1e-6)
+
+        // Pre-ledger Nov 2026 NEVER sweeps into Dec 2026
+        val decPlan = FinanceMath.computeBudgetPlan(
+            year = 2026,
+            month = 12,
+            monthExpenses = emptyList(),
+            monthIncome = listOf(
+                Income(id = "i-dec", walletId = "w1", amount = 50000.0, incomeDate = "2026-12-01", budgetAllocation = "budget")
+            ),
+            recurring = listOf(decElec),
+            budgetSettings = settings,
+            today = LocalDate.of(2026, 12, 15),
+            allExpenses = emptyList()
+        )
+        assertEquals(0.0, decPlan.priorMonthAutoSweep.total, 1e-6)
+    }
+
+    @Test
+    fun variableBillCategoryAutoMatching_uniqueMatchesAndAmbiguousDoesNot() {
+        val elecRule = RecurringTransaction(
+            id = "vb-elec",
+            type = "expense",
+            amount = 4000.0,
+            description = "Meralco",
+            walletId = "w1",
+            categoryId = "cat-elec",
+            frequencyType = "monthly",
+            isVariableBill = true
+        )
+        val internetRule = RecurringTransaction(
+            id = "vb-net",
+            type = "expense",
+            amount = 1500.0,
+            description = "Fiber",
+            walletId = "w1",
+            categoryId = "cat-bills",
+            frequencyType = "monthly",
+            isVariableBill = true
+        )
+        val waterRule = RecurringTransaction(
+            id = "vb-water",
+            type = "expense",
+            amount = 600.0,
+            description = "Water",
+            walletId = "w1",
+            categoryId = "cat-bills",
+            frequencyType = "monthly",
+            isVariableBill = true
+        )
+        val bills = listOf(elecRule, internetRule, waterRule)
+
+        assertEquals("vb-elec", FinanceMath.resolveUniqueVariableBillForCategory("cat-elec", bills)?.id)
+        assertNull(FinanceMath.resolveUniqueVariableBillForCategory("cat-bills", bills))
+        assertNull(FinanceMath.resolveUniqueVariableBillForCategory("cat-other", bills))
+
+        val unlinkedElecExpense = Expense(
+            id = "e-elec",
+            walletId = "w1",
+            categoryId = "cat-elec",
+            amount = 3100.0,
+            expenseDate = "2027-01-12",
+            categories = CategorySummaryRef("Electricity", "bolt")
+        )
+        val unlinkedAmbiguousExpense = Expense(
+            id = "e-ambig",
+            walletId = "w1",
+            categoryId = "cat-bills",
+            amount = 500.0,
+            expenseDate = "2027-01-14",
+            categories = CategorySummaryRef("Bills", "bills")
+        )
+
+        val plan = FinanceMath.computeBudgetPlan(
+            year = 2027,
+            month = 1,
+            monthExpenses = listOf(unlinkedElecExpense, unlinkedAmbiguousExpense),
+            monthIncome = listOf(
+                Income(id = "i1", walletId = "w1", amount = 20000.0, incomeDate = "2027-01-01", budgetAllocation = "budget")
+            ),
+            recurring = bills,
+            budgetSettings = BudgetSettings(emergencyMode = "percent", emergencyValue = 0.0, groceryBudget = 0.0),
+            today = LocalDate.of(2027, 1, 15)
+        )
+
+        val elecStatus = plan.variableBills.first { it.rule.id == "vb-elec" }
+        val netStatus = plan.variableBills.first { it.rule.id == "vb-net" }
+        val waterStatus = plan.variableBills.first { it.rule.id == "vb-water" }
+
+        assertEquals(3100.0, elecStatus.actual, 1e-6)
+        assertEquals(0.0, netStatus.actual, 1e-6)
+        assertEquals(0.0, waterStatus.actual, 1e-6)
+        // Ambiguous expense falls through to Wants (not double-counted as essential or variable bill)
+        assertEquals(500.0, plan.postedNonEssentialExpenses, 1e-6)
+    }
+
+    @Test
+    fun emergencyFundExpenseTag_deductsEfWithoutTouchingWantsOrGrocery_andBuildsWantsCategoryBreakdown() {
+        val efHospital = Expense(
+            id = "e-ef-1",
+            walletId = "w1",
+            categoryId = "cat-health",
+            amount = 3500.0,
+            description = "ER Visit",
+            expenseDate = "2026-12-08",
+            useEmergencyFund = true,
+            categories = CategorySummaryRef("Healthcare", "health")
+        )
+        val efGrocery = Expense(
+            id = "e-ef-2",
+            walletId = "w1",
+            categoryId = "cat-groc",
+            amount = 1500.0,
+            description = "Emergency Stockup",
+            expenseDate = "2026-12-09",
+            useEmergencyFund = true,
+            categories = CategorySummaryRef("Grocery", "grocery")
+        )
+        val dining1 = Expense(
+            id = "e-w1",
+            walletId = "w1",
+            categoryId = "cat-rest",
+            amount = 1200.0,
+            description = "Dinner",
+            expenseDate = "2026-12-10",
+            categories = CategorySummaryRef("Restaurant", "restaurant")
+        )
+        val dining2 = Expense(
+            id = "e-w2",
+            walletId = "w1",
+            categoryId = "cat-rest",
+            amount = 800.0,
+            description = "Coffee",
+            expenseDate = "2026-12-11",
+            categories = CategorySummaryRef("Restaurant", "restaurant")
+        )
+        val shopping = Expense(
+            id = "e-w3",
+            walletId = "w1",
+            categoryId = "cat-cloth",
+            amount = 3000.0,
+            description = "Shoes",
+            expenseDate = "2026-12-12",
+            categories = CategorySummaryRef("Clothing", "clothing")
+        )
+        val spotify = RecurringTransaction(
+            id = "r-spot",
+            type = "expense",
+            amount = 200.0,
+            description = "Spotify",
+            walletId = "w1",
+            frequencyType = "monthly",
+            dayOfMonth = 25,
+            expenseClass = "non_essential",
+            categories = CategorySummaryRef("Subscription", "subscription")
+        )
+
+        val monthExpenses = listOf(efHospital, efGrocery, dining1, dining2, shopping)
+        val plan = FinanceMath.computeBudgetPlan(
+            year = 2026,
+            month = 12,
+            monthExpenses = monthExpenses,
+            monthIncome = listOf(
+                Income(id = "i1", walletId = "w1", amount = 30000.0, incomeDate = "2026-12-01", budgetAllocation = "budget"),
+                Income(id = "i2", walletId = "w1", amount = 2000.0, incomeDate = "2026-12-03", budgetAllocation = "emergency")
+            ),
+            recurring = listOf(spotify),
+            budgetSettings = BudgetSettings(
+                emergencyMode = "percent",
+                emergencyValue = 0.0,
+                emergencyCurrentBalance = 20000.0,
+                groceryBudget = 8000.0
+            ),
+            today = LocalDate.of(2026, 12, 15),
+            allIncome = listOf(
+                Income(id = "i1", walletId = "w1", amount = 30000.0, incomeDate = "2026-12-01", budgetAllocation = "budget"),
+                Income(id = "i2", walletId = "w1", amount = 2000.0, incomeDate = "2026-12-03", budgetAllocation = "emergency")
+            ),
+            allExpenses = monthExpenses
+        )
+
+        // Effective EF balance = 20000 + 2000 - (3500 + 1500) = 17000
+        assertEquals(5000.0, plan.monthEmergencyFundSpent, 1e-6)
+        assertEquals(5000.0, plan.allTimeEmergencyFundSpent, 1e-6)
+        assertEquals(17000.0, plan.effectiveEmergencyBalance, 1e-6)
+        assertEquals(2, plan.emergencyFundSpentItems.size)
+
+        // Grocery & Essentials untouched by EF expenses
+        assertEquals(0.0, plan.grocerySpent, 1e-6)
+        assertEquals(8000.0, plan.groceryRemaining, 1e-6)
+        assertEquals(0.0, plan.committedEssentials, 1e-6)
+
+        // Wants = 30000 - 8000 = 22000 allowance; spent/committed = 3000 + 2000 + 200 = 5200 -> left = 16800
+        assertEquals(22000.0, plan.wantsAllowance, 1e-6)
+        assertEquals(5200.0, plan.wantsCommittedAndSpent, 1e-6)
+        assertEquals(16800.0, plan.wantsLeftMonth, 1e-6)
+
+        // Wants category breakdown sorted descending
+        assertEquals(3, plan.wantsCategoryBreakdown.size)
+        assertEquals("Clothing", plan.wantsCategoryBreakdown[0].categoryName)
+        assertEquals(3000.0, plan.wantsCategoryBreakdown[0].amount, 1e-6)
+        assertEquals(1, plan.wantsCategoryBreakdown[0].count)
+        assertEquals("Restaurant", plan.wantsCategoryBreakdown[1].categoryName)
+        assertEquals(2000.0, plan.wantsCategoryBreakdown[1].amount, 1e-6)
+        assertEquals(2, plan.wantsCategoryBreakdown[1].count)
+        assertEquals("Subscription", plan.wantsCategoryBreakdown[2].categoryName)
+        assertEquals(200.0, plan.wantsCategoryBreakdown[2].amount, 1e-6)
+
+        // Postgres 23514 check-constraint detection
+        assertTrue(SupabaseClient.isIncomeAllocationConstraintException(SupabaseException("violates check constraint", 400, "23514")))
+    }
+
+    @Test
+    fun flexibleVariableBillCategoryAutoMatch_andZeroCentavoWantsCategoryGuard() {
+        val flexNonEssentialBill = RecurringTransaction(
+            id = "r-flex-fun",
+            type = "expense",
+            amount = 1000.0,
+            description = "Entertainment Cap",
+            walletId = "w1",
+            categoryId = "cat-fun",
+            frequencyType = "flexible_monthly",
+            expenseClass = "non_essential",
+            isVariableBill = true,
+            categories = CategorySummaryRef("Entertainment", "tech")
+        )
+        val unlinkedFunExpense = Expense(
+            id = "e-fun-1",
+            walletId = "w1",
+            categoryId = "cat-fun",
+            amount = 400.0,
+            expenseDate = "2027-01-10",
+            categories = CategorySummaryRef("Entertainment", "tech")
+        )
+        val zeroSettledNonEssBill = RecurringTransaction(
+            id = "r-zero-noness",
+            type = "expense",
+            amount = 500.0,
+            description = "Dining Cap",
+            walletId = "w1",
+            categoryId = "cat-dine",
+            frequencyType = "monthly",
+            expenseClass = "non_essential",
+            isVariableBill = true,
+            categories = CategorySummaryRef("Restaurant", "restaurant")
+        )
+
+        val plan = FinanceMath.computeBudgetPlan(
+            year = 2027,
+            month = 1,
+            monthExpenses = listOf(unlinkedFunExpense),
+            monthIncome = listOf(
+                Income(id = "i1", walletId = "w1", amount = 20000.0, incomeDate = "2027-01-01", budgetAllocation = "budget")
+            ),
+            recurring = listOf(flexNonEssentialBill, zeroSettledNonEssBill),
+            variableBillMonths = listOf(
+                VariableBillMonth(recurringId = "r-zero-noness", year = 2027, month = 1, isSettled = true)
+            ),
+            budgetSettings = BudgetSettings(emergencyMode = "percent", emergencyValue = 0.0, groceryBudget = 0.0),
+            today = LocalDate.of(2027, 1, 15)
+        )
+
+        // flexiblePendingItems picks up category-matched variable bill expense
+        val flexItem = plan.flexiblePendingItems.first { it.rule.id == "r-flex-fun" }
+        assertTrue(flexItem.isSettledThisMonth)
+        assertEquals(400.0, flexItem.postedThisMonth, 1e-6)
+
+        // Settled ₱0.00 non-essential variable bill must NOT create a spurious ₱0.00 category row
+        assertEquals(1, plan.wantsCategoryBreakdown.size)
+        assertEquals("Entertainment", plan.wantsCategoryBreakdown.first().categoryName)
+        assertEquals(1000.0, plan.wantsCategoryBreakdown.first().amount, 1e-6)
     }
 }

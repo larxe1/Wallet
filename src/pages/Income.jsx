@@ -64,11 +64,53 @@ const Income = () => {
     if (alloc === 'budget') return { text: 'Budget', cls: 'is-budget' };
     if (alloc === 'wants') return { text: 'Wants', cls: 'is-wants' };
     if (alloc === 'emergency') return { text: 'Emergency', cls: 'is-emergency' };
+    if (alloc === 'grocery') {
+      return {
+        text: 'Grocery',
+        cls: 'is-grocery',
+        style: {
+          background: 'rgba(56, 189, 248, 0.14)',
+          color: '#38BDF8',
+        },
+      };
+    }
+    if (alloc === 'next_month') {
+      return {
+        text: 'Next Month',
+        cls: 'is-next-month',
+        style: {
+          background: 'rgba(240, 180, 74, 0.16)',
+          color: '#F0B44A',
+        },
+      };
+    }
     if (alloc === 'sinking') {
       const name = sinkingFundMap.get(inc.sinking_fund_id);
       return { text: name ? `Sinking · ${name}` : 'Sinking', cls: 'is-sinking' };
     }
-    return { text: 'Cash Only', cls: 'is-exclude' };
+    if (alloc === 'split') {
+      const s = inc.allocation_splits || {};
+      const parts = [];
+      if (Number(s.wants) > 0) parts.push('Wants');
+      if (Number(s.grocery) > 0) parts.push('Grocery');
+      if (Number(s.emergency) > 0) parts.push('EF');
+      if (Number(s.sinking) > 0) parts.push('Sinking');
+      if (Number(s.next_month) > 0) parts.push('Next Mo');
+      const text =
+        parts.length === 1 || parts.length === 2
+          ? `Split · ${parts.join(' + ')}`
+          : 'Custom Split';
+      return {
+        text,
+        cls: 'is-split',
+        style: {
+          background: 'rgba(40, 201, 145, 0.16)',
+          color: '#35D49A',
+          border: '1px solid rgba(40, 201, 145, 0.28)',
+        },
+      };
+    }
+    return { text: 'Unassigned', cls: 'is-exclude' };
   };
 
   useEffect(() => {
@@ -343,7 +385,12 @@ const Income = () => {
                         {(() => {
                           const badge = formatAllocationBadge(inc);
                           return (
-                            <span className={`inc-alloc-pill ${badge.cls}`}>{badge.text}</span>
+                            <span
+                              className={`inc-alloc-pill ${badge.cls}`}
+                              style={badge.style}
+                            >
+                              {badge.text}
+                            </span>
                           );
                         })()}
                       </div>
@@ -420,7 +467,9 @@ const Income = () => {
                     {(() => {
                       const badge = formatAllocationBadge(inc);
                       return (
-                        <span className={`inc-alloc-pill ${badge.cls}`}>{badge.text}</span>
+                        <span className={`inc-alloc-pill ${badge.cls}`} style={badge.style}>
+                          {badge.text}
+                        </span>
                       );
                     })()}
                   </div>

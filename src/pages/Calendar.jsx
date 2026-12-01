@@ -502,8 +502,9 @@ const Calendar = () => {
 
                     {dayExpenses.map((exp) => {
                       const catName = exp.categories?.name;
-                      const isEssential = isEssentialExpense(exp, catName);
-                      const isGrocery = isGroceryBudgetExpense(exp, catName);
+                      const isEmergencyFund = Boolean(exp.use_emergency_fund);
+                      const isEssential = !isEmergencyFund && isEssentialExpense(exp, catName);
+                      const isGrocery = !isEmergencyFund && isGroceryBudgetExpense(exp, catName);
                       return (
                         <div
                           key={exp.id}
@@ -529,7 +530,17 @@ const Calendar = () => {
                               </span>
                               <div className="cal-tx-sub">
                                 {exp.categories?.name && <span>{exp.categories.name}</span>}
-                                {isEssential ? (
+                                {isEmergencyFund ? (
+                                  <span
+                                    className="cal-class-pill"
+                                    style={{
+                                      background: 'rgba(142, 124, 248, 0.16)',
+                                      color: '#B4A8FC',
+                                    }}
+                                  >
+                                    Emergency Fund
+                                  </span>
+                                ) : isEssential ? (
                                   <span className="cal-class-pill is-essential">Essential</span>
                                 ) : isGrocery ? (
                                   <span

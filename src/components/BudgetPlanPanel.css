@@ -315,6 +315,16 @@
   color: #35D49A;
 }
 
+.bp-wf-popover-amt.is-danger {
+  color: #ff9ba9;
+}
+
+.bp-wf-popover-section {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
 .bp-wf-row.is-subtotal {
   background: var(--bg-surface-elevated, #172622);
   border: 1px solid rgba(255, 255, 255, 0.06);
@@ -343,6 +353,11 @@
 
 .bp-wf-note.is-danger {
   color: #ff9ba9;
+  font-weight: 600;
+}
+
+.bp-wf-note.is-violet {
+  color: #B4A8FC;
   font-weight: 600;
 }
 
@@ -695,6 +710,146 @@
 .bp-section select:focus-visible {
   outline: 2px solid #28C991;
   outline-offset: 2px;
+}
+
+/* Separate Extra & Windfall Income Card */
+.bp-windfall-card {
+  gap: 14px;
+}
+
+.bp-windfall-total {
+  font-family: var(--font-mono, 'JetBrains Mono', monospace);
+  font-size: 1rem;
+  font-weight: 700;
+  color: #35D49A;
+  white-space: nowrap;
+}
+
+.bp-windfall-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bp-windfall-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--bg-surface-elevated, #172622);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.bp-windfall-row.is-unassigned {
+  border-style: dashed;
+  border-color: rgba(240, 180, 74, 0.34);
+  background: rgba(240, 180, 74, 0.06);
+}
+
+.bp-windfall-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.bp-windfall-name {
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--text-primary, #F2F7F5);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bp-windfall-tags {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bp-windfall-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.bp-windfall-pill.is-wants {
+  background: rgba(200, 248, 101, 0.14);
+  color: #C8F865;
+}
+
+.bp-windfall-pill.is-grocery {
+  background: rgba(56, 189, 248, 0.14);
+  color: #38BDF8;
+}
+
+.bp-windfall-pill.is-emergency {
+  background: rgba(142, 124, 248, 0.16);
+  color: #B4A8FC;
+}
+
+.bp-windfall-pill.is-sinking {
+  background: rgba(40, 201, 145, 0.14);
+  color: #35D49A;
+}
+
+.bp-windfall-pill.is-next-month {
+  background: rgba(240, 180, 74, 0.16);
+  color: #F0B44A;
+}
+
+.bp-windfall-pill.is-unassigned {
+  background: rgba(240, 180, 74, 0.18);
+  color: #f8d48b;
+}
+
+.bp-windfall-date {
+  font-size: 0.72rem;
+  color: var(--text-secondary, #98ADA6);
+}
+
+.bp-windfall-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.bp-windfall-amt {
+  font-family: var(--font-mono, 'JetBrains Mono', monospace);
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: #35D49A;
+  white-space: nowrap;
+}
+
+.bp-windfall-amt.is-muted {
+  color: var(--text-secondary, #98ADA6);
+}
+
+.bp-assign-btn {
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: #28C991;
+  color: #051A13;
+  border: none;
+  font-size: 0.75rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: filter 140ms ease;
+}
+
+.bp-assign-btn:hover {
+  filter: brightness(1.08);
 }
 
 @media (max-width: 960px) {

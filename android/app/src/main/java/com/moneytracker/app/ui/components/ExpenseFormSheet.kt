@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DatePicker
@@ -130,7 +131,8 @@ fun ExpenseFormSheet(
         expenseDate: String,
         installmentMonths: Int,
         expenseClass: String,
-        variableBillId: String?
+        variableBillId: String?,
+        useEmergencyFund: Boolean
     ) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -161,8 +163,23 @@ fun ExpenseFormSheet(
         )
     }
     val isLinkedRecurring = FinanceMath.isLinkedRecurringExpense(editingExpense)
+    var useEmergencyFund by remember(editingExpense?.id) {
+        mutableStateOf(editingExpense?.useEmergencyFund == true)
+    }
+    var userOverrodeVariableBill by remember(editingExpense?.id) {
+        mutableStateOf(isEditing)
+    }
     var selectedVariableBillId by remember(editingExpense?.id) {
-        mutableStateOf(editingExpense?.variableBillId)
+        mutableStateOf(
+            if (editingExpense != null) {
+                editingExpense.variableBillId
+            } else {
+                FinanceMath.resolveUniqueVariableBillForCategory(
+                    editingExpense?.categoryId ?: categories.firstOrNull()?.id,
+                    variableBillRules
+                )?.id
+            }
+        )
     }
     val selectedVariableBill = remember(selectedVariableBillId, variableBillRules) {
         selectedVariableBillId?.let { billId -> variableBillRules.find { it.id == billId } }
@@ -199,12 +216,19 @@ fun ExpenseFormSheet(
     var showCalculator by remember { mutableStateOf(false) }
     var showDatePicker by remember { mutableStateOf(false) }
 
-    LaunchedEffect(wallets, categories, paymentMethods) {
+    LaunchedEffect(wallets, categories, paymentMethods, variableBillRules) {
         if (!isEditing && selectedWalletId.isBlank() && wallets.isNotEmpty()) {
             selectedWalletId = FinanceMath.primaryWallet(wallets)?.id.orEmpty()
         }
         if (!isEditing && selectedCategoryId == null && categories.isNotEmpty()) {
-            selectedCategoryId = categories.first().id
+            val firstCatId = categories.first().id
+            selectedCategoryId = firstCatId
+            if (!userOverrodeVariableBill && !useEmergencyFund && selectedVariableBillId == null) {
+                selectedVariableBillId = FinanceMath.resolveUniqueVariableBillForCategory(
+                    firstCatId,
+                    variableBillRules
+                )?.id
+            }
         }
         if (!isEditing && selectedPaymentMethodId == null && paymentMethods.isNotEmpty()) {
             selectedPaymentMethodId = paymentMethods.first().id
@@ -452,6 +476,12 @@ fun ExpenseFormSheet(
                             selected = selected,
                             onClick = {
                                 selectedCategoryId = category.id
+                                if (!isEditing && !userOverrodeVariableBill && !useEmergencyFund) {
+                                    selectedVariableBillId = FinanceMath.resolveUniqueVariableBillForCategory(
+                                        category.id,
+                                        variableBillRules
+                                    )?.id
+                                }
                             },
                             leadingIcon = {
                                 CategoryIcon(
@@ -485,6 +515,179 @@ fun ExpenseFormSheet(
                     }
                 }
             }
+
+            // Prominent quick-link chips when 2+ active variable bills share the selected category
+            val categoryMatchedVariableBills = remember(selectedCategoryId, variableBillRules) {
+                val catId = selectedCategoryId
+                if (catId.isNullOrBlank()) {
+                    emptyList()
+                } else {
+                    variableBillRules.filter {
+                        it.isActive &&
+                            it.type.equals("expense", ignoreCase = true) &&
+                            it.isVariableBill &&
+                            it.categoryId == catId
+                    }
+                }
+            }
+            if (!useEmergencyFund && categoryMatchedVariableBills.size >= 2) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "Link to Bill",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ObsidianColors.ElectricViolet
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    items(categoryMatchedVariableBills, key = { "quick-vb-${it.id}" }) { rule ->
+                        val selected = selectedVariableBillId == rule.id
+                        val billLabel = rule.description?.takeIf { it.isNotBlank() }
+                            ?: rule.categories?.name
+                            ?: "Variable Bill"
+                        FilterChip(
+                            selected = selected,
+                            onClick = {
+                                selectedVariableBillId = rule.id
+                                userOverrodeVariableBill = true
+                            },
+                            label = { Text(billLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = ObsidianColors.JadeMuted,
+                                labelColor = ObsidianColors.TextSecondary,
+                                selectedContainerColor = ObsidianColors.ElectricViolet.copy(alpha = 0.22f),
+                                selectedLabelColor = ObsidianColors.TextPrimary
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = selected,
+                                borderColor = ObsidianColors.Hairline,
+                                selectedBorderColor = ObsidianColors.ElectricViolet
+                            ),
+                            modifier = Modifier.heightIn(min = 42.dp)
+                        )
+                    }
+                    item(key = "quick-vb-none") {
+                        val isNone = selectedVariableBillId == null
+                        FilterChip(
+                            selected = isNone,
+                            onClick = {
+                                selectedVariableBillId = null
+                                userOverrodeVariableBill = true
+                            },
+                            label = { Text("None", maxLines = 1) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = ObsidianColors.JadeMuted,
+                                labelColor = ObsidianColors.TextSecondary,
+                                selectedContainerColor = ObsidianColors.EmeraldPrimary.copy(alpha = 0.18f),
+                                selectedLabelColor = ObsidianColors.EmeraldBright
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = isNone,
+                                borderColor = ObsidianColors.Hairline,
+                                selectedBorderColor = ObsidianColors.EmeraldPrimary
+                            ),
+                            modifier = Modifier.heightIn(min = 42.dp)
+                        )
+                    }
+                }
+            }
+
+            // Paid from Emergency Fund toggle (works with ANY category)
+            Spacer(modifier = Modifier.height(14.dp))
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = if (useEmergencyFund) ObsidianColors.SkyBlue.copy(alpha = 0.12f) else ObsidianColors.JadeMuted,
+                border = BorderStroke(
+                    1.dp,
+                    if (useEmergencyFund) ObsidianColors.SkyBlue.copy(alpha = 0.45f) else ObsidianColors.Hairline
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Shield,
+                            contentDescription = null,
+                            tint = if (useEmergencyFund) ObsidianColors.SkyBlue else ObsidianColors.TextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = "Paid from Emergency Fund",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = ObsidianColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Switch(
+                        checked = useEmergencyFund,
+                        onCheckedChange = { enabled ->
+                            useEmergencyFund = enabled
+                            if (enabled) {
+                                selectedVariableBillId = null
+                                userOverrodeVariableBill = true
+                            }
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = ObsidianColors.TextOnAccent,
+                            checkedTrackColor = ObsidianColors.SkyBlue,
+                            uncheckedThumbColor = ObsidianColors.TextSecondary,
+                            uncheckedTrackColor = ObsidianColors.JadeSurface
+                        )
+                    )
+                }
+            }
+
+            // Live 1-line bucket routing hint
+            val selectedCategory = remember(selectedCategoryId, categories) {
+                categories.find { it.id == selectedCategoryId }
+            }
+            val (routingHintText, routingHintColor) = remember(
+                useEmergencyFund,
+                selectedVariableBill,
+                selectedCategory,
+                isLinkedRecurring,
+                effectiveExpenseClass
+            ) {
+                when {
+                    useEmergencyFund ->
+                        "Deducts from your Emergency Fund (won't affect Wants or Grocery)" to ObsidianColors.SkyBlue
+                    selectedVariableBill != null -> {
+                        val billName = selectedVariableBill.description?.takeIf { it.isNotBlank() }
+                            ?: selectedVariableBill.categories?.name
+                            ?: "Variable Bill"
+                        "Counts toward Variable Bill: $billName" to ObsidianColors.ElectricViolet
+                    }
+                    FinanceMath.isGroceryCategory(selectedCategory?.name) ->
+                        "Counts toward your Grocery Budget" to ObsidianColors.EmeraldBright
+                    isLinkedRecurring && effectiveExpenseClass == FinanceMath.EXPENSE_CLASS_ESSENTIAL ->
+                        "Counts toward Essential Commitments (Recurring)" to ObsidianColors.EmeraldBright
+                    else ->
+                        "Counts toward Wants Allowance" to ObsidianColors.Warning
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = routingHintText,
+                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                color = routingHintColor,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
 
             if (isLinkedRecurring && editingExpense != null) {
                 Spacer(modifier = Modifier.height(14.dp))
@@ -537,7 +740,10 @@ fun ExpenseFormSheet(
                         val isNone = selectedVariableBillId == null
                         FilterChip(
                             selected = isNone,
-                            onClick = { selectedVariableBillId = null },
+                            onClick = {
+                                selectedVariableBillId = null
+                                userOverrodeVariableBill = true
+                            },
                             label = { Text("None", maxLines = 1) },
                             colors = FilterChipDefaults.filterChipColors(
                                 containerColor = ObsidianColors.JadeMuted,
@@ -561,7 +767,14 @@ fun ExpenseFormSheet(
                             ?: "Variable Bill"
                         FilterChip(
                             selected = selected,
-                            onClick = { selectedVariableBillId = rule.id },
+                            onClick = {
+                                selectedVariableBillId = rule.id
+                                userOverrodeVariableBill = true
+                                useEmergencyFund = false
+                                if (!rule.categoryId.isNullOrBlank()) {
+                                    selectedCategoryId = rule.categoryId
+                                }
+                            },
                             label = {
                                 Text(
                                     text = "$billLabel (${FinanceMath.formatPhpCurrency(rule.amount, compact = true)})",
@@ -815,7 +1028,8 @@ fun ExpenseFormSheet(
                                     dateStr,
                                     months,
                                     effectiveExpenseClass,
-                                    selectedVariableBillId
+                                    if (useEmergencyFund) null else selectedVariableBillId,
+                                    useEmergencyFund
                                 )
                             }
                         }

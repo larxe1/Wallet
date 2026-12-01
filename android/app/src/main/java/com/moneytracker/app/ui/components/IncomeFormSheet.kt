@@ -1,5 +1,6 @@
 package com.moneytracker.app.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -7,6 +8,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -61,6 +64,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.moneytracker.app.data.model.Income
+import com.moneytracker.app.data.model.IncomeAllocationSplits
 import com.moneytracker.app.data.model.SinkingFund
 import com.moneytracker.app.data.model.Wallet
 import com.moneytracker.app.domain.FinanceMath
@@ -70,6 +74,54 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.max
+
+private enum class IncomePreset(val label: String, val allocKey: String) {
+    SPLIT_50_50("50/50 Split", FinanceMath.INCOME_ALLOC_SPLIT),
+    WANTS("Wants", FinanceMath.INCOME_ALLOC_WANTS),
+    EMERGENCY("Emergency", FinanceMath.INCOME_ALLOC_EMERGENCY),
+    GROCERY("Grocery", FinanceMath.INCOME_ALLOC_GROCERY),
+    SINKING("Sinking Fund", FinanceMath.INCOME_ALLOC_SINKING),
+    CUSTOM_SPLIT("Custom Split", FinanceMath.INCOME_ALLOC_SPLIT),
+    NEXT_MONTH("Next Month", FinanceMath.INCOME_ALLOC_NEXT_MONTH),
+    DECIDE_LATER("Decide Later", FinanceMath.INCOME_ALLOC_EXCLUDE),
+    MONTHLY_BUDGET("Monthly Budget", FinanceMath.INCOME_ALLOC_BUDGET)
+}
+
+private fun isExactHalfSplit(amount: Double, splits: IncomeAllocationSplits?): Boolean {
+    if (splits == null) return false
+    val totalCents = FinanceMath.toCents(amount)
+    if (totalCents <= 0L) return false
+    val wantsCents = FinanceMath.toCents(splits.wants)
+    val efCents = FinanceMath.toCents(splits.emergency)
+    val otherCents = FinanceMath.toCents(splits.grocery) +
+        FinanceMath.toCents(splits.sinking) +
+        FinanceMath.toCents(splits.nextMonth)
+    return otherCents == 0L &&
+        wantsCents + efCents == totalCents &&
+        abs(wantsCents - efCents) <= 1L
+}
+
+private fun initialPresetForIncome(income: Income?): IncomePreset {
+    if (income == null) return IncomePreset.DECIDE_LATER
+    return when (FinanceMath.resolveIncomeAllocation(income)) {
+        FinanceMath.INCOME_ALLOC_SPLIT -> {
+            if (isExactHalfSplit(income.amount, income.allocationSplits)) {
+                IncomePreset.SPLIT_50_50
+            } else {
+                IncomePreset.CUSTOM_SPLIT
+            }
+        }
+        FinanceMath.INCOME_ALLOC_WANTS -> IncomePreset.WANTS
+        FinanceMath.INCOME_ALLOC_EMERGENCY -> IncomePreset.EMERGENCY
+        FinanceMath.INCOME_ALLOC_GROCERY -> IncomePreset.GROCERY
+        FinanceMath.INCOME_ALLOC_SINKING -> IncomePreset.SINKING
+        FinanceMath.INCOME_ALLOC_NEXT_MONTH -> IncomePreset.NEXT_MONTH
+        FinanceMath.INCOME_ALLOC_BUDGET -> IncomePreset.MONTHLY_BUDGET
+        else -> IncomePreset.DECIDE_LATER
+    }
+}
 
 private fun formatIncomeEditableDecimal(amount: Double): String {
     return if (amount % 1.0 == 0.0) {
@@ -99,7 +151,7 @@ private fun sanitizeIncomeAmountInput(raw: String): String {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun IncomeFormSheet(
     editingIncome: Income? = null,
@@ -113,7 +165,8 @@ fun IncomeFormSheet(
         description: String,
         incomeDate: String,
         budgetAllocation: String,
-        sinkingFundId: String?
+        sinkingFundId: String?,
+        allocationSplits: IncomeAllocationSplits?
     ) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -141,15 +194,48 @@ fun IncomeFormSheet(
             ?: LocalDate.now().format(FinanceMath.ISO_DATE)
         mutableStateOf(initial)
     }
-    var budgetAllocation by remember(editingIncome?.id) {
-        mutableStateOf(
-            editingIncome?.let { FinanceMath.resolveIncomeAllocation(it) }
-                ?: FinanceMath.INCOME_ALLOC_EXCLUDE
-        )
+    var selectedPreset by remember(editingIncome?.id) {
+        mutableStateOf(initialPresetForIncome(editingIncome))
     }
     var sinkingFundId by remember(editingIncome?.id, activeSinkingFunds) {
         mutableStateOf(
             editingIncome?.sinkingFundId?.takeIf { it.isNotBlank() }
+                ?: activeSinkingFunds.firstOrNull()?.id.orEmpty()
+        )
+    }
+    var splitWantsText by remember(editingIncome?.id) {
+        mutableStateOf(
+            editingIncome?.allocationSplits?.wants?.takeIf { it > 0.0 }
+                ?.let { formatIncomeEditableDecimal(it) }.orEmpty()
+        )
+    }
+    var splitGroceryText by remember(editingIncome?.id) {
+        mutableStateOf(
+            editingIncome?.allocationSplits?.grocery?.takeIf { it > 0.0 }
+                ?.let { formatIncomeEditableDecimal(it) }.orEmpty()
+        )
+    }
+    var splitEmergencyText by remember(editingIncome?.id) {
+        mutableStateOf(
+            editingIncome?.allocationSplits?.emergency?.takeIf { it > 0.0 }
+                ?.let { formatIncomeEditableDecimal(it) }.orEmpty()
+        )
+    }
+    var splitSinkingText by remember(editingIncome?.id) {
+        mutableStateOf(
+            editingIncome?.allocationSplits?.sinking?.takeIf { it > 0.0 }
+                ?.let { formatIncomeEditableDecimal(it) }.orEmpty()
+        )
+    }
+    var splitNextMonthText by remember(editingIncome?.id) {
+        mutableStateOf(
+            editingIncome?.allocationSplits?.nextMonth?.takeIf { it > 0.0 }
+                ?.let { formatIncomeEditableDecimal(it) }.orEmpty()
+        )
+    }
+    var splitSinkingFundId by remember(editingIncome?.id, activeSinkingFunds) {
+        mutableStateOf(
+            editingIncome?.allocationSplits?.sinkingFundId?.takeIf { it.isNotBlank() }
                 ?: activeSinkingFunds.firstOrNull()?.id.orEmpty()
         )
     }
@@ -388,30 +474,25 @@ fun IncomeFormSheet(
             )
             Spacer(modifier = Modifier.height(8.dp))
 
-            val allocOptions = listOf(
-                FinanceMath.INCOME_ALLOC_EXCLUDE to "Cash Only",
-                FinanceMath.INCOME_ALLOC_BUDGET to "Monthly Budget",
-                FinanceMath.INCOME_ALLOC_WANTS to "Wants",
-                FinanceMath.INCOME_ALLOC_EMERGENCY to "Emergency Fund",
-                FinanceMath.INCOME_ALLOC_SINKING to "Sinking Fund"
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                allocOptions.forEach { (key, label) ->
-                    val selected = budgetAllocation == key
+                IncomePreset.entries.forEach { preset ->
+                    val selected = selectedPreset == preset
                     Surface(
                         modifier = Modifier
-                            .heightIn(min = 42.dp)
+                            .heightIn(min = 40.dp)
                             .clip(RoundedCornerShape(999.dp))
                             .clickable(role = Role.RadioButton) {
-                                budgetAllocation = key
+                                selectedPreset = preset
                                 validationError = null
-                                if (key == FinanceMath.INCOME_ALLOC_SINKING && sinkingFundId.isBlank()) {
+                                if (preset == IncomePreset.SINKING && sinkingFundId.isBlank()) {
                                     sinkingFundId = activeSinkingFunds.firstOrNull()?.id.orEmpty()
+                                }
+                                if (preset == IncomePreset.CUSTOM_SPLIT && splitSinkingFundId.isBlank()) {
+                                    splitSinkingFundId = activeSinkingFunds.firstOrNull()?.id.orEmpty()
                                 }
                             },
                         shape = RoundedCornerShape(999.dp),
@@ -422,11 +503,11 @@ fun IncomeFormSheet(
                         )
                     ) {
                         Box(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = label,
+                                text = preset.label,
                                 style = MaterialTheme.typography.labelMedium.copy(
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                                 ),
@@ -438,7 +519,226 @@ fun IncomeFormSheet(
                 }
             }
 
-            if (budgetAllocation == FinanceMath.INCOME_ALLOC_SINKING) {
+            if (selectedPreset == IncomePreset.SPLIT_50_50) {
+                val totalCents = FinanceMath.toCents(amountText.toDoubleOrNull() ?: 0.0)
+                val efCents = totalCents / 2L
+                val wantsCents = totalCents - efCents
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = ObsidianColors.EmeraldPrimary.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, ObsidianColors.EmeraldPrimary.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "50/50 Split: ${FinanceMath.formatPhpCurrency(FinanceMath.fromCents(wantsCents))} Wants · ${FinanceMath.formatPhpCurrency(FinanceMath.fromCents(efCents))} Emergency Fund",
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = ObsidianColors.EmeraldBright,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                    )
+                }
+            }
+
+            AnimatedVisibility(visible = selectedPreset == IncomePreset.CUSTOM_SPLIT) {
+                val totalCents = max(0L, FinanceMath.toCents(amountText.toDoubleOrNull() ?: 0.0))
+                val wantsCents = max(0L, FinanceMath.toCents(splitWantsText.toDoubleOrNull() ?: 0.0))
+                val groceryCents = max(0L, FinanceMath.toCents(splitGroceryText.toDoubleOrNull() ?: 0.0))
+                val efCents = max(0L, FinanceMath.toCents(splitEmergencyText.toDoubleOrNull() ?: 0.0))
+                val sinkingCents = max(0L, FinanceMath.toCents(splitSinkingText.toDoubleOrNull() ?: 0.0))
+                val nextMonthCents = max(0L, FinanceMath.toCents(splitNextMonthText.toDoubleOrNull() ?: 0.0))
+                val assignedCents = wantsCents + groceryCents + efCents + sinkingCents + nextMonthCents
+                val remainingCents = totalCents - assignedCents
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = ObsidianColors.ObsidianCanvas,
+                    border = BorderStroke(1.dp, ObsidianColors.Hairline),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Custom Split Buckets",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = ObsidianColors.TextPrimary
+                            )
+                            Text(
+                                text = "Remaining: ${FinanceMath.formatPhpCurrency(FinanceMath.fromCents(remainingCents))}",
+                                style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                                color = when {
+                                    remainingCents < 0L -> ObsidianColors.Danger
+                                    remainingCents == 0L -> ObsidianColors.EmeraldBright
+                                    else -> ObsidianColors.Warning
+                                }
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            SplitBucketField(
+                                label = "Wants",
+                                value = splitWantsText,
+                                onValueChange = {
+                                    validationError = null
+                                    splitWantsText = sanitizeIncomeAmountInput(it)
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            SplitBucketField(
+                                label = "Grocery",
+                                value = splitGroceryText,
+                                onValueChange = {
+                                    validationError = null
+                                    splitGroceryText = sanitizeIncomeAmountInput(it)
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            SplitBucketField(
+                                label = "Emergency",
+                                value = splitEmergencyText,
+                                onValueChange = {
+                                    validationError = null
+                                    splitEmergencyText = sanitizeIncomeAmountInput(it)
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            SplitBucketField(
+                                label = "Sinking Fund",
+                                value = splitSinkingText,
+                                onValueChange = {
+                                    validationError = null
+                                    splitSinkingText = sanitizeIncomeAmountInput(it)
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        SplitBucketField(
+                            label = "Next Month",
+                            value = splitNextMonthText,
+                            onValueChange = {
+                                validationError = null
+                                splitNextMonthText = sanitizeIncomeAmountInput(it)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        if (sinkingCents > 0L) {
+                            Text(
+                                text = "Split Sinking Fund Target",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ObsidianColors.TextSecondary
+                            )
+                            if (activeSinkingFunds.isEmpty()) {
+                                Text(
+                                    text = "No active sinking funds yet.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ObsidianColors.TextMuted
+                                )
+                            } else {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    activeSinkingFunds.forEach { sf ->
+                                        val sfSelected = splitSinkingFundId == sf.id
+                                        Surface(
+                                            modifier = Modifier
+                                                .heightIn(min = 38.dp)
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .clickable(role = Role.RadioButton) {
+                                                    splitSinkingFundId = sf.id
+                                                    validationError = null
+                                                },
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = if (sfSelected) ObsidianColors.ElectricViolet else ObsidianColors.JadeMuted,
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (sfSelected) ObsidianColors.ElectricViolet else ObsidianColors.Hairline
+                                            )
+                                        ) {
+                                            Box(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = sf.name,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = if (sfSelected) ObsidianColors.ObsidianCanvas else ObsidianColors.TextPrimary,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (remainingCents > 0L) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val next = FinanceMath.fromCents(wantsCents + remainingCents)
+                                        splitWantsText = formatIncomeEditableDecimal(next)
+                                    },
+                                    shape = RoundedCornerShape(999.dp),
+                                    border = BorderStroke(1.dp, ObsidianColors.Warning.copy(alpha = 0.5f)),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(
+                                        text = "Put rest in Wants",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ObsidianColors.Warning,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val next = FinanceMath.fromCents(efCents + remainingCents)
+                                        splitEmergencyText = formatIncomeEditableDecimal(next)
+                                    },
+                                    shape = RoundedCornerShape(999.dp),
+                                    border = BorderStroke(1.dp, ObsidianColors.EmeraldPrimary.copy(alpha = 0.5f)),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(
+                                        text = "Put rest in Emergency",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ObsidianColors.EmeraldBright,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (selectedPreset == IncomePreset.SINKING) {
                 Spacer(modifier = Modifier.height(12.dp))
                 Text(
                     text = "Target Sinking Fund",
@@ -534,6 +834,7 @@ fun IncomeFormSheet(
                     text = if (isEditing) "Save Changes" else "Save Income",
                     onClick = {
                         val parsedAmount = amountText.toDoubleOrNull()
+                        val totalCents = parsedAmount?.let { FinanceMath.toCents(it) } ?: 0L
                         when {
                             parsedAmount == null || parsedAmount <= 0.0 -> {
                                 validationError = "Enter an amount greater than 0"
@@ -541,10 +842,62 @@ fun IncomeFormSheet(
                             selectedWalletId.isBlank() -> {
                                 validationError = "Account wallet is not loaded yet. Please try again."
                             }
-                            budgetAllocation == FinanceMath.INCOME_ALLOC_SINKING &&
-                                activeSinkingFunds.isNotEmpty() &&
+                            selectedPreset == IncomePreset.SINKING &&
                                 sinkingFundId.isBlank() -> {
                                 validationError = "Choose a target sinking fund"
+                            }
+                            selectedPreset == IncomePreset.SPLIT_50_50 -> {
+                                val efCents = totalCents / 2L
+                                val wantsCents = totalCents - efCents
+                                onSave(
+                                    selectedWalletId,
+                                    parsedAmount,
+                                    description.trim(),
+                                    dateStr,
+                                    FinanceMath.INCOME_ALLOC_SPLIT,
+                                    null,
+                                    IncomeAllocationSplits(
+                                        wants = FinanceMath.fromCents(wantsCents),
+                                        emergency = FinanceMath.fromCents(efCents)
+                                    )
+                                )
+                            }
+                            selectedPreset == IncomePreset.CUSTOM_SPLIT -> {
+                                val wantsCents = max(0L, FinanceMath.toCents(splitWantsText.toDoubleOrNull() ?: 0.0))
+                                val groceryCents = max(0L, FinanceMath.toCents(splitGroceryText.toDoubleOrNull() ?: 0.0))
+                                val efCents = max(0L, FinanceMath.toCents(splitEmergencyText.toDoubleOrNull() ?: 0.0))
+                                val sinkingCents = max(0L, FinanceMath.toCents(splitSinkingText.toDoubleOrNull() ?: 0.0))
+                                val nextMonthCents = max(0L, FinanceMath.toCents(splitNextMonthText.toDoubleOrNull() ?: 0.0))
+                                val sumCents = wantsCents + groceryCents + efCents + sinkingCents + nextMonthCents
+                                when {
+                                    sumCents <= 0L -> {
+                                        validationError = "Allocate at least ₱0.01 or choose Decide Later"
+                                    }
+                                    sumCents > totalCents -> {
+                                        validationError = "Split total exceeds income amount"
+                                    }
+                                    sinkingCents > 0L && splitSinkingFundId.isBlank() -> {
+                                        validationError = "Choose a target sinking fund for the Sinking split"
+                                    }
+                                    else -> {
+                                        onSave(
+                                            selectedWalletId,
+                                            parsedAmount,
+                                            description.trim(),
+                                            dateStr,
+                                            FinanceMath.INCOME_ALLOC_SPLIT,
+                                            null,
+                                            IncomeAllocationSplits(
+                                                wants = FinanceMath.fromCents(wantsCents),
+                                                grocery = FinanceMath.fromCents(groceryCents),
+                                                emergency = FinanceMath.fromCents(efCents),
+                                                sinking = FinanceMath.fromCents(sinkingCents),
+                                                sinkingFundId = if (sinkingCents > 0L) splitSinkingFundId.takeIf { it.isNotBlank() } else null,
+                                                nextMonth = FinanceMath.fromCents(nextMonthCents)
+                                            )
+                                        )
+                                    }
+                                }
                             }
                             else -> {
                                 onSave(
@@ -552,10 +905,11 @@ fun IncomeFormSheet(
                                     parsedAmount,
                                     description.trim(),
                                     dateStr,
-                                    budgetAllocation,
+                                    selectedPreset.allocKey,
                                     sinkingFundId.takeIf {
-                                        budgetAllocation == FinanceMath.INCOME_ALLOC_SINKING && it.isNotBlank()
-                                    }
+                                        selectedPreset == IncomePreset.SINKING && it.isNotBlank()
+                                    },
+                                    null
                                 )
                             }
                         }
@@ -627,4 +981,32 @@ fun IncomeFormSheet(
             )
         }
     }
+}
+
+@Composable
+private fun SplitBucketField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        placeholder = { Text("0") },
+        prefix = { Text("₱", style = MonoStyle.copy(fontSize = 13.sp), color = ObsidianColors.TextSecondary) },
+        singleLine = true,
+        textStyle = MonoStyle.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = ObsidianColors.TextPrimary),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+        shape = RoundedCornerShape(12.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = ObsidianColors.EmeraldPrimary,
+            unfocusedBorderColor = ObsidianColors.Hairline,
+            focusedLabelColor = ObsidianColors.EmeraldPrimary,
+            unfocusedLabelColor = ObsidianColors.TextSecondary,
+            cursorColor = ObsidianColors.EmeraldPrimary
+        ),
+        modifier = modifier
+    )
 }

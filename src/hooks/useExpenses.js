@@ -7,6 +7,7 @@ import {
   isSchemaMissingError,
   MIGRATION_REQUIRED_ERROR,
   resolveExpenseClass,
+  V2_3_MIGRATION_REQUIRED_ERROR,
 } from '../utils/budgetMath';
 
 const EXPENSE_SELECT = `
@@ -25,11 +26,17 @@ function normalizeExpenseRow(row) {
     ...row,
     expense_class: resolvedClass,
     variable_bill_id: row.variable_bill_id ?? null,
+    use_emergency_fund: Boolean(row.use_emergency_fund),
   };
 }
 
+function stripEmergencyFundField(payload) {
+  const { use_emergency_fund: _ef, ...rest } = payload;
+  return rest;
+}
+
 function stripV2ExpenseFields(payload) {
-  const { expense_class: _ec, variable_bill_id: _vb, ...legacy } = payload;
+  const { expense_class: _ec, variable_bill_id: _vb, use_emergency_fund: _ef, ...legacy } = payload;
   return legacy;
 }
 
@@ -97,12 +104,16 @@ export const useExpenses = (month, year) => {
     setLoading(true);
     setError(null);
     try {
-      const expenseClass = isLinkedRecurringExpense(expense)
-        ? resolveExpenseClass(expense.expense_class, expense.categories?.name)
-        : 'non_essential';
+      const useEmergencyFund = Boolean(expense.use_emergency_fund);
+      const expenseClass =
+        !useEmergencyFund && isLinkedRecurringExpense(expense)
+          ? resolveExpenseClass(expense.expense_class, expense.categories?.name)
+          : 'non_essential';
       const payload = {
         ...expense,
         expense_class: expenseClass,
+        use_emergency_fund: useEmergencyFund,
+        ...(useEmergencyFund ? { variable_bill_id: null } : {}),
         user_id: user.id,
         expense_date: expense.expense_date || format(new Date(), 'yyyy-MM-dd'),
       };
@@ -113,16 +124,29 @@ export const useExpenses = (month, year) => {
         .single();
 
       if (err && isSchemaMissingError(err)) {
-        if (payload.variable_bill_id) {
-          throw new Error(MIGRATION_REQUIRED_ERROR);
+        if (payload.use_emergency_fund) {
+          throw new Error(V2_3_MIGRATION_REQUIRED_ERROR);
         }
-        const retry = await supabase
+        const retryWithoutEf = await supabase
           .from('expenses')
-          .insert([stripV2ExpenseFields(payload)])
+          .insert([stripEmergencyFundField(payload)])
           .select(EXPENSE_SELECT)
           .single();
-        newExp = retry.data;
-        err = retry.error;
+        newExp = retryWithoutEf.data;
+        err = retryWithoutEf.error;
+
+        if (err && isSchemaMissingError(err)) {
+          if (payload.variable_bill_id) {
+            throw new Error(MIGRATION_REQUIRED_ERROR);
+          }
+          const retry = await supabase
+            .from('expenses')
+            .insert([stripV2ExpenseFields(payload)])
+            .select(EXPENSE_SELECT)
+            .single();
+          newExp = retry.data;
+          err = retry.error;
+        }
       }
 
       if (err) throw err;
@@ -142,14 +166,20 @@ export const useExpenses = (month, year) => {
     setLoading(true);
     setError(null);
     try {
-      const payloads = expensesArray.map((exp) => ({
-        ...exp,
-        expense_class: isLinkedRecurringExpense(exp)
-          ? resolveExpenseClass(exp.expense_class, exp.categories?.name)
-          : 'non_essential',
-        user_id: user.id,
-        expense_date: exp.expense_date || format(new Date(), 'yyyy-MM-dd'),
-      }));
+      const payloads = expensesArray.map((exp) => {
+        const useEmergencyFund = Boolean(exp.use_emergency_fund);
+        return {
+          ...exp,
+          expense_class:
+            !useEmergencyFund && isLinkedRecurringExpense(exp)
+              ? resolveExpenseClass(exp.expense_class, exp.categories?.name)
+              : 'non_essential',
+          use_emergency_fund: useEmergencyFund,
+          ...(useEmergencyFund ? { variable_bill_id: null } : {}),
+          user_id: user.id,
+          expense_date: exp.expense_date || format(new Date(), 'yyyy-MM-dd'),
+        };
+      });
 
       let { data: newExps, error: err } = await supabase
         .from('expenses')
@@ -157,15 +187,27 @@ export const useExpenses = (month, year) => {
         .select(EXPENSE_SELECT);
 
       if (err && isSchemaMissingError(err)) {
-        if (payloads.some((p) => p.variable_bill_id)) {
-          throw new Error(MIGRATION_REQUIRED_ERROR);
+        if (payloads.some((p) => p.use_emergency_fund)) {
+          throw new Error(V2_3_MIGRATION_REQUIRED_ERROR);
         }
-        const retry = await supabase
+        const retryWithoutEf = await supabase
           .from('expenses')
-          .insert(payloads.map(stripV2ExpenseFields))
+          .insert(payloads.map(stripEmergencyFundField))
           .select(EXPENSE_SELECT);
-        newExps = retry.data;
-        err = retry.error;
+        newExps = retryWithoutEf.data;
+        err = retryWithoutEf.error;
+
+        if (err && isSchemaMissingError(err)) {
+          if (payloads.some((p) => p.variable_bill_id)) {
+            throw new Error(MIGRATION_REQUIRED_ERROR);
+          }
+          const retry = await supabase
+            .from('expenses')
+            .insert(payloads.map(stripV2ExpenseFields))
+            .select(EXPENSE_SELECT);
+          newExps = retry.data;
+          err = retry.error;
+        }
       }
 
       if (err) throw err;
@@ -187,15 +229,25 @@ export const useExpenses = (month, year) => {
     try {
       const existing = data.find((e) => e.id === id);
       const mergedCheck = existing ? { ...existing, ...updates } : updates;
-      const cleanUpdates =
-        updates.expense_class !== undefined
+      const nextUseEf =
+        updates.use_emergency_fund !== undefined
+          ? Boolean(updates.use_emergency_fund)
+          : undefined;
+      const effectiveUseEf =
+        nextUseEf !== undefined ? nextUseEf : Boolean(mergedCheck.use_emergency_fund);
+      const cleanUpdates = {
+        ...updates,
+        ...(nextUseEf !== undefined ? { use_emergency_fund: nextUseEf } : {}),
+        ...(nextUseEf === true ? { variable_bill_id: null } : {}),
+        ...(updates.expense_class !== undefined
           ? {
-              ...updates,
-              expense_class: isLinkedRecurringExpense(mergedCheck)
-                ? resolveExpenseClass(updates.expense_class, mergedCheck.categories?.name)
-                : 'non_essential',
+              expense_class:
+                !effectiveUseEf && isLinkedRecurringExpense(mergedCheck)
+                  ? resolveExpenseClass(updates.expense_class, mergedCheck.categories?.name)
+                  : 'non_essential',
             }
-          : updates;
+          : {}),
+      };
 
       let { data: updated, error: err } = await supabase
         .from('expenses')
@@ -206,18 +258,34 @@ export const useExpenses = (month, year) => {
         .single();
 
       if (err && isSchemaMissingError(err)) {
-        if (cleanUpdates.variable_bill_id) {
-          throw new Error(MIGRATION_REQUIRED_ERROR);
+        if (cleanUpdates.use_emergency_fund === true) {
+          throw new Error(V2_3_MIGRATION_REQUIRED_ERROR);
         }
-        const retry = await supabase
-          .from('expenses')
-          .update(stripV2ExpenseFields(cleanUpdates))
-          .eq('id', id)
-          .eq('user_id', user.id)
-          .select(EXPENSE_SELECT)
-          .single();
-        updated = retry.data;
-        err = retry.error;
+        if ('use_emergency_fund' in cleanUpdates) {
+          const retryWithoutEf = await supabase
+            .from('expenses')
+            .update(stripEmergencyFundField(cleanUpdates))
+            .eq('id', id)
+            .eq('user_id', user.id)
+            .select(EXPENSE_SELECT)
+            .single();
+          updated = retryWithoutEf.data;
+          err = retryWithoutEf.error;
+        }
+        if (err && isSchemaMissingError(err)) {
+          if (cleanUpdates.variable_bill_id) {
+            throw new Error(MIGRATION_REQUIRED_ERROR);
+          }
+          const retry = await supabase
+            .from('expenses')
+            .update(stripV2ExpenseFields(cleanUpdates))
+            .eq('id', id)
+            .eq('user_id', user.id)
+            .select(EXPENSE_SELECT)
+            .single();
+          updated = retry.data;
+          err = retry.error;
+        }
       }
 
       if (err) throw err;

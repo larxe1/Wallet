@@ -432,7 +432,7 @@ fun IncomeScreen(
                 isFormOpen = false
                 editingIncome = null
             },
-            onSave = { walletId, amount, description, incomeDate, budgetAllocation, sinkingFundId ->
+            onSave = { walletId, amount, description, incomeDate, budgetAllocation, sinkingFundId, allocationSplits ->
                 val currentEditing = editingIncome
                 if (currentEditing != null) {
                     viewModel.updateIncome(
@@ -443,7 +443,8 @@ fun IncomeScreen(
                         incomeDate = incomeDate,
                         recurringId = currentEditing.recurringId,
                         budgetAllocation = budgetAllocation,
-                        sinkingFundId = sinkingFundId
+                        sinkingFundId = sinkingFundId,
+                        allocationSplits = allocationSplits
                     ) { success ->
                         if (success) {
                             isFormOpen = false
@@ -457,7 +458,8 @@ fun IncomeScreen(
                         description = description,
                         incomeDate = incomeDate,
                         budgetAllocation = budgetAllocation,
-                        sinkingFundId = sinkingFundId
+                        sinkingFundId = sinkingFundId,
+                        allocationSplits = allocationSplits
                     ) { success ->
                         if (success) {
                             isFormOpen = false
@@ -486,14 +488,34 @@ private fun IncomeLedgerCard(
         FinanceMath.INCOME_ALLOC_BUDGET -> "Budget"
         FinanceMath.INCOME_ALLOC_WANTS -> "Wants"
         FinanceMath.INCOME_ALLOC_EMERGENCY -> "Emergency"
+        FinanceMath.INCOME_ALLOC_GROCERY -> "Grocery"
+        FinanceMath.INCOME_ALLOC_NEXT_MONTH -> "Next Month"
         FinanceMath.INCOME_ALLOC_SINKING -> if (!fundName.isNullOrBlank()) "Sinking · $fundName" else "Sinking"
-        else -> "Cash Only"
+        FinanceMath.INCOME_ALLOC_SPLIT -> {
+            val s = income.allocationSplits
+            if (s != null) {
+                val parts = buildList {
+                    if (s.wants > 0.0) add("Wants")
+                    if (s.grocery > 0.0) add("Grocery")
+                    if (s.emergency > 0.0) add("EF")
+                    if (s.sinking > 0.0) add("Sinking")
+                    if (s.nextMonth > 0.0) add("Next Mo")
+                }
+                if (parts.isNotEmpty()) "Split · ${parts.joinToString("/")}" else "Custom Split"
+            } else {
+                "Custom Split"
+            }
+        }
+        else -> "Unassigned"
     }
     val allocColor = when (alloc) {
         FinanceMath.INCOME_ALLOC_BUDGET -> ObsidianColors.EmeraldPrimary
         FinanceMath.INCOME_ALLOC_WANTS -> ObsidianColors.Warning
         FinanceMath.INCOME_ALLOC_EMERGENCY -> ObsidianColors.EmeraldPrimary
+        FinanceMath.INCOME_ALLOC_GROCERY -> ObsidianColors.SkyBlue
+        FinanceMath.INCOME_ALLOC_NEXT_MONTH -> ObsidianColors.ElectricViolet
         FinanceMath.INCOME_ALLOC_SINKING -> ObsidianColors.ElectricViolet
+        FinanceMath.INCOME_ALLOC_SPLIT -> ObsidianColors.EmeraldBright
         else -> ObsidianColors.TextSecondary
     }
 

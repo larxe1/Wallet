@@ -1,5 +1,6 @@
 package com.moneytracker.app.domain
 
+import com.moneytracker.app.data.model.AutoSweepItem
 import com.moneytracker.app.data.model.BudgetBreakdownItem
 import com.moneytracker.app.data.model.BudgetPlanSummary
 import com.moneytracker.app.data.model.BudgetSettings
@@ -10,13 +11,17 @@ import com.moneytracker.app.data.model.CategoryAverage
 import com.moneytracker.app.data.model.CategorySpend
 import com.moneytracker.app.data.model.DashboardSummary
 import com.moneytracker.app.data.model.DashboardTimeframe
+import com.moneytracker.app.data.model.EmergencyFundSpentItem
 import com.moneytracker.app.data.model.Expense
 import com.moneytracker.app.data.model.ExpenseInsert
+import com.moneytracker.app.data.model.ExtraAllocationItem
 import com.moneytracker.app.data.model.FlexiblePendingItem
 import com.moneytracker.app.data.model.Income
+import com.moneytracker.app.data.model.IncomeAllocationSplits
 import com.moneytracker.app.data.model.OtherCashItem
 import com.moneytracker.app.data.model.PaceDeltaTone
 import com.moneytracker.app.data.model.PaceSummary
+import com.moneytracker.app.data.model.PriorMonthAutoSweep
 import com.moneytracker.app.data.model.RecurringSummary
 import com.moneytracker.app.data.model.RecurringTransaction
 import com.moneytracker.app.data.model.SinkingFund
@@ -26,6 +31,7 @@ import com.moneytracker.app.data.model.VariableBillMonth
 import com.moneytracker.app.data.model.VariableBillStatus
 import com.moneytracker.app.data.model.Wallet
 import com.moneytracker.app.data.model.WalletDashboardData
+import com.moneytracker.app.data.model.WantsCategoryItem
 import java.text.DecimalFormat
 import java.text.DecimalFormatSymbols
 import java.time.LocalDate
@@ -96,14 +102,92 @@ object FinanceMath {
     const val INCOME_ALLOC_WANTS = "wants"
     const val INCOME_ALLOC_EMERGENCY = "emergency"
     const val INCOME_ALLOC_SINKING = "sinking"
+    const val INCOME_ALLOC_SPLIT = "split"
+    const val INCOME_ALLOC_GROCERY = "grocery"
+    const val INCOME_ALLOC_NEXT_MONTH = "next_month"
 
     val INCOME_ALLOCATIONS: Set<String> = setOf(
         INCOME_ALLOC_EXCLUDE,
         INCOME_ALLOC_BUDGET,
         INCOME_ALLOC_WANTS,
         INCOME_ALLOC_EMERGENCY,
-        INCOME_ALLOC_SINKING
+        INCOME_ALLOC_SINKING,
+        INCOME_ALLOC_SPLIT,
+        INCOME_ALLOC_GROCERY,
+        INCOME_ALLOC_NEXT_MONTH
     )
+
+    data class NormalizedAllocationSplitsCents(
+        val wantsCents: Long,
+        val groceryCents: Long,
+        val emergencyCents: Long,
+        val sinkingCents: Long,
+        val sinkingFundId: String?,
+        val nextMonthCents: Long,
+        val remainderCents: Long
+    )
+
+    fun normalizeAllocationSplitsCents(
+        splits: IncomeAllocationSplits?,
+        totalAmountCents: Long
+    ): NormalizedAllocationSplitsCents {
+        val safeTotal = max(0L, totalAmountCents)
+        var remaining = safeTotal
+        fun takeCapped(raw: Double?): Long {
+            val wanted = max(0L, toCents(raw ?: 0.0))
+            val taken = min(wanted, remaining)
+            remaining -= taken
+            return taken
+        }
+        val wantsCents = takeCapped(splits?.wants)
+        val groceryCents = takeCapped(splits?.grocery)
+        val emergencyCents = takeCapped(splits?.emergency)
+        val sinkingCents = takeCapped(splits?.sinking)
+        val nextMonthCents = takeCapped(splits?.nextMonth)
+        val cleanFundId = if (sinkingCents > 0L) {
+            splits?.sinkingFundId?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+        return NormalizedAllocationSplitsCents(
+            wantsCents = wantsCents,
+            groceryCents = groceryCents,
+            emergencyCents = emergencyCents,
+            sinkingCents = sinkingCents,
+            sinkingFundId = cleanFundId,
+            nextMonthCents = nextMonthCents,
+            remainderCents = remaining
+        )
+    }
+
+    fun normalizeAllocationSplits(
+        splits: IncomeAllocationSplits?,
+        totalAmount: Double
+    ): IncomeAllocationSplits {
+        val c = normalizeAllocationSplitsCents(splits, toCents(totalAmount))
+        return IncomeAllocationSplits(
+            wants = fromCents(c.wantsCents),
+            grocery = fromCents(c.groceryCents),
+            emergency = fromCents(c.emergencyCents),
+            sinking = fromCents(c.sinkingCents),
+            sinkingFundId = c.sinkingFundId,
+            nextMonth = fromCents(c.nextMonthCents)
+        )
+    }
+
+    fun resolveUniqueVariableBillForCategory(
+        categoryId: String?,
+        activeVariableBills: List<RecurringTransaction>
+    ): RecurringTransaction? {
+        val cleanCatId = categoryId?.takeIf { it.isNotBlank() } ?: return null
+        val matches = activeVariableBills.filter {
+            it.isActive &&
+                it.type.equals("expense", ignoreCase = true) &&
+                it.isVariableBill &&
+                it.categoryId == cleanCatId
+        }
+        return if (matches.size == 1) matches.first() else null
+    }
 
     fun resolveIncomeAllocation(income: Income): String {
         val raw = income.budgetAllocation?.trim()?.lowercase(Locale.US)
@@ -149,11 +233,13 @@ object FinanceMath {
     }
 
     fun isEssentialExpense(exp: Expense, categoryName: String? = exp.categories?.name): Boolean {
+        if (exp.useEmergencyFund) return false
         return isLinkedRecurringExpense(exp) &&
             resolveExpenseClass(exp.expenseClass, categoryName) == EXPENSE_CLASS_ESSENTIAL
     }
 
     fun isGroceryBudgetExpense(exp: Expense, categoryName: String? = exp.categories?.name): Boolean {
+        if (exp.useEmergencyFund) return false
         return !isLinkedRecurringExpense(exp) && isGroceryCategory(categoryName)
     }
 
@@ -833,6 +919,11 @@ object FinanceMath {
         val leftoverCents: Long
     )
 
+    private data class WantsCatAgg(
+        var cents: Long = 0L,
+        var count: Int = 0
+    )
+
     /**
      * Computes the complete Money Left / Zero-Based Budget Plan for (year, month 1..12)
      * in exact integer centavos so every waterfall line reconciles to the exact centavo.
@@ -849,13 +940,21 @@ object FinanceMath {
         variableBillMonths: List<VariableBillMonth> = emptyList(),
         today: LocalDate = LocalDate.now(),
         visibleWalletIds: Set<String>? = null,
-        allIncome: List<Income>? = null
+        allIncome: List<Income>? = null,
+        allExpenses: List<Expense>? = null
     ): BudgetPlanSummary {
         val safeMonth = month.coerceIn(1, 12)
         val ym = YearMonth.of(year, safeMonth)
         val totalDays = ym.lengthOfMonth()
         val monthStart = ym.atDay(1).format(ISO_DATE)
         val monthEnd = ym.atEndOfMonth().format(ISO_DATE)
+
+        val prevYm = ym.minusMonths(1)
+        val prevYear = prevYm.year
+        val prevMonth = prevYm.monthValue
+        val prevMonthStart = prevYm.atDay(1).format(ISO_DATE)
+        val prevMonthEnd = prevYm.atEndOfMonth().format(ISO_DATE)
+        val prevMonthLabel = prevYm.atDay(1).format(MONTH_SHORT_FMT)
 
         fun inWalletScope(wId: String): Boolean =
             visibleWalletIds == null || visibleWalletIds.isEmpty() || visibleWalletIds.contains(wId)
@@ -873,19 +972,30 @@ object FinanceMath {
         }
 
         val scopedAllIncome = (allIncome ?: scopedIncome).filter { inWalletScope(it.walletId) }
+        val scopedAllExpenses = (allExpenses ?: scopedExpenses).filter { inWalletScope(it.walletId) }
 
         val activeRecurring = recurring.filter { it.isActive && inWalletScope(it.walletId) }
+        val activeVariableBills = activeRecurring.filter {
+            it.type.equals("expense", ignoreCase = true) && it.isVariableBill
+        }
 
-        // 1. Partition month income by allocation ('exclude' | 'budget' | 'wants' | 'emergency' | 'sinking')
+        // 1. Partition month income across all 8 allocations + prior-month carryover
         var postedIncomeCents = 0L
         var otherCashTotalCents = 0L
         var extraWantsIncomeCents = 0L
+        var extraGroceryIncomeCents = 0L
+        var monthDirectEmergencyIncomeCents = 0L
+        var monthDirectSinkingIncomeCents = 0L
+        var savedForNextMonthCents = 0L
+        var extraAllocationsTotalCents = 0L
         val incomeBreakdown = mutableListOf<BudgetBreakdownItem>()
         val otherCashItems = mutableListOf<OtherCashItem>()
         val directWantsItems = mutableListOf<BudgetBreakdownItem>()
+        val directGroceryItems = mutableListOf<BudgetBreakdownItem>()
+        val extraAllocationItems = mutableListOf<ExtraAllocationItem>()
 
         for (inc in scopedIncome) {
-            val amountCents = toCents(inc.amount)
+            val amountCents = max(0L, toCents(inc.amount))
             val amount = fromCents(amountCents)
             val alloc = resolveIncomeAllocation(inc)
             val label = inc.description?.takeIf { it.isNotBlank() } ?: "Income"
@@ -898,25 +1008,120 @@ object FinanceMath {
                 }
                 INCOME_ALLOC_WANTS -> {
                     extraWantsIncomeCents += amountCents
+                    extraAllocationsTotalCents += amountCents
                     directWantsItems.add(BudgetBreakdownItem(label = label, amount = amount, kind = "direct"))
+                    extraAllocationItems.add(ExtraAllocationItem(id = inc.id, label = label, amount = amount, target = INCOME_ALLOC_WANTS, date = date))
                 }
-                INCOME_ALLOC_EXCLUDE -> {
+                INCOME_ALLOC_GROCERY -> {
+                    extraGroceryIncomeCents += amountCents
+                    extraAllocationsTotalCents += amountCents
+                    directGroceryItems.add(BudgetBreakdownItem(label = label, amount = amount, kind = "direct"))
+                    extraAllocationItems.add(ExtraAllocationItem(id = inc.id, label = label, amount = amount, target = INCOME_ALLOC_GROCERY, date = date))
+                }
+                INCOME_ALLOC_EMERGENCY -> {
+                    monthDirectEmergencyIncomeCents += amountCents
+                    extraAllocationsTotalCents += amountCents
+                    extraAllocationItems.add(ExtraAllocationItem(id = inc.id, label = label, amount = amount, target = INCOME_ALLOC_EMERGENCY, date = date))
+                }
+                INCOME_ALLOC_SINKING -> {
+                    monthDirectSinkingIncomeCents += amountCents
+                    extraAllocationsTotalCents += amountCents
+                    extraAllocationItems.add(ExtraAllocationItem(id = inc.id, label = label, amount = amount, target = INCOME_ALLOC_SINKING, date = date))
+                }
+                INCOME_ALLOC_NEXT_MONTH -> {
+                    savedForNextMonthCents += amountCents
+                    extraAllocationsTotalCents += amountCents
+                    extraAllocationItems.add(ExtraAllocationItem(id = inc.id, label = label, amount = amount, target = INCOME_ALLOC_NEXT_MONTH, date = date))
+                }
+                INCOME_ALLOC_SPLIT -> {
+                    val s = normalizeAllocationSplitsCents(inc.allocationSplits, amountCents)
+                    if (s.wantsCents > 0L) {
+                        val partAmt = fromCents(s.wantsCents)
+                        extraWantsIncomeCents += s.wantsCents
+                        extraAllocationsTotalCents += s.wantsCents
+                        directWantsItems.add(BudgetBreakdownItem(label = "$label (Split)", amount = partAmt, kind = "direct"))
+                        extraAllocationItems.add(ExtraAllocationItem(id = inc.id, label = label, amount = partAmt, target = INCOME_ALLOC_WANTS, date = date))
+                    }
+                    if (s.groceryCents > 0L) {
+                        val partAmt = fromCents(s.groceryCents)
+                        extraGroceryIncomeCents += s.groceryCents
+                        extraAllocationsTotalCents += s.groceryCents
+                        directGroceryItems.add(BudgetBreakdownItem(label = "$label (Split)", amount = partAmt, kind = "direct"))
+                        extraAllocationItems.add(ExtraAllocationItem(id = inc.id, label = label, amount = partAmt, target = INCOME_ALLOC_GROCERY, date = date))
+                    }
+                    if (s.emergencyCents > 0L) {
+                        val partAmt = fromCents(s.emergencyCents)
+                        monthDirectEmergencyIncomeCents += s.emergencyCents
+                        extraAllocationsTotalCents += s.emergencyCents
+                        extraAllocationItems.add(ExtraAllocationItem(id = inc.id, label = label, amount = partAmt, target = INCOME_ALLOC_EMERGENCY, date = date))
+                    }
+                    if (s.sinkingCents > 0L) {
+                        val partAmt = fromCents(s.sinkingCents)
+                        monthDirectSinkingIncomeCents += s.sinkingCents
+                        extraAllocationsTotalCents += s.sinkingCents
+                        extraAllocationItems.add(ExtraAllocationItem(id = inc.id, label = label, amount = partAmt, target = INCOME_ALLOC_SINKING, date = date))
+                    }
+                    if (s.nextMonthCents > 0L) {
+                        val partAmt = fromCents(s.nextMonthCents)
+                        savedForNextMonthCents += s.nextMonthCents
+                        extraAllocationsTotalCents += s.nextMonthCents
+                        extraAllocationItems.add(ExtraAllocationItem(id = inc.id, label = label, amount = partAmt, target = INCOME_ALLOC_NEXT_MONTH, date = date))
+                    }
+                    if (s.remainderCents > 0L) {
+                        val partAmt = fromCents(s.remainderCents)
+                        otherCashTotalCents += s.remainderCents
+                        otherCashItems.add(OtherCashItem(label = "$label (Unallocated)", amount = partAmt, date = date, id = inc.id))
+                    }
+                }
+                else -> {
                     otherCashTotalCents += amountCents
-                    otherCashItems.add(OtherCashItem(label = label, amount = amount, date = date))
+                    otherCashItems.add(OtherCashItem(label = label, amount = amount, date = date, id = inc.id))
                 }
             }
+        }
+
+        var priorMonthCarryoverCents = 0L
+        if (!isBeforeMonthFloor(prevYear, prevMonth)) {
+            for (inc in scopedAllIncome) {
+                val d = inc.incomeDate.take(10)
+                if (d < prevMonthStart || d > prevMonthEnd) continue
+                val alloc = resolveIncomeAllocation(inc)
+                val amountCents = max(0L, toCents(inc.amount))
+                if (alloc == INCOME_ALLOC_NEXT_MONTH) {
+                    priorMonthCarryoverCents += amountCents
+                } else if (alloc == INCOME_ALLOC_SPLIT) {
+                    val s = normalizeAllocationSplitsCents(inc.allocationSplits, amountCents)
+                    priorMonthCarryoverCents += s.nextMonthCents
+                }
+            }
+        }
+        if (priorMonthCarryoverCents > 0L) {
+            incomeBreakdown.add(
+                BudgetBreakdownItem(
+                    label = "Carryover from $prevMonthLabel",
+                    amount = fromCents(priorMonthCarryoverCents),
+                    kind = "carryover"
+                )
+            )
         }
 
         var allTimeDirectEmergencyIncomeCents = 0L
         val allTimeDirectSinkingByFundCents = mutableMapOf<String, Long>()
         for (inc in scopedAllIncome) {
             val alloc = resolveIncomeAllocation(inc)
-            val amountCents = toCents(inc.amount)
+            val amountCents = max(0L, toCents(inc.amount))
             if (alloc == INCOME_ALLOC_EMERGENCY) {
                 allTimeDirectEmergencyIncomeCents += amountCents
             } else if (alloc == INCOME_ALLOC_SINKING && !inc.sinkingFundId.isNullOrBlank()) {
                 allTimeDirectSinkingByFundCents[inc.sinkingFundId] =
                     (allTimeDirectSinkingByFundCents[inc.sinkingFundId] ?: 0L) + amountCents
+            } else if (alloc == INCOME_ALLOC_SPLIT) {
+                val s = normalizeAllocationSplitsCents(inc.allocationSplits, amountCents)
+                allTimeDirectEmergencyIncomeCents += s.emergencyCents
+                if (s.sinkingCents > 0L && !s.sinkingFundId.isNullOrBlank()) {
+                    allTimeDirectSinkingByFundCents[s.sinkingFundId] =
+                        (allTimeDirectSinkingByFundCents[s.sinkingFundId] ?: 0L) + s.sinkingCents
+                }
             }
         }
 
@@ -944,9 +1149,9 @@ object FinanceMath {
                 }
             }
         }
-        val plannedIncomeCents = postedIncomeCents + unpostedRecurringIncomeCents
+        val plannedIncomeCents = postedIncomeCents + unpostedRecurringIncomeCents + priorMonthCarryoverCents
 
-        // 2. Variable Bills
+        // 2. Variable Bills (explicit link OR unique category match; excludes EF-tagged expenses)
         val vbmMap = variableBillMonths
             .filter { it.year == year && it.month == safeMonth }
             .associateBy { it.recurringId }
@@ -954,11 +1159,16 @@ object FinanceMath {
         val variableBillEntries = mutableListOf<VariableBillCents>()
         val variableBillExpenseIds = mutableSetOf<String>()
 
-        for (rule in activeRecurring) {
-            if (!rule.type.equals("expense", ignoreCase = true) || !rule.isVariableBill) continue
+        for (rule in activeVariableBills) {
             val freq = rule.frequencyType.lowercase(Locale.US)
-            val linked = scopedExpenses.filter {
-                it.variableBillId == rule.id || it.recurringId == rule.id
+            val linked = scopedExpenses.filter { exp ->
+                !exp.useEmergencyFund && (
+                    exp.variableBillId == rule.id ||
+                        exp.recurringId == rule.id ||
+                        (exp.variableBillId.isNullOrBlank() &&
+                            exp.recurringId.isNullOrBlank() &&
+                            resolveUniqueVariableBillForCategory(exp.categoryId, activeVariableBills)?.id == rule.id)
+                    )
             }
             val isDue = freq == "monthly" ||
                 freq == "flexible_monthly" ||
@@ -1005,20 +1215,29 @@ object FinanceMath {
         val totalSpilloverToEmergencyCents = variableBillEntries.sumOf { toCents(it.status.spilloverToEmergency) }
         val totalVariableBillOveragesCents = variableBillEntries.sumOf { toCents(it.status.overage) }
 
-        // 3. Committed Essentials vs Grocery vs Non-Essential
+        // 3. Committed Essentials vs Grocery vs Emergency Fund vs Non-Essential
         var essentialRecurringUnpostedCents = 0L
         var nonEssentialRecurringCommittedCents = 0L
         val essentialBreakdown = mutableListOf<BudgetBreakdownItem>()
         val wantsSpentBreakdown = mutableListOf<BudgetBreakdownItem>()
+        val wantsCatMap = mutableMapOf<String, WantsCatAgg>()
+
+        fun recordWantsCategory(categoryName: String?, cents: Long, countDelta: Int = 1) {
+            if (cents <= 0L) return
+            val cleanName = categoryName?.takeIf { it.isNotBlank() } ?: "Uncategorized"
+            val agg = wantsCatMap.getOrPut(cleanName) { WantsCatAgg() }
+            agg.cents += cents
+            agg.count += countDelta
+        }
 
         for (rule in activeRecurring) {
             if (!rule.type.equals("expense", ignoreCase = true) || rule.isVariableBill) continue
             val freq = rule.frequencyType.lowercase(Locale.US)
             val unpostedCount = if (freq == "flexible_monthly") {
-                if (scopedExpenses.any { it.recurringId == rule.id }) 0 else 1
+                if (scopedExpenses.any { !it.useEmergencyFund && it.recurringId == rule.id }) 0 else 1
             } else {
                 val occs = getRecurringOccurrencesInMonth(rule, year, safeMonth)
-                if (occs.isEmpty()) 0 else max(0, occs.size - scopedExpenses.count { it.recurringId == rule.id })
+                if (occs.isEmpty()) 0 else max(0, occs.size - scopedExpenses.count { !it.useEmergencyFund && it.recurringId == rule.id })
             }
             if (unpostedCount <= 0) continue
 
@@ -1034,6 +1253,7 @@ object FinanceMath {
             } else {
                 nonEssentialRecurringCommittedCents += totalDueCents
                 wantsSpentBreakdown.add(BudgetBreakdownItem(label = label, amount = totalDue, kind = "scheduled"))
+                recordWantsCategory(rule.categories?.name, totalDueCents, unpostedCount)
             }
         }
 
@@ -1058,23 +1278,41 @@ object FinanceMath {
                 wantsSpentBreakdown.add(
                     BudgetBreakdownItem(label = label, amount = vb.effectiveReserved, kind = "variable_bill")
                 )
+                recordWantsCategory(vb.rule.categories?.name, entry.effectiveReservedCents, 1)
             }
         }
 
-        val variableBillRuleIds = variableBills.map { it.rule.id }.toSet()
         var postedEssentialExpensesCents = 0L
         var postedNonEssentialExpensesCents = 0L
         var grocerySpentCents = 0L
-        for (exp in scopedExpenses) {
-            if (variableBillExpenseIds.contains(exp.id)) continue
-            if (!exp.variableBillId.isNullOrBlank()) continue
+        var monthEmergencyFundSpentCents = 0L
+        val emergencyFundSpentItems = mutableListOf<EmergencyFundSpentItem>()
 
+        for (exp in scopedExpenses) {
             val catName = exp.categories?.name
             val amountCents = toCents(exp.amount)
             val amount = fromCents(amountCents)
             val label = exp.description?.takeIf { it.isNotBlank() }
                 ?: catName
                 ?: "Expense"
+
+            if (exp.useEmergencyFund) {
+                val safeEfCents = max(0L, amountCents)
+                monthEmergencyFundSpentCents += safeEfCents
+                emergencyFundSpentItems.add(
+                    EmergencyFundSpentItem(
+                        id = exp.id,
+                        label = label,
+                        categoryName = catName ?: "Uncategorized",
+                        amount = fromCents(safeEfCents),
+                        date = exp.expenseDate.take(10)
+                    )
+                )
+                continue
+            }
+
+            if (variableBillExpenseIds.contains(exp.id)) continue
+            if (!exp.variableBillId.isNullOrBlank()) continue
 
             when {
                 isGroceryBudgetExpense(exp, catName) -> {
@@ -1087,9 +1325,24 @@ object FinanceMath {
                 else -> {
                     postedNonEssentialExpensesCents += amountCents
                     wantsSpentBreakdown.add(BudgetBreakdownItem(label = label, amount = amount, kind = "posted"))
+                    recordWantsCategory(catName, amountCents, 1)
                 }
             }
         }
+
+        val allTimeEmergencyFundSpentCents = scopedAllExpenses
+            .filter { it.useEmergencyFund }
+            .sumOf { max(0L, toCents(it.amount)) }
+
+        val wantsCategoryBreakdown = wantsCatMap.entries
+            .sortedByDescending { it.value.cents }
+            .map { (catName, agg) ->
+                WantsCategoryItem(
+                    categoryName = catName,
+                    amount = fromCents(agg.cents),
+                    count = agg.count
+                )
+            }
 
         val committedEssentialsCents =
             essentialRecurringUnpostedCents + essentialVariableBillsReservedCents + postedEssentialExpensesCents
@@ -1130,10 +1383,11 @@ object FinanceMath {
             BudgetBreakdownItem(label = c.fund.name, amount = c.monthlySetAside, kind = "fund")
         }
 
-        // 5. Grocery Budget -> Left to Allocate -> Emergency Fund -> Wants
+        // 5. Grocery Budget (base only in moneyLeftToAllocate) -> Left to Allocate -> Emergency Fund -> Wants
         val groceryBudgetCents = toCents(max(0.0, budgetSettings.groceryBudget))
-        val groceryRemainingCents = groceryBudgetCents - grocerySpentCents
-        val groceryOverageCents = max(0L, grocerySpentCents - groceryBudgetCents)
+        val effectiveGroceryBudgetCents = groceryBudgetCents + extraGroceryIncomeCents
+        val groceryRemainingCents = effectiveGroceryBudgetCents - grocerySpentCents
+        val groceryOverageCents = max(0L, grocerySpentCents - effectiveGroceryBudgetCents)
 
         val moneyLeftToAllocateCents =
             plannedIncomeCents - committedEssentialsCents - sinkingFundMonthlyCents - groceryBudgetCents
@@ -1147,9 +1401,129 @@ object FinanceMath {
             (positiveBasePoolCents * (emergencyValue / 100.0)).roundToLong()
         }
 
-        val emergencyAllocationCents = baseEmergencyAllocationCents + totalSpilloverToEmergencyCents
+        // 5b. Unified Month-End Auto-Sweep (Grocery + Unsettled Variable Bills -> 50/50 Wants / EF)
+        val todayYmd = today.format(ISO_DATE)
+        val autoSweepItems = mutableListOf<AutoSweepItem>()
+        var autoSweepToWantsCents = 0L
+        var autoSweepToEmergencyCents = 0L
+        var autoSweepGroceryLeftoverCents = 0L
+        var autoSweepBillsLeftoverCents = 0L
+
+        if (allExpenses != null && !isBeforeMonthFloor(prevYear, prevMonth) && todayYmd > prevMonthEnd) {
+            val defaultPct = budgetSettings.defaultSpilloverWantsPct.coerceIn(0.0, 100.0)
+            val prevExpenses = scopedAllExpenses.filter {
+                val d = it.expenseDate.take(10)
+                d >= prevMonthStart && d <= prevMonthEnd
+            }
+            val prevIncome = scopedAllIncome.filter {
+                val d = it.incomeDate.take(10)
+                d >= prevMonthStart && d <= prevMonthEnd
+            }
+            val prevVbmMap = variableBillMonths
+                .filter { it.year == prevYear && it.month == prevMonth }
+                .associateBy { it.recurringId }
+
+            val prevVariableBillExpenseIds = mutableSetOf<String>()
+            for (rule in activeVariableBills) {
+                val freq = rule.frequencyType.lowercase(Locale.US)
+                val linked = prevExpenses.filter { exp ->
+                    !exp.useEmergencyFund && (
+                        exp.variableBillId == rule.id ||
+                            exp.recurringId == rule.id ||
+                            (exp.variableBillId.isNullOrBlank() &&
+                                exp.recurringId.isNullOrBlank() &&
+                                resolveUniqueVariableBillForCategory(exp.categoryId, activeVariableBills)?.id == rule.id)
+                        )
+                }
+                val isDue = freq == "monthly" ||
+                    freq == "flexible_monthly" ||
+                    getRecurringOccurrencesInMonth(rule, prevYear, prevMonth).isNotEmpty() ||
+                    linked.isNotEmpty()
+                if (!isDue) continue
+
+                linked.forEach { prevVariableBillExpenseIds.add(it.id) }
+                val isSettled = prevVbmMap[rule.id]?.isSettled == true
+                if (isSettled) continue
+
+                val capCents = max(0L, toCents(rule.amount))
+                val prevActualCents = linked.sumOf { max(0L, toCents(it.amount)) }
+                val leftoverCents = max(0L, capCents - prevActualCents)
+                if (leftoverCents > 0L) {
+                    val pct = rule.spilloverWantsPct.coerceIn(0.0, 100.0)
+                    val toWantsCents = (leftoverCents * (pct / 100.0)).roundToLong()
+                    val toEmergencyCents = leftoverCents - toWantsCents
+                    autoSweepBillsLeftoverCents += leftoverCents
+                    autoSweepToWantsCents += toWantsCents
+                    autoSweepToEmergencyCents += toEmergencyCents
+                    val billLabel = rule.description?.takeIf { it.isNotBlank() }
+                        ?: rule.categories?.name
+                        ?: "Variable Bill"
+                    autoSweepItems.add(
+                        AutoSweepItem(
+                            label = "$billLabel ($prevMonthLabel)",
+                            leftover = fromCents(leftoverCents),
+                            toWants = fromCents(toWantsCents),
+                            toEmergency = fromCents(toEmergencyCents),
+                            kind = "variable_bill"
+                        )
+                    )
+                }
+            }
+
+            var prevDirectGroceryIncomeCents = 0L
+            for (inc in prevIncome) {
+                val alloc = resolveIncomeAllocation(inc)
+                val amountCents = max(0L, toCents(inc.amount))
+                if (alloc == INCOME_ALLOC_GROCERY) {
+                    prevDirectGroceryIncomeCents += amountCents
+                } else if (alloc == INCOME_ALLOC_SPLIT) {
+                    val s = normalizeAllocationSplitsCents(inc.allocationSplits, amountCents)
+                    prevDirectGroceryIncomeCents += s.groceryCents
+                }
+            }
+            val prevGroceryCapCents = groceryBudgetCents + prevDirectGroceryIncomeCents
+            val prevGrocerySpentCents = prevExpenses
+                .filter { exp ->
+                    !exp.useEmergencyFund &&
+                        !prevVariableBillExpenseIds.contains(exp.id) &&
+                        exp.variableBillId.isNullOrBlank() &&
+                        isGroceryBudgetExpense(exp, exp.categories?.name)
+                }
+                .sumOf { max(0L, toCents(it.amount)) }
+            val prevGroceryLeftoverCents = max(0L, prevGroceryCapCents - prevGrocerySpentCents)
+            if (prevGroceryLeftoverCents > 0L) {
+                val toWantsCents = (prevGroceryLeftoverCents * (defaultPct / 100.0)).roundToLong()
+                val toEmergencyCents = prevGroceryLeftoverCents - toWantsCents
+                autoSweepGroceryLeftoverCents = prevGroceryLeftoverCents
+                autoSweepToWantsCents += toWantsCents
+                autoSweepToEmergencyCents += toEmergencyCents
+                autoSweepItems.add(
+                    AutoSweepItem(
+                        label = "Grocery Leftover ($prevMonthLabel)",
+                        leftover = fromCents(prevGroceryLeftoverCents),
+                        toWants = fromCents(toWantsCents),
+                        toEmergency = fromCents(toEmergencyCents),
+                        kind = "grocery"
+                    )
+                )
+            }
+        }
+
+        val priorMonthAutoSweep = PriorMonthAutoSweep(
+            total = fromCents(autoSweepToWantsCents + autoSweepToEmergencyCents),
+            toWants = fromCents(autoSweepToWantsCents),
+            toEmergency = fromCents(autoSweepToEmergencyCents),
+            groceryLeftover = fromCents(autoSweepGroceryLeftoverCents),
+            billsLeftover = fromCents(autoSweepBillsLeftoverCents),
+            items = autoSweepItems
+        )
+
+        val emergencyAllocationCents =
+            baseEmergencyAllocationCents + totalSpilloverToEmergencyCents + autoSweepToEmergencyCents
         val effectiveEmergencyBalanceCents =
-            toCents(budgetSettings.emergencyCurrentBalance) + allTimeDirectEmergencyIncomeCents
+            toCents(budgetSettings.emergencyCurrentBalance) +
+                allTimeDirectEmergencyIncomeCents -
+                allTimeEmergencyFundSpentCents
 
         val baseEmergencyAllocation = fromCents(baseEmergencyAllocationCents)
         val totalSpilloverToEmergency = fromCents(totalSpilloverToEmergencyCents)
@@ -1173,11 +1547,25 @@ object FinanceMath {
                 BudgetBreakdownItem(label = "Bill Savings Spillover", amount = totalSpilloverToEmergency, kind = "spillover")
             )
         }
+        if (autoSweepToEmergencyCents > 0L) {
+            emergencyBreakdown.add(
+                BudgetBreakdownItem(
+                    label = "Prior-Month Auto-Sweep ($prevMonthLabel)",
+                    amount = fromCents(autoSweepToEmergencyCents),
+                    kind = "autosweep"
+                )
+            )
+        }
 
         val baseWantsFromBudgetCents =
             baseAllocatablePoolCents - baseEmergencyAllocationCents - nonEssentialVariableBillsLeftoverCents
         val wantsAllowanceCents =
-            baseWantsFromBudgetCents + totalSpilloverToWantsCents - totalVariableBillOveragesCents - groceryOverageCents + extraWantsIncomeCents
+            baseWantsFromBudgetCents +
+                totalSpilloverToWantsCents -
+                totalVariableBillOveragesCents -
+                groceryOverageCents +
+                extraWantsIncomeCents +
+                autoSweepToWantsCents
 
         val wantsAllowanceBreakdown = mutableListOf(
             BudgetBreakdownItem(label = "Remaining Budget Pool", amount = fromCents(baseWantsFromBudgetCents), kind = "base")
@@ -1188,6 +1576,15 @@ object FinanceMath {
         if (totalSpilloverToWantsCents > 0L) {
             wantsAllowanceBreakdown.add(
                 BudgetBreakdownItem(label = "Bill Savings Spillover", amount = fromCents(totalSpilloverToWantsCents), kind = "spillover")
+            )
+        }
+        if (autoSweepToWantsCents > 0L) {
+            wantsAllowanceBreakdown.add(
+                BudgetBreakdownItem(
+                    label = "Prior-Month Auto-Sweep ($prevMonthLabel)",
+                    amount = fromCents(autoSweepToWantsCents),
+                    kind = "autosweep"
+                )
             )
         }
         if (totalVariableBillOveragesCents > 0L) {
@@ -1226,8 +1623,15 @@ object FinanceMath {
                         isSettledThisMonth = matched.isNotEmpty()
                     )
                 } else {
-                    val matched = scopedExpenses.filter {
-                        it.recurringId == rule.id || it.variableBillId == rule.id
+                    val matched = scopedExpenses.filter { exp ->
+                        !exp.useEmergencyFund && (
+                            exp.variableBillId == rule.id ||
+                                exp.recurringId == rule.id ||
+                                (rule.isVariableBill &&
+                                    exp.variableBillId.isNullOrBlank() &&
+                                    exp.recurringId.isNullOrBlank() &&
+                                    resolveUniqueVariableBillForCategory(exp.categoryId, activeVariableBills)?.id == rule.id)
+                            )
                     }
                     FlexiblePendingItem(
                         rule = rule,
@@ -1246,8 +1650,22 @@ object FinanceMath {
             otherCashTotal = fromCents(otherCashTotalCents),
             otherCashItems = otherCashItems,
             extraWantsIncome = fromCents(extraWantsIncomeCents),
+            extraGroceryIncome = fromCents(extraGroceryIncomeCents),
+            effectiveGroceryBudget = fromCents(effectiveGroceryBudgetCents),
+            directGroceryItems = directGroceryItems,
+            monthDirectEmergencyIncome = fromCents(monthDirectEmergencyIncomeCents),
+            monthDirectSinkingIncome = fromCents(monthDirectSinkingIncomeCents),
+            savedForNextMonth = fromCents(savedForNextMonthCents),
+            priorMonthCarryover = fromCents(priorMonthCarryoverCents),
+            extraAllocationsTotal = fromCents(extraAllocationsTotalCents),
+            extraAllocationItems = extraAllocationItems,
+            priorMonthAutoSweep = priorMonthAutoSweep,
             allTimeDirectEmergencyIncome = fromCents(allTimeDirectEmergencyIncomeCents),
+            monthEmergencyFundSpent = fromCents(monthEmergencyFundSpentCents),
+            allTimeEmergencyFundSpent = fromCents(allTimeEmergencyFundSpentCents),
+            emergencyFundSpentItems = emergencyFundSpentItems,
             effectiveEmergencyBalance = fromCents(effectiveEmergencyBalanceCents),
+            wantsCategoryBreakdown = wantsCategoryBreakdown,
             committedEssentials = fromCents(committedEssentialsCents),
             essentialRecurringUnposted = fromCents(essentialRecurringUnpostedCents),
             essentialVariableBillsReserved = fromCents(essentialVariableBillsReservedCents),

@@ -90,11 +90,22 @@ data class Expense(
     @SerialName("recurring_id") val recurringId: String? = null,
     @SerialName("expense_class") val expenseClass: String? = null,
     @SerialName("variable_bill_id") val variableBillId: String? = null,
+    @SerialName("use_emergency_fund") val useEmergencyFund: Boolean = false,
     @SerialName("created_at") val createdAt: String? = null,
     val wallets: WalletSummaryRef? = null,
     val categories: CategorySummaryRef? = null,
     @SerialName("payment_methods") val paymentMethods: PaymentMethodSummaryRef? = null,
     @Transient val isProjected: Boolean = false
+)
+
+@Serializable
+data class IncomeAllocationSplits(
+    val wants: Double = 0.0,
+    val grocery: Double = 0.0,
+    val emergency: Double = 0.0,
+    val sinking: Double = 0.0,
+    @SerialName("sinking_fund_id") val sinkingFundId: String? = null,
+    @SerialName("next_month") val nextMonth: Double = 0.0
 )
 
 @Serializable
@@ -108,6 +119,7 @@ data class Income(
     @SerialName("recurring_id") val recurringId: String? = null,
     @SerialName("budget_allocation") val budgetAllocation: String? = null,
     @SerialName("sinking_fund_id") val sinkingFundId: String? = null,
+    @SerialName("allocation_splits") val allocationSplits: IncomeAllocationSplits? = null,
     @SerialName("created_at") val createdAt: String? = null,
     val wallets: WalletSummaryRef? = null,
     @Transient val isProjected: Boolean = false
@@ -216,7 +228,8 @@ data class ExpenseInsert(
     @SerialName("is_recurring") val isRecurring: Boolean? = null,
     @SerialName("recurring_id") val recurringId: String? = null,
     @SerialName("expense_class") val expenseClass: String? = null,
-    @SerialName("variable_bill_id") val variableBillId: String? = null
+    @SerialName("variable_bill_id") val variableBillId: String? = null,
+    @SerialName("use_emergency_fund") val useEmergencyFund: Boolean = false
 )
 
 @Serializable
@@ -228,7 +241,8 @@ data class ExpenseUpdate(
     val description: String? = null,
     @SerialName("expense_date") val expenseDate: String,
     @SerialName("expense_class") val expenseClass: String? = null,
-    @SerialName("variable_bill_id") val variableBillId: String? = null
+    @SerialName("variable_bill_id") val variableBillId: String? = null,
+    @SerialName("use_emergency_fund") val useEmergencyFund: Boolean = false
 )
 
 @Serializable
@@ -240,7 +254,8 @@ data class IncomeInsert(
     @SerialName("income_date") val incomeDate: String,
     @SerialName("recurring_id") val recurringId: String? = null,
     @SerialName("budget_allocation") val budgetAllocation: String? = null,
-    @SerialName("sinking_fund_id") val sinkingFundId: String? = null
+    @SerialName("sinking_fund_id") val sinkingFundId: String? = null,
+    @SerialName("allocation_splits") val allocationSplits: IncomeAllocationSplits? = null
 )
 
 @Serializable
@@ -251,7 +266,8 @@ data class IncomeUpdate(
     @SerialName("income_date") val incomeDate: String,
     @SerialName("recurring_id") val recurringId: String? = null,
     @SerialName("budget_allocation") val budgetAllocation: String? = null,
-    @SerialName("sinking_fund_id") val sinkingFundId: String? = null
+    @SerialName("sinking_fund_id") val sinkingFundId: String? = null,
+    @SerialName("allocation_splits") val allocationSplits: IncomeAllocationSplits? = null
 )
 
 @Serializable
@@ -460,7 +476,47 @@ data class BudgetBreakdownItem(
 data class OtherCashItem(
     val label: String,
     val amount: Double,
+    val date: String = "",
+    val id: String? = null
+)
+
+data class ExtraAllocationItem(
+    val id: String? = null,
+    val label: String,
+    val amount: Double,
+    val target: String,
     val date: String = ""
+)
+
+data class AutoSweepItem(
+    val label: String,
+    val leftover: Double,
+    val toWants: Double,
+    val toEmergency: Double,
+    val kind: String = ""
+)
+
+data class PriorMonthAutoSweep(
+    val total: Double = 0.0,
+    val toWants: Double = 0.0,
+    val toEmergency: Double = 0.0,
+    val groceryLeftover: Double = 0.0,
+    val billsLeftover: Double = 0.0,
+    val items: List<AutoSweepItem> = emptyList()
+)
+
+data class EmergencyFundSpentItem(
+    val id: String? = null,
+    val label: String,
+    val categoryName: String = "",
+    val amount: Double,
+    val date: String = ""
+)
+
+data class WantsCategoryItem(
+    val categoryName: String,
+    val amount: Double,
+    val count: Int
 )
 
 data class SinkingFundContribution(
@@ -493,8 +549,22 @@ data class BudgetPlanSummary(
     val otherCashTotal: Double = 0.0,
     val otherCashItems: List<OtherCashItem> = emptyList(),
     val extraWantsIncome: Double = 0.0,
+    val extraGroceryIncome: Double = 0.0,
+    val effectiveGroceryBudget: Double = 0.0,
+    val directGroceryItems: List<BudgetBreakdownItem> = emptyList(),
+    val monthDirectEmergencyIncome: Double = 0.0,
+    val monthDirectSinkingIncome: Double = 0.0,
+    val savedForNextMonth: Double = 0.0,
+    val priorMonthCarryover: Double = 0.0,
+    val extraAllocationsTotal: Double = 0.0,
+    val extraAllocationItems: List<ExtraAllocationItem> = emptyList(),
+    val priorMonthAutoSweep: PriorMonthAutoSweep = PriorMonthAutoSweep(),
     val allTimeDirectEmergencyIncome: Double = 0.0,
+    val monthEmergencyFundSpent: Double = 0.0,
+    val allTimeEmergencyFundSpent: Double = 0.0,
+    val emergencyFundSpentItems: List<EmergencyFundSpentItem> = emptyList(),
     val effectiveEmergencyBalance: Double = 0.0,
+    val wantsCategoryBreakdown: List<WantsCategoryItem> = emptyList(),
     val committedEssentials: Double,
     val essentialRecurringUnposted: Double,
     val essentialVariableBillsReserved: Double,

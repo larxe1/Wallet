@@ -1,10 +1,11 @@
-import React, { useState, useEffect, useId } from 'react';
+import React, { useState, useEffect, useId, useMemo } from 'react';
 import { format } from 'date-fns';
 import { motion, AnimatePresence } from 'motion/react';
 import { X, Calculator, Layers, ShieldCheck, Sparkles, AlertTriangle, Gauge } from 'lucide-react';
 import { parseLocalDate } from '../utils/format';
 import { getPrimaryWalletId } from '../utils/ledgerStart';
 import {
+  isGroceryCategory,
   isLinkedRecurringExpense,
   resolveExpenseClass,
   resolveRecurringExpenseClass,
@@ -31,6 +32,7 @@ const ExpenseForm = ({
   const methodFieldId = `expense-method-${uid}`;
   const dateFieldId = `expense-date-${uid}`;
   const variableBillFieldId = `expense-varbill-${uid}`;
+  const efSwitchId = `expense-ef-${uid}`;
   const installmentSwitchId = `expense-installment-${uid}`;
   const installmentMonthsId = `expense-months-${uid}`;
 
@@ -43,16 +45,44 @@ const ExpenseForm = ({
   const [date, setDate] = useState(format(new Date(), 'yyyy-MM-dd'));
   const [expenseClass, setExpenseClass] = useState('non_essential');
   const [variableBillId, setVariableBillId] = useState('');
+  const [variableBillManuallySet, setVariableBillManuallySet] = useState(false);
+  const [useEmergencyFund, setUseEmergencyFund] = useState(false);
   const [isInstallment, setIsInstallment] = useState(false);
   const [installmentMonths, setInstallmentMonths] = useState(2);
   const [showCalc, setShowCalc] = useState(false);
 
+  const activeVariableBills = useMemo(
+    () =>
+      (variableBills || []).filter(
+        (b) => b.is_active !== false && (!b.type || b.type === 'expense'),
+      ),
+    [variableBills],
+  );
+
+  const matchingCategoryBills = useMemo(
+    () =>
+      categoryId
+        ? activeVariableBills.filter(
+            (b) => (b.category_id ?? b.categoryId) === categoryId,
+          )
+        : [],
+    [activeVariableBills, categoryId],
+  );
+
+  const selectedCategory = useMemo(
+    () => categories.find((c) => c.id === categoryId) || null,
+    [categories, categoryId],
+  );
+
   const selectedBill = variableBillId
-    ? variableBills.find((b) => b.id === variableBillId) || null
+    ? activeVariableBills.find((b) => b.id === variableBillId) ||
+      variableBills.find((b) => b.id === variableBillId) ||
+      null
     : null;
   const isLinkedToRecurringRule = Boolean(expense?.is_recurring || expense?.recurring_id);
-  const isLinkedRecurring = isLinkedToRecurringRule || Boolean(variableBillId);
+  const isLinkedRecurring = !useEmergencyFund && (isLinkedToRecurringRule || Boolean(variableBillId));
   const effectiveExpenseClass = (() => {
+    if (useEmergencyFund) return 'non_essential';
     if (variableBillId) {
       if (selectedBill) {
         return resolveRecurringExpenseClass(selectedBill);
@@ -66,6 +96,24 @@ const ExpenseForm = ({
       return expenseClass;
     }
     return 'non_essential';
+  })();
+
+  const routingHint = (() => {
+    if (useEmergencyFund) {
+      return "Deducts from your Emergency Fund (won't affect Wants or Grocery)";
+    }
+    if (variableBillId) {
+      const billName =
+        selectedBill?.description || selectedBill?.categories?.name || 'Variable Bill';
+      return `Counts toward Variable Bill: ${billName}`;
+    }
+    if (isGroceryCategory(selectedCategory?.name)) {
+      return 'Counts toward your Grocery Budget';
+    }
+    if (isLinkedToRecurringRule && effectiveExpenseClass === 'essential') {
+      return 'Counts toward Essential Commitments (Recurring)';
+    }
+    return 'Counts toward Wants Allowance';
   })();
 
   useEffect(() => {
@@ -95,15 +143,25 @@ const ExpenseForm = ({
           ? resolveExpenseClass(expense.expense_class, cat?.name || expense.categories?.name)
           : 'non_essential',
       );
-      setVariableBillId(expense.variable_bill_id || '');
+      const efFlag = Boolean(expense.use_emergency_fund);
+      setUseEmergencyFund(efFlag);
+      const existingBillId = efFlag ? '' : expense.variable_bill_id || '';
+      setVariableBillId(existingBillId);
+      setVariableBillManuallySet(Boolean(existingBillId));
       setIsInstallment(false);
       setInstallmentMonths(2);
     } else {
       const firstCat = categories.length > 0 ? categories[0] : null;
+      const initialCatId = firstCat?.id || '';
+      const initialMatches = initialCatId
+        ? activeVariableBills.filter(
+            (b) => (b.category_id ?? b.categoryId) === initialCatId,
+          )
+        : [];
       setAmount('');
       setDescription('');
       setWalletId(getPrimaryWalletId(wallets) || '');
-      setCategoryId(firstCat?.id || '');
+      setCategoryId(initialCatId);
       setPaymentMethodId(paymentMethods.length > 0 ? paymentMethods[0].id : '');
       setDate(
         defaultDate
@@ -111,13 +169,15 @@ const ExpenseForm = ({
           : format(new Date(), 'yyyy-MM-dd'),
       );
       setExpenseClass('non_essential');
-      setVariableBillId('');
+      setUseEmergencyFund(false);
+      setVariableBillId(initialMatches.length === 1 ? initialMatches[0].id : '');
+      setVariableBillManuallySet(false);
       setIsInstallment(false);
       setInstallmentMonths(2);
     }
     setWalletError('');
     setShowCalc(false);
-  }, [expense, wallets, categories, paymentMethods, defaultDate, isOpen]);
+  }, [expense, wallets, categories, paymentMethods, activeVariableBills, defaultDate, isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -132,10 +192,41 @@ const ExpenseForm = ({
 
   const handleCategoryChange = (nextCatId) => {
     setCategoryId(nextCatId);
+    if (!expense && !variableBillManuallySet && !useEmergencyFund) {
+      const matches = activeVariableBills.filter(
+        (b) => (b.category_id ?? b.categoryId) === nextCatId,
+      );
+      if (matches.length === 1) {
+        setVariableBillId(matches[0].id);
+      } else {
+        setVariableBillId('');
+      }
+    }
   };
 
   const handleVariableBillChange = (nextBillId) => {
+    setVariableBillManuallySet(true);
     setVariableBillId(nextBillId);
+    if (nextBillId) {
+      setUseEmergencyFund(false);
+      const matched = activeVariableBills.find((b) => b.id === nextBillId);
+      const billCatId = matched?.category_id ?? matched?.categoryId;
+      if (billCatId) {
+        setCategoryId(billCatId);
+      }
+    }
+  };
+
+  const handleToggleEmergencyFund = () => {
+    setUseEmergencyFund((prev) => {
+      const next = !prev;
+      if (next) {
+        setVariableBillId('');
+      } else if (!expense && !variableBillManuallySet && matchingCategoryBills.length === 1) {
+        setVariableBillId(matchingCategoryBills[0].id);
+      }
+      return next;
+    });
   };
 
   const handleSubmit = (e) => {
@@ -160,7 +251,8 @@ const ExpenseForm = ({
       payment_method_id: paymentMethodId,
       expense_date: date,
       expense_class: effectiveExpenseClass,
-      variable_bill_id: variableBillId || null,
+      variable_bill_id: useEmergencyFund ? null : variableBillId || null,
+      use_emergency_fund: useEmergencyFund,
       is_installment: isInstallment,
       installment_months: isInstallment ? parseInt(installmentMonths, 10) || 2 : 1,
     });
@@ -284,7 +376,122 @@ const ExpenseForm = ({
                     </option>
                   ))}
                 </select>
+
+                {matchingCategoryBills.length >= 2 && !useEmergencyFund && (
+                  <div
+                    role="group"
+                    aria-label="Link to Variable Bill"
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      alignItems: 'center',
+                      gap: '6px',
+                      marginTop: '6px',
+                    }}
+                  >
+                    <span
+                      style={{
+                        fontSize: '0.74rem',
+                        fontWeight: 600,
+                        color: 'var(--text-secondary, #98B3AA)',
+                      }}
+                    >
+                      Link to Bill:
+                    </span>
+                    {matchingCategoryBills.map((bill) => {
+                      const active = variableBillId === bill.id;
+                      return (
+                        <button
+                          key={bill.id}
+                          type="button"
+                          onClick={() => handleVariableBillChange(bill.id)}
+                          style={{
+                            padding: '4px 10px',
+                            borderRadius: '999px',
+                            fontSize: '0.74rem',
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                            border: active
+                              ? '1px solid #28C991'
+                              : '1px solid rgba(255, 255, 255, 0.12)',
+                            background: active
+                              ? 'rgba(40, 201, 145, 0.18)'
+                              : 'var(--bg-canvas, #09110F)',
+                            color: active ? '#35D49A' : 'var(--text-secondary, #98B3AA)',
+                          }}
+                        >
+                          {bill.description || bill.categories?.name || 'Bill'}
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      onClick={() => handleVariableBillChange('')}
+                      style={{
+                        padding: '4px 10px',
+                        borderRadius: '999px',
+                        fontSize: '0.74rem',
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                        border: !variableBillId
+                          ? '1px solid rgba(255, 255, 255, 0.28)'
+                          : '1px solid rgba(255, 255, 255, 0.1)',
+                        background: !variableBillId
+                          ? 'rgba(255, 255, 255, 0.08)'
+                          : 'var(--bg-canvas, #09110F)',
+                        color: !variableBillId
+                          ? 'var(--text-primary, #EEF6F1)'
+                          : 'var(--text-secondary, #98B3AA)',
+                      }}
+                    >
+                      None
+                    </button>
+                  </div>
+                )}
               </div>
+
+              <div className="ww-installment-card">
+                <div className="ww-installment-header">
+                  <div className="ww-installment-label-wrap">
+                    <ShieldCheck
+                      size={15}
+                      strokeWidth={2.2}
+                      style={{ color: '#B4A8FC' }}
+                      aria-hidden="true"
+                    />
+                    <label htmlFor={efSwitchId} className="ww-installment-label">
+                      Paid from Emergency Fund
+                    </label>
+                  </div>
+
+                  <button
+                    id={efSwitchId}
+                    type="button"
+                    role="switch"
+                    aria-checked={useEmergencyFund}
+                    className={`ww-switch ${useEmergencyFund ? 'active' : ''}`}
+                    onClick={handleToggleEmergencyFund}
+                  >
+                    <motion.span
+                      className="ww-switch-thumb"
+                      layout
+                      transition={{ type: 'spring', stiffness: 520, damping: 34 }}
+                    />
+                  </button>
+                </div>
+              </div>
+
+              <p
+                role="status"
+                style={{
+                  margin: 0,
+                  fontSize: '0.76rem',
+                  fontWeight: 600,
+                  color: useEmergencyFund ? '#B4A8FC' : 'var(--text-secondary, #98B3AA)',
+                }}
+              >
+                {routingHint}
+              </p>
 
               {isLinkedRecurring && (
                 <div className="ww-field">
@@ -313,7 +520,7 @@ const ExpenseForm = ({
                 </div>
               )}
 
-              {variableBills.length > 0 && (
+              {activeVariableBills.length > 0 && (
                 <div className="ww-field">
                   <label htmlFor={variableBillFieldId}>
                     <Gauge size={13} className="ww-inline-icon" aria-hidden="true" /> Counts toward
@@ -322,10 +529,11 @@ const ExpenseForm = ({
                   <select
                     id={variableBillFieldId}
                     value={variableBillId}
+                    disabled={useEmergencyFund}
                     onChange={(e) => handleVariableBillChange(e.target.value)}
                   >
                     <option value="">None (regular expense)</option>
-                    {variableBills.map((vb) => (
+                    {activeVariableBills.map((vb) => (
                       <option key={vb.id} value={vb.id}>
                         {vb.description || vb.categories?.name || 'Variable Bill'}
                       </option>

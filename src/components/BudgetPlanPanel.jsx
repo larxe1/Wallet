@@ -55,6 +55,7 @@ export default function BudgetPlanPanel({
   onDeleteSinkingFund,
   onToggleVariableBillSettled,
   onLogFlexibleRecurring,
+  onAssignIncome,
 }) {
   const [editingEmergency, setEditingEmergency] = useState(false);
   const [emergencyDraft, setEmergencyDraft] = useState({
@@ -91,9 +92,18 @@ export default function BudgetPlanPanel({
     rowClass = '',
     items = [],
     popoverTitle,
+    secondaryTitle,
+    secondaryItems = [],
   }) => {
-    const hasItems = Array.isArray(items) && items.length > 0;
+    const hasPrimary = Array.isArray(items) && items.length > 0;
+    const hasSecondary = Array.isArray(secondaryItems) && secondaryItems.length > 0;
+    const hasItems = hasPrimary || hasSecondary;
     const isOpen = activePopoverKey === keyId && hasItems;
+
+    const formatPopoverAmt = (amt) => {
+      const n = Number(amt) || 0;
+      return n < 0 ? `-${fmt(Math.abs(n))}` : fmt(n);
+    };
 
     return (
       <div
@@ -118,15 +128,44 @@ export default function BudgetPlanPanel({
 
         {isOpen && (
           <div className="bp-wf-popover" role="tooltip">
-            <div className="bp-wf-popover-title">{popoverTitle || label}</div>
-            <ul className="bp-wf-popover-list">
-              {items.map((item, idx) => (
-                <li key={`${keyId}-${idx}`} className="bp-wf-popover-item">
-                  <span className="bp-wf-popover-name">{item.label}</span>
-                  <span className="bp-wf-popover-amt tabular-nums">{fmt(item.amount)}</span>
-                </li>
-              ))}
-            </ul>
+            {hasPrimary && (
+              <>
+                <div className="bp-wf-popover-title">{popoverTitle || label}</div>
+                <ul className="bp-wf-popover-list">
+                  {items.map((item, idx) => (
+                    <li key={`${keyId}-${idx}`} className="bp-wf-popover-item">
+                      <span className="bp-wf-popover-name">{item.label}</span>
+                      <span
+                        className={`bp-wf-popover-amt tabular-nums ${
+                          Number(item.amount) < 0 ? 'is-danger' : ''
+                        }`}
+                      >
+                        {formatPopoverAmt(item.amount)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+            {hasSecondary && (
+              <div className={hasPrimary ? 'bp-wf-popover-section' : ''}>
+                <div className="bp-wf-popover-title">{secondaryTitle || 'Summary'}</div>
+                <ul className="bp-wf-popover-list">
+                  {secondaryItems.map((item, idx) => (
+                    <li key={`${keyId}-sec-${idx}`} className="bp-wf-popover-item">
+                      <span className="bp-wf-popover-name">{item.label}</span>
+                      <span
+                        className={`bp-wf-popover-amt tabular-nums ${
+                          Number(item.amount) < 0 ? 'is-danger' : ''
+                        }`}
+                      >
+                        {formatPopoverAmt(item.amount)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -254,13 +293,25 @@ export default function BudgetPlanPanel({
 
   const wantsNegative = plan.wantsLeftMonth < 0;
   const groceryBudget = Number(plan.groceryBudget ?? budgetSettings?.grocery_budget ?? 8000);
+  const extraGroceryIncome = Number(plan.extraGroceryIncome ?? 0);
+  const effectiveGroceryBudget = Number(
+    plan.effectiveGroceryBudget ?? groceryBudget + extraGroceryIncome,
+  );
   const grocerySpent = Number(plan.grocerySpent ?? 0);
-  const groceryRemaining = Number(plan.groceryRemaining ?? groceryBudget - grocerySpent);
-  const groceryOverage = Number(plan.groceryOverage ?? Math.max(0, grocerySpent - groceryBudget));
-  const grocerySubtext =
+  const groceryRemaining = Number(
+    plan.groceryRemaining ?? effectiveGroceryBudget - grocerySpent,
+  );
+  const groceryOverage = Number(
+    plan.groceryOverage ?? Math.max(0, grocerySpent - effectiveGroceryBudget),
+  );
+  const groceryStatusText =
     groceryOverage > 0
       ? `${fmt(grocerySpent)} spent · ${fmt(groceryOverage)} over → Wants`
       : `${fmt(grocerySpent)} spent · ${fmt(Math.max(0, groceryRemaining))} left`;
+  const grocerySubtext =
+    extraGroceryIncome > 0
+      ? `Base ${fmt(groceryBudget)} + ${fmt(extraGroceryIncome)} extra = ${fmt(effectiveGroceryBudget)} · ${groceryStatusText}`
+      : groceryStatusText;
 
   const baseWantsBreakdown = Array.isArray(plan.wantsAllowanceBreakdown)
     ? plan.wantsAllowanceBreakdown
@@ -278,12 +329,65 @@ export default function BudgetPlanPanel({
         ]
       : baseWantsBreakdown;
 
+  const wantsCategories = Array.isArray(plan.wantsCategoryBreakdown)
+    ? plan.wantsCategoryBreakdown
+    : [];
+  const wantsCategoryPopoverItems = wantsCategories.map((c) => ({
+    label: `${c.categoryName} (${c.count})`,
+    amount: c.amount,
+  }));
+  const wantsCategoryNote =
+    wantsCategories.length > 0
+      ? `Categories: ${wantsCategories
+          .slice(0, 3)
+          .map((c) => c.categoryName)
+          .join(', ')}${wantsCategories.length > 3 ? ` +${wantsCategories.length - 3} more` : ''}`
+      : undefined;
+
   const emergencyTarget = Number(budgetSettings?.emergency_target) || 0;
   const emergencyBalance = Number(
     plan.effectiveEmergencyBalance ?? budgetSettings?.emergency_current_balance ?? 0,
   );
   const emergencyPctProgress =
     emergencyTarget > 0 ? Math.min(100, Math.round((emergencyBalance / emergencyTarget) * 100)) : 0;
+  const monthDirectEmergency = Number(plan.monthDirectEmergencyIncome ?? 0);
+  const monthEmergencyAdded = (Number(plan.emergencyAllocation) || 0) + monthDirectEmergency;
+  const monthEmergencySpent = Number(plan.monthEmergencyFundSpent ?? 0);
+  const efNoteParts = [`Current EF: ${fmt(emergencyBalance)}`];
+  if (emergencyTarget > 0) {
+    efNoteParts.push(`${emergencyPctProgress}% of ${fmt(emergencyTarget)}`);
+  }
+  if (monthEmergencyAdded > 0) {
+    efNoteParts.push(`+${fmt(monthEmergencyAdded)} this month`);
+  }
+  if (monthEmergencySpent > 0) {
+    efNoteParts.push(`-${fmt(monthEmergencySpent)} used this month`);
+  }
+  const emergencySubtext = efNoteParts.join(' · ');
+  const emergencySpentItems = Array.isArray(plan.emergencyFundSpentItems)
+    ? plan.emergencyFundSpentItems
+    : [];
+
+  const autoSweep = plan.priorMonthAutoSweep;
+  const extraAllocationItems = Array.isArray(plan.extraAllocationItems)
+    ? plan.extraAllocationItems
+    : [];
+  const otherCashItems = Array.isArray(plan.otherCashItems) ? plan.otherCashItems : [];
+  const hasExtraOrWindfall =
+    Number(plan.extraAllocationsTotal || 0) > 0 ||
+    Number(plan.otherCashTotal || 0) > 0 ||
+    extraAllocationItems.length > 0 ||
+    otherCashItems.length > 0;
+  const extraAndWindfallTotal =
+    (Number(plan.extraAllocationsTotal) || 0) + (Number(plan.otherCashTotal) || 0);
+
+  const TARGET_BADGE_MAP = {
+    wants: { label: 'Wants', cls: 'is-wants' },
+    grocery: { label: 'Grocery', cls: 'is-grocery' },
+    emergency: { label: 'Emergency', cls: 'is-emergency' },
+    sinking: { label: 'Sinking Fund', cls: 'is-sinking' },
+    next_month: { label: 'Next Month', cls: 'is-next-month' },
+  };
   const grocerySliderVal = Math.min(
     30000,
     Math.max(0, Number(emergencyDraft.grocery_budget) || 0),
@@ -425,6 +529,8 @@ export default function BudgetPlanPanel({
               valueClass: groceryOverage > 0 ? 'is-danger' : 'is-deduct',
               items: plan.groceryBreakdown || [],
               popoverTitle: 'Grocery Budget',
+              secondaryTitle: extraGroceryIncome > 0 ? 'Extra Grocery Income' : undefined,
+              secondaryItems: extraGroceryIncome > 0 ? plan.directGroceryItems || [] : [],
             })}
 
             <div className="bp-wf-row is-subtotal">
@@ -439,21 +545,53 @@ export default function BudgetPlanPanel({
                   ? 'Fixed'
                   : `${Number(budgetSettings?.emergency_value ?? 20)}%`
               })`,
+              note: emergencySubtext,
+              noteClass: monthEmergencySpent > 0 ? 'is-violet' : '',
               value: `-${fmt(plan.emergencyAllocation)}`,
               valueClass: 'is-violet',
               items: [
                 ...(plan.emergencyBreakdown || []),
+                { label: 'Current EF Balance', amount: emergencyBalance },
                 ...(emergencyTarget > 0
                   ? [
                       {
-                        label: `Saved (${emergencyPctProgress}% of ${fmt(emergencyTarget)})`,
-                        amount: emergencyBalance,
+                        label: `Target (${emergencyPctProgress}% funded)`,
+                        amount: emergencyTarget,
                       },
                     ]
                   : []),
+                ...(monthDirectEmergency > 0
+                  ? [{ label: '+ Direct EF Income (this month)', amount: monthDirectEmergency }]
+                  : []),
               ],
               popoverTitle: 'Emergency Fund',
+              secondaryTitle: monthEmergencySpent > 0 ? 'EF Used This Month' : undefined,
+              secondaryItems:
+                monthEmergencySpent > 0
+                  ? emergencySpentItems.length > 0
+                    ? emergencySpentItems.map((it) => ({
+                        label: `${it.label || 'EF Expense'}${
+                          it.categoryName ? ` (${it.categoryName})` : ''
+                        }`,
+                        amount: -Math.abs(Number(it.amount) || 0),
+                      }))
+                    : [{ label: 'EF Used This Month', amount: -monthEmergencySpent }]
+                  : [],
             })}
+
+            {autoSweep?.total > 0 &&
+              renderBudgetRow({
+                keyId: 'prior-autosweep',
+                label: '+ Prior-Month Auto-Sweep',
+                note: `+${fmt(autoSweep.toWants)} Wants · +${fmt(autoSweep.toEmergency)} Emergency`,
+                value: `+${fmt(autoSweep.total)}`,
+                valueClass: 'is-income',
+                items: (autoSweep.items || []).map((it) => ({
+                  label: `${it.label} (+${fmt(it.toWants)} Wants / +${fmt(it.toEmergency)} EF)`,
+                  amount: it.leftover,
+                })),
+                popoverTitle: 'Prior-Month Auto-Sweep',
+              })}
 
             {renderBudgetRow({
               keyId: 'wants-allowance',
@@ -471,10 +609,13 @@ export default function BudgetPlanPanel({
             {renderBudgetRow({
               keyId: 'wants-spent',
               label: '- Wants & Subscriptions',
+              note: wantsCategoryNote,
               value: `-${fmt(plan.wantsCommittedAndSpent)}`,
               valueClass: 'is-deduct',
               items: plan.wantsSpentBreakdown,
               popoverTitle: 'Wants & Subscriptions',
+              secondaryTitle: 'Categories in Wants',
+              secondaryItems: wantsCategoryPopoverItems,
             })}
 
             <div className="bp-wf-row is-total">
@@ -485,16 +626,6 @@ export default function BudgetPlanPanel({
                 {fmt(plan.wantsLeftMonth)}
               </span>
             </div>
-
-            {plan.otherCashTotal > 0 &&
-              renderBudgetRow({
-                keyId: 'other-cash',
-                label: 'Other Cash (Not in Budget)',
-                value: fmt(plan.otherCashTotal),
-                rowClass: 'is-other-cash',
-                items: plan.otherCashItems,
-                popoverTitle: 'Other Cash (Excluded from Budget)',
-              })}
           </div>
 
           {editingEmergency && (
@@ -691,6 +822,86 @@ export default function BudgetPlanPanel({
           )}
         </article>
       </div>
+
+      {/* Separate Extra & Windfall Income Panel */}
+      {hasExtraOrWindfall && (
+        <article className="surface-card bp-windfall-card" aria-label="Extra and windfall income">
+          <div className="bp-card-header">
+            <div className="bp-card-title-group">
+              <span className="bp-icon-badge bp-icon-badge--emerald" aria-hidden="true">
+                <Sparkles size={16} />
+              </span>
+              <div>
+                <h2 className="bp-card-title">Extra &amp; Windfall Income</h2>
+                <p className="bp-card-sub">
+                  Tracked separately — does not shift your base monthly percentages
+                </p>
+              </div>
+            </div>
+            <span className="bp-windfall-total tabular-nums">
+              +{fmt(extraAndWindfallTotal)}
+            </span>
+          </div>
+
+          <div className="bp-windfall-list">
+            {extraAllocationItems.map((item, idx) => {
+              const badge = TARGET_BADGE_MAP[item.target] || {
+                label: item.target || 'Extra',
+                cls: 'is-wants',
+              };
+              return (
+                <div key={`extra-${item.id || idx}-${item.target}`} className="bp-windfall-row">
+                  <div className="bp-windfall-meta">
+                    <span className="bp-windfall-name">{item.label || 'Extra Income'}</span>
+                    <div className="bp-windfall-tags">
+                      <span className={`bp-windfall-pill ${badge.cls}`}>{badge.label}</span>
+                      {item.date && (
+                        <span className="bp-windfall-date">
+                          {formatDate(item.date, 'MMM d')}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <span className="bp-windfall-amt tabular-nums">+{fmt(item.amount)}</span>
+                </div>
+              );
+            })}
+
+            {otherCashItems.map((item, idx) => (
+              <div
+                key={`unassigned-${item.id || idx}`}
+                className="bp-windfall-row is-unassigned"
+              >
+                <div className="bp-windfall-meta">
+                  <span className="bp-windfall-name">{item.label || 'Unassigned Income'}</span>
+                  <div className="bp-windfall-tags">
+                    <span className="bp-windfall-pill is-unassigned">Unassigned</span>
+                    {item.date && (
+                      <span className="bp-windfall-date">
+                        {formatDate(item.date, 'MMM d')}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className="bp-windfall-right">
+                  <span className="bp-windfall-amt is-muted tabular-nums">
+                    +{fmt(item.amount)}
+                  </span>
+                  {item.id && (
+                    <button
+                      type="button"
+                      className="bp-assign-btn"
+                      onClick={() => onAssignIncome?.(item.id)}
+                    >
+                      Assign
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </article>
+      )}
 
       {/* Variable Bills + Sinking Funds + Flexible Monthly */}
       <div className="bp-bottom-grid">

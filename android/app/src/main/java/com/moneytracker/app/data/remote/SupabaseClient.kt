@@ -113,6 +113,33 @@ class SupabaseClient(
     // --- Internal legacy payloads for pre-migration write resilience ---
 
     @Serializable
+    private data class V21ExpenseInsert(
+        @SerialName("user_id") val userId: String,
+        @SerialName("wallet_id") val walletId: String,
+        @SerialName("category_id") val categoryId: String? = null,
+        @SerialName("payment_method_id") val paymentMethodId: String? = null,
+        val amount: Double,
+        val description: String? = null,
+        @SerialName("expense_date") val expenseDate: String,
+        @SerialName("is_recurring") val isRecurring: Boolean? = null,
+        @SerialName("recurring_id") val recurringId: String? = null,
+        @SerialName("expense_class") val expenseClass: String? = null,
+        @SerialName("variable_bill_id") val variableBillId: String? = null
+    )
+
+    @Serializable
+    private data class V21ExpenseUpdate(
+        @SerialName("wallet_id") val walletId: String,
+        @SerialName("category_id") val categoryId: String? = null,
+        @SerialName("payment_method_id") val paymentMethodId: String? = null,
+        val amount: Double,
+        val description: String? = null,
+        @SerialName("expense_date") val expenseDate: String,
+        @SerialName("expense_class") val expenseClass: String? = null,
+        @SerialName("variable_bill_id") val variableBillId: String? = null
+    )
+
+    @Serializable
     private data class LegacyExpenseInsert(
         @SerialName("user_id") val userId: String,
         @SerialName("wallet_id") val walletId: String,
@@ -133,6 +160,29 @@ class SupabaseClient(
         val amount: Double,
         val description: String? = null,
         @SerialName("expense_date") val expenseDate: String
+    )
+
+    @Serializable
+    private data class V21IncomeInsert(
+        @SerialName("user_id") val userId: String,
+        @SerialName("wallet_id") val walletId: String,
+        val amount: Double,
+        val description: String? = null,
+        @SerialName("income_date") val incomeDate: String,
+        @SerialName("recurring_id") val recurringId: String? = null,
+        @SerialName("budget_allocation") val budgetAllocation: String? = null,
+        @SerialName("sinking_fund_id") val sinkingFundId: String? = null
+    )
+
+    @Serializable
+    private data class V21IncomeUpdate(
+        @SerialName("wallet_id") val walletId: String,
+        val amount: Double,
+        val description: String? = null,
+        @SerialName("income_date") val incomeDate: String,
+        @SerialName("recurring_id") val recurringId: String? = null,
+        @SerialName("budget_allocation") val budgetAllocation: String? = null,
+        @SerialName("sinking_fund_id") val sinkingFundId: String? = null
     )
 
     @Serializable
@@ -569,8 +619,45 @@ class SupabaseClient(
                 extractErrorCode(text)
             )
             if (isSchemaMissingException(err)) {
+                if (payloads.any { it.useEmergencyFund }) {
+                    throw SupabaseException(V23_MIGRATION_REQUIRED_ERROR, err.statusCode, err.errorCode)
+                }
+                val v21Payloads = payloads.map {
+                    V21ExpenseInsert(
+                        userId = it.userId,
+                        walletId = it.walletId,
+                        categoryId = it.categoryId,
+                        paymentMethodId = it.paymentMethodId,
+                        amount = it.amount,
+                        description = it.description,
+                        expenseDate = it.expenseDate,
+                        isRecurring = it.isRecurring,
+                        recurringId = it.recurringId,
+                        expenseClass = it.expenseClass,
+                        variableBillId = it.variableBillId
+                    )
+                }
+                val (v21Resp, v21Text) = executeAuthenticated { session ->
+                    httpClient.post("$baseUrl/rest/v1/expenses") {
+                        applySupabaseAuth(session, prefer = "return=representation")
+                        parameter("select", EXPENSE_SELECT)
+                        contentType(ContentType.Application.Json)
+                        setBody(json.encodeToString(v21Payloads))
+                    }
+                }
+                if (v21Resp.status.isSuccess()) {
+                    return json.decodeFromString(v21Text)
+                }
+                val v21Err = SupabaseException(
+                    extractErrorMessage(v21Text, "Failed to add expense"),
+                    v21Resp.status.value,
+                    extractErrorCode(v21Text)
+                )
+                if (!isSchemaMissingException(v21Err)) {
+                    throw v21Err
+                }
                 if (payloads.any { !it.variableBillId.isNullOrBlank() }) {
-                    throw SupabaseException(MIGRATION_REQUIRED_ERROR, err.statusCode, err.errorCode)
+                    throw SupabaseException(MIGRATION_REQUIRED_ERROR, v21Err.statusCode, v21Err.errorCode)
                 }
                 val legacy = payloads.map {
                     LegacyExpenseInsert(
@@ -618,8 +705,44 @@ class SupabaseClient(
                 extractErrorCode(text)
             )
             if (isSchemaMissingException(err)) {
+                if (payload.useEmergencyFund) {
+                    throw SupabaseException(V23_MIGRATION_REQUIRED_ERROR, err.statusCode, err.errorCode)
+                }
+                val v21Payload = V21ExpenseUpdate(
+                    walletId = payload.walletId,
+                    categoryId = payload.categoryId,
+                    paymentMethodId = payload.paymentMethodId,
+                    amount = payload.amount,
+                    description = payload.description,
+                    expenseDate = payload.expenseDate,
+                    expenseClass = payload.expenseClass,
+                    variableBillId = payload.variableBillId
+                )
+                val (v21Resp, v21Text) = executeAuthenticated { session ->
+                    httpClient.patch("$baseUrl/rest/v1/expenses") {
+                        applySupabaseAuth(session, prefer = "return=representation")
+                        parameter("select", EXPENSE_SELECT)
+                        parameter("id", "eq.$id")
+                        parameter("user_id", "eq.$userId")
+                        contentType(ContentType.Application.Json)
+                        setBody(explicitNullJson.encodeToString(v21Payload))
+                    }
+                }
+                if (v21Resp.status.isSuccess()) {
+                    val v21List: List<Expense> = json.decodeFromString(v21Text)
+                    return v21List.firstOrNull()
+                        ?: throw SupabaseException("Expense update returned empty response")
+                }
+                val v21Err = SupabaseException(
+                    extractErrorMessage(v21Text, "Failed to update expense"),
+                    v21Resp.status.value,
+                    extractErrorCode(v21Text)
+                )
+                if (!isSchemaMissingException(v21Err)) {
+                    throw v21Err
+                }
                 if (!payload.variableBillId.isNullOrBlank()) {
-                    throw SupabaseException(MIGRATION_REQUIRED_ERROR, err.statusCode, err.errorCode)
+                    throw SupabaseException(MIGRATION_REQUIRED_ERROR, v21Err.statusCode, v21Err.errorCode)
                 }
                 val legacy = LegacyExpenseUpdate(
                     walletId = payload.walletId,
@@ -698,10 +821,49 @@ class SupabaseClient(
                 resp.status.value,
                 extractErrorCode(text)
             )
-            if (isSchemaMissingException(err)) {
+            if (isSchemaMissingException(err) || isIncomeAllocationConstraintException(err)) {
+                var activeErr = err
+                val canV21Retry = payload.allocationSplits == null &&
+                    (payload.budgetAllocation == null || payload.budgetAllocation in V21_INCOME_ALLOCATIONS)
+                if (canV21Retry) {
+                    val v21Payload = V21IncomeInsert(
+                        userId = payload.userId,
+                        walletId = payload.walletId,
+                        amount = payload.amount,
+                        description = payload.description,
+                        incomeDate = payload.incomeDate,
+                        recurringId = payload.recurringId,
+                        budgetAllocation = payload.budgetAllocation,
+                        sinkingFundId = payload.sinkingFundId
+                    )
+                    val (v21Resp, v21Text) = executeAuthenticated { session ->
+                        httpClient.post("$baseUrl/rest/v1/income") {
+                            applySupabaseAuth(session, prefer = "return=representation")
+                            parameter("select", INCOME_SELECT)
+                            contentType(ContentType.Application.Json)
+                            setBody(json.encodeToString(listOf(v21Payload)))
+                        }
+                    }
+                    if (v21Resp.status.isSuccess()) {
+                        val v21List: List<Income> = json.decodeFromString(v21Text)
+                        return v21List.firstOrNull()
+                            ?: throw SupabaseException("Income insert returned empty response")
+                    }
+                    val v21Err = SupabaseException(
+                        extractErrorMessage(v21Text, "Failed to add income"),
+                        v21Resp.status.value,
+                        extractErrorCode(v21Text)
+                    )
+                    if (!isSchemaMissingException(v21Err) && !isIncomeAllocationConstraintException(v21Err)) {
+                        throw v21Err
+                    }
+                    activeErr = v21Err
+                }
+
                 val canFallback = allowLegacyFallback ||
                     ((payload.budgetAllocation == null || payload.budgetAllocation == "exclude") &&
-                        payload.sinkingFundId == null)
+                        payload.sinkingFundId == null &&
+                        payload.allocationSplits == null)
                 if (canFallback) {
                     val legacy = LegacyIncomeInsert(
                         userId = payload.userId,
@@ -722,9 +884,9 @@ class SupabaseClient(
                     return retryList.firstOrNull() ?: throw SupabaseException("Income insert returned empty response")
                 }
                 throw SupabaseException(
-                    "Run supabase/migrations/20261201_v2_1_income_allocation.sql in Supabase SQL Editor to enable income budget allocation.",
-                    err.statusCode,
-                    err.errorCode
+                    if (canV21Retry) V21_INCOME_MIGRATION_ERROR else V23_MIGRATION_REQUIRED_ERROR,
+                    activeErr.statusCode,
+                    activeErr.errorCode
                 )
             }
             throw err
@@ -734,7 +896,11 @@ class SupabaseClient(
     }
 
     suspend fun updateIncome(id: String, userId: String, payload: IncomeUpdate): Income {
-        val bodyJson = if (payload.recurringId != null || payload.budgetAllocation != null) {
+        val bodyJson = if (
+            payload.recurringId != null ||
+            payload.budgetAllocation != null ||
+            payload.allocationSplits != null
+        ) {
             explicitNullJson.encodeToString(payload)
         } else {
             json.encodeToString(payload)
@@ -755,10 +921,55 @@ class SupabaseClient(
                 resp.status.value,
                 extractErrorCode(text)
             )
-            if (isSchemaMissingException(err)) {
+            if (isSchemaMissingException(err) || isIncomeAllocationConstraintException(err)) {
+                var activeErr = err
+                val canV21Retry = payload.allocationSplits == null &&
+                    (payload.budgetAllocation == null || payload.budgetAllocation in V21_INCOME_ALLOCATIONS)
+                if (canV21Retry) {
+                    val v21Payload = V21IncomeUpdate(
+                        walletId = payload.walletId,
+                        amount = payload.amount,
+                        description = payload.description,
+                        incomeDate = payload.incomeDate,
+                        recurringId = payload.recurringId,
+                        budgetAllocation = payload.budgetAllocation,
+                        sinkingFundId = payload.sinkingFundId
+                    )
+                    val v21Json = if (v21Payload.recurringId != null || v21Payload.budgetAllocation != null) {
+                        explicitNullJson.encodeToString(v21Payload)
+                    } else {
+                        json.encodeToString(v21Payload)
+                    }
+                    val (v21Resp, v21Text) = executeAuthenticated { session ->
+                        httpClient.patch("$baseUrl/rest/v1/income") {
+                            applySupabaseAuth(session, prefer = "return=representation")
+                            parameter("select", INCOME_SELECT)
+                            parameter("id", "eq.$id")
+                            parameter("user_id", "eq.$userId")
+                            contentType(ContentType.Application.Json)
+                            setBody(v21Json)
+                        }
+                    }
+                    if (v21Resp.status.isSuccess()) {
+                        val v21List: List<Income> = json.decodeFromString(v21Text)
+                        return v21List.firstOrNull()
+                            ?: throw SupabaseException("Income update returned empty response")
+                    }
+                    val v21Err = SupabaseException(
+                        extractErrorMessage(v21Text, "Failed to update income"),
+                        v21Resp.status.value,
+                        extractErrorCode(v21Text)
+                    )
+                    if (!isSchemaMissingException(v21Err) && !isIncomeAllocationConstraintException(v21Err)) {
+                        throw v21Err
+                    }
+                    activeErr = v21Err
+                }
+
                 val canFallback =
                     (payload.budgetAllocation == null || payload.budgetAllocation == "exclude") &&
-                        payload.sinkingFundId == null
+                        payload.sinkingFundId == null &&
+                        payload.allocationSplits == null
                 if (canFallback) {
                     val legacy = LegacyIncomeUpdate(
                         walletId = payload.walletId,
@@ -786,9 +997,9 @@ class SupabaseClient(
                     return retryList.firstOrNull() ?: throw SupabaseException("Income update returned empty response")
                 }
                 throw SupabaseException(
-                    "Run supabase/migrations/20261201_v2_1_income_allocation.sql in Supabase SQL Editor to enable income budget allocation.",
-                    err.statusCode,
-                    err.errorCode
+                    if (canV21Retry) V21_INCOME_MIGRATION_ERROR else V23_MIGRATION_REQUIRED_ERROR,
+                    activeErr.statusCode,
+                    activeErr.errorCode
                 )
             }
             throw err
@@ -1164,14 +1375,22 @@ class SupabaseClient(
 
     // --- Variable Bill Months (v1.4.0) ---
 
-    suspend fun getVariableBillMonths(userId: String, year: Int, month: Int): List<VariableBillMonth> {
+    suspend fun getVariableBillMonths(
+        userId: String,
+        year: Int? = null,
+        month: Int? = null
+    ): List<VariableBillMonth> {
         val (resp, text) = executeAuthenticated { session ->
             httpClient.get("$baseUrl/rest/v1/variable_bill_months") {
                 applySupabaseAuth(session)
                 parameter("select", "*")
                 parameter("user_id", "eq.$userId")
-                parameter("year", "eq.$year")
-                parameter("month", "eq.$month")
+                if (year != null) {
+                    parameter("year", "eq.$year")
+                }
+                if (month != null) {
+                    parameter("month", "eq.$month")
+                }
             }
         }
         return decodeOrThrow(resp, text, "Failed to load variable bill statuses")
@@ -1205,6 +1424,12 @@ class SupabaseClient(
         const val OWNER_EMAIL = "ec.mataac@gmail.com"
         const val MIGRATION_REQUIRED_ERROR =
             "Run the v1.4.0 SQL migration in Supabase SQL Editor first."
+        const val V21_INCOME_MIGRATION_ERROR =
+            "Run supabase/migrations/20261201_v2_1_income_allocation.sql in Supabase SQL Editor to enable income budget allocation."
+        const val V23_MIGRATION_REQUIRED_ERROR =
+            "Run supabase/migrations/20261202_v2_3_windfall_splits_and_autosweep.sql in Supabase SQL Editor first."
+
+        private val V21_INCOME_ALLOCATIONS = setOf("exclude", "budget", "wants", "emergency", "sinking")
 
         private const val EXPENSE_SELECT =
             "*,wallets(name,color),categories(name,icon),payment_methods(label,type)"
@@ -1230,6 +1455,17 @@ class SupabaseClient(
                 msg.contains("could not find the table") ||
                 msg.contains("could not find the ") ||
                 (msg.contains("frequency_type") && msg.contains("check constraint"))
+        }
+
+        fun isIncomeAllocationConstraintException(err: Throwable): Boolean {
+            if (err is SupabaseException && err.errorCode == "23514") {
+                return true
+            }
+            val msg = err.message?.lowercase().orEmpty()
+            return msg.contains("23514") ||
+                msg.contains("income_budget_allocation_check") ||
+                msg.contains("allocation_splits") ||
+                (msg.contains("budget_allocation") && msg.contains("check constraint"))
         }
 
         private val policyJson = Json {

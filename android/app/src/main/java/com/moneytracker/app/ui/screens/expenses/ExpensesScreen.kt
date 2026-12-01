@@ -152,6 +152,7 @@ fun ExpensesScreen(
             item(key = "kpis") {
                 val essentialTotal = remember(uiState.filteredExpenses, categoryMap) {
                     uiState.filteredExpenses.sumOf { exp ->
+                        if (exp.useEmergencyFund) return@sumOf 0.0
                         val catName = categoryMap[exp.categoryId]?.name ?: exp.categories?.name
                         if (FinanceMath.isEssentialExpense(exp, catName)) {
                             exp.amount
@@ -160,8 +161,16 @@ fun ExpensesScreen(
                         }
                     }
                 }
-                val wantsTotal = remember(uiState.totalAmount, essentialTotal) {
-                    (uiState.totalAmount - essentialTotal).coerceAtLeast(0.0)
+                val wantsTotal = remember(uiState.filteredExpenses, categoryMap) {
+                    uiState.filteredExpenses.sumOf { exp ->
+                        if (exp.useEmergencyFund) return@sumOf 0.0
+                        val catName = categoryMap[exp.categoryId]?.name ?: exp.categories?.name
+                        if (!FinanceMath.isEssentialExpense(exp, catName)) {
+                            exp.amount
+                        } else {
+                            0.0
+                        }
+                    }
                 }
 
                 Column(
@@ -590,7 +599,7 @@ fun ExpensesScreen(
                 isFormOpen = false
                 editingExpense = null
             },
-            onSave = { walletId, categoryId, paymentMethodId, amount, description, expenseDate, installmentMonths, expenseClass, variableBillId ->
+            onSave = { walletId, categoryId, paymentMethodId, amount, description, expenseDate, installmentMonths, expenseClass, variableBillId, useEmergencyFund ->
                 val currentEditing = editingExpense
                 if (currentEditing != null) {
                     viewModel.updateExpense(
@@ -602,7 +611,8 @@ fun ExpensesScreen(
                         description = description,
                         expenseDate = expenseDate,
                         expenseClass = expenseClass,
-                        variableBillId = variableBillId
+                        variableBillId = variableBillId,
+                        useEmergencyFund = useEmergencyFund
                     ) { success ->
                         if (success) {
                             isFormOpen = false
@@ -619,7 +629,8 @@ fun ExpensesScreen(
                         expenseDate = expenseDate,
                         installmentMonths = installmentMonths,
                         expenseClass = expenseClass,
-                        variableBillId = variableBillId
+                        variableBillId = variableBillId,
+                        useEmergencyFund = useEmergencyFund
                     ) { success ->
                         if (success) {
                             isFormOpen = false
@@ -730,27 +741,36 @@ private fun ExpenseLedgerCard(
                         }
                     }
 
-                    // Essential / Wants badge
+                    // Essential / Wants / Emergency Fund badge
+                    val badgeLabel = when {
+                        expense.useEmergencyFund -> "Emergency Fund"
+                        isEssential -> "Essential"
+                        else -> "Wants"
+                    }
+                    val badgeColor = when {
+                        expense.useEmergencyFund -> ObsidianColors.SkyBlue
+                        isEssential -> ObsidianColors.EmeraldBright
+                        else -> ObsidianColors.Warning
+                    }
+                    val badgeContainer = when {
+                        expense.useEmergencyFund -> ObsidianColors.SkyBlue.copy(alpha = 0.16f)
+                        isEssential -> ObsidianColors.EmeraldPrimary.copy(alpha = 0.14f)
+                        else -> ObsidianColors.Warning.copy(alpha = 0.14f)
+                    }
+                    val badgeBorder = when {
+                        expense.useEmergencyFund -> ObsidianColors.SkyBlue.copy(alpha = 0.4f)
+                        isEssential -> ObsidianColors.EmeraldPrimary.copy(alpha = 0.35f)
+                        else -> ObsidianColors.Warning.copy(alpha = 0.35f)
+                    }
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = if (isEssential) {
-                            ObsidianColors.EmeraldPrimary.copy(alpha = 0.14f)
-                        } else {
-                            ObsidianColors.Warning.copy(alpha = 0.14f)
-                        },
-                        border = BorderStroke(
-                            1.dp,
-                            if (isEssential) {
-                                ObsidianColors.EmeraldPrimary.copy(alpha = 0.35f)
-                            } else {
-                                ObsidianColors.Warning.copy(alpha = 0.35f)
-                            }
-                        )
+                        color = badgeContainer,
+                        border = BorderStroke(1.dp, badgeBorder)
                     ) {
                         Text(
-                            text = if (isEssential) "Essential" else "Wants",
+                            text = badgeLabel,
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (isEssential) ObsidianColors.EmeraldBright else ObsidianColors.Warning,
+                            color = badgeColor,
                             maxLines = 1,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )

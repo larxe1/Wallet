@@ -15,6 +15,7 @@ import com.moneytracker.app.data.model.Expense
 import com.moneytracker.app.data.model.ExpenseInsert
 import com.moneytracker.app.data.model.ExpenseUpdate
 import com.moneytracker.app.data.model.Income
+import com.moneytracker.app.data.model.IncomeAllocationSplits
 import com.moneytracker.app.data.model.IncomeInsert
 import com.moneytracker.app.data.model.IncomeUpdate
 import com.moneytracker.app.data.model.PaymentMethod
@@ -330,7 +331,7 @@ class MoneyRepository(
         val recurringDef = async { supabase.getRecurring(userId) }
         val settingsDef = async { fetchBudgetSettingsSafe(userId) }
         val fundsDef = async { fetchSinkingFundsSafe(userId) }
-        val vbmDef = async { fetchVariableBillMonthsSafe(userId, year, safeMonth) }
+        val vbmDef = async { fetchVariableBillMonthsSafe(userId) }
 
         val wallets = walletsDef.await()
         val categories = categoriesDef.await()
@@ -414,8 +415,8 @@ class MoneyRepository(
 
     private suspend fun fetchVariableBillMonthsSafe(
         userId: String,
-        year: Int,
-        month: Int
+        year: Int? = null,
+        month: Int? = null
     ): Pair<List<VariableBillMonth>, Boolean> {
         return try {
             supabase.getVariableBillMonths(userId, year, month) to false
@@ -529,7 +530,7 @@ class MoneyRepository(
         bumpVersion()
     }
 
-    suspend fun getVariableBillMonthsSafe(year: Int, month: Int): Pair<List<VariableBillMonth>, Boolean> =
+    suspend fun getVariableBillMonthsSafe(year: Int? = null, month: Int? = null): Pair<List<VariableBillMonth>, Boolean> =
         fetchVariableBillMonthsSafe(requireUserId(), year, month)
 
     suspend fun setVariableBillSettled(
@@ -732,9 +733,15 @@ class MoneyRepository(
         expenseClass: String? = null,
         variableBillId: String? = null,
         recurringId: String? = null,
-        isRecurring: Boolean? = null
+        isRecurring: Boolean? = null,
+        useEmergencyFund: Boolean = false
     ): List<Expense> {
         val userId = requireUserId()
+        val cleanVariableBillId = if (useEmergencyFund) {
+            null
+        } else {
+            variableBillId?.takeIf { it.isNotBlank() }
+        }
         val base = ExpenseInsert(
             userId = userId,
             walletId = walletId,
@@ -746,7 +753,8 @@ class MoneyRepository(
             isRecurring = isRecurring,
             recurringId = recurringId?.takeIf { it.isNotBlank() },
             expenseClass = expenseClass?.takeIf { it.isNotBlank() },
-            variableBillId = variableBillId?.takeIf { it.isNotBlank() }
+            variableBillId = cleanVariableBillId,
+            useEmergencyFund = useEmergencyFund
         )
         val batch = FinanceMath.buildInstallmentBatch(base, installmentMonths)
         val created = supabase.insertExpenses(batch)
@@ -763,9 +771,15 @@ class MoneyRepository(
         description: String?,
         expenseDate: String,
         expenseClass: String? = null,
-        variableBillId: String? = null
+        variableBillId: String? = null,
+        useEmergencyFund: Boolean = false
     ): Expense {
         val userId = requireUserId()
+        val cleanVariableBillId = if (useEmergencyFund) {
+            null
+        } else {
+            variableBillId?.takeIf { it.isNotBlank() }
+        }
         val updated = supabase.updateExpense(
             id = id,
             userId = userId,
@@ -777,7 +791,8 @@ class MoneyRepository(
                 description = description?.trim()?.takeIf { it.isNotEmpty() },
                 expenseDate = expenseDate,
                 expenseClass = expenseClass?.takeIf { it.isNotBlank() },
-                variableBillId = variableBillId?.takeIf { it.isNotBlank() }
+                variableBillId = cleanVariableBillId,
+                useEmergencyFund = useEmergencyFund
             )
         )
         afterMutation()
@@ -808,7 +823,8 @@ class MoneyRepository(
         incomeDate: String,
         recurringId: String? = null,
         budgetAllocation: String? = null,
-        sinkingFundId: String? = null
+        sinkingFundId: String? = null,
+        allocationSplits: IncomeAllocationSplits? = null
     ): Income {
         val userId = requireUserId()
         val cleanRecId = recurringId?.takeIf { it.isNotBlank() }
@@ -820,18 +836,41 @@ class MoneyRepository(
         } else {
             null
         }
-        val created = supabase.insertIncome(
-            IncomeInsert(
-                userId = userId,
-                walletId = walletId,
-                amount = amount,
-                description = description?.trim()?.takeIf { it.isNotEmpty() },
-                incomeDate = incomeDate.ifBlank { LocalDate.now().format(FinanceMath.ISO_DATE) },
-                recurringId = cleanRecId,
-                budgetAllocation = normalizedAlloc,
-                sinkingFundId = cleanFundId
+        val cleanSplits = if (normalizedAlloc == FinanceMath.INCOME_ALLOC_SPLIT) {
+            FinanceMath.normalizeAllocationSplits(allocationSplits, amount)
+        } else {
+            null
+        }
+        val created = try {
+            supabase.insertIncome(
+                IncomeInsert(
+                    userId = userId,
+                    walletId = walletId,
+                    amount = amount,
+                    description = description?.trim()?.takeIf { it.isNotEmpty() },
+                    incomeDate = incomeDate.ifBlank { LocalDate.now().format(FinanceMath.ISO_DATE) },
+                    recurringId = cleanRecId,
+                    budgetAllocation = normalizedAlloc,
+                    sinkingFundId = cleanFundId,
+                    allocationSplits = cleanSplits
+                )
             )
-        )
+        } catch (err: Throwable) {
+            if (err is com.moneytracker.app.data.remote.SupabaseException &&
+                (err.message == SupabaseClient.V21_INCOME_MIGRATION_ERROR ||
+                    err.message == SupabaseClient.V23_MIGRATION_REQUIRED_ERROR)
+            ) {
+                throw err
+            }
+            if (SupabaseClient.isIncomeAllocationConstraintException(err) ||
+                SupabaseClient.isSchemaMissingException(err)
+            ) {
+                throw com.moneytracker.app.data.remote.SupabaseException(
+                    SupabaseClient.V23_MIGRATION_REQUIRED_ERROR
+                )
+            }
+            throw err
+        }
         afterMutation()
         return created
     }
@@ -844,7 +883,8 @@ class MoneyRepository(
         incomeDate: String,
         recurringId: String? = null,
         budgetAllocation: String? = null,
-        sinkingFundId: String? = null
+        sinkingFundId: String? = null,
+        allocationSplits: IncomeAllocationSplits? = null
     ): Income {
         val userId = requireUserId()
         val cleanRecId = recurringId?.takeIf { it.isNotBlank() }
@@ -856,19 +896,42 @@ class MoneyRepository(
         } else {
             null
         }
-        val updated = supabase.updateIncome(
-            id = id,
-            userId = userId,
-            payload = IncomeUpdate(
-                walletId = walletId,
-                amount = amount,
-                description = description?.trim()?.takeIf { it.isNotEmpty() },
-                incomeDate = incomeDate,
-                recurringId = cleanRecId,
-                budgetAllocation = normalizedAlloc,
-                sinkingFundId = cleanFundId
+        val cleanSplits = if (normalizedAlloc == FinanceMath.INCOME_ALLOC_SPLIT) {
+            FinanceMath.normalizeAllocationSplits(allocationSplits, amount)
+        } else {
+            null
+        }
+        val updated = try {
+            supabase.updateIncome(
+                id = id,
+                userId = userId,
+                payload = IncomeUpdate(
+                    walletId = walletId,
+                    amount = amount,
+                    description = description?.trim()?.takeIf { it.isNotEmpty() },
+                    incomeDate = incomeDate,
+                    recurringId = cleanRecId,
+                    budgetAllocation = normalizedAlloc,
+                    sinkingFundId = cleanFundId,
+                    allocationSplits = cleanSplits
+                )
             )
-        )
+        } catch (err: Throwable) {
+            if (err is com.moneytracker.app.data.remote.SupabaseException &&
+                (err.message == SupabaseClient.V21_INCOME_MIGRATION_ERROR ||
+                    err.message == SupabaseClient.V23_MIGRATION_REQUIRED_ERROR)
+            ) {
+                throw err
+            }
+            if (SupabaseClient.isIncomeAllocationConstraintException(err) ||
+                SupabaseClient.isSchemaMissingException(err)
+            ) {
+                throw com.moneytracker.app.data.remote.SupabaseException(
+                    SupabaseClient.V23_MIGRATION_REQUIRED_ERROR
+                )
+            }
+            throw err
+        }
         afterMutation()
         return updated
     }
