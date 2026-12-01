@@ -3,6 +3,7 @@ package com.moneytracker.app.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,6 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -59,6 +61,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.moneytracker.app.data.model.Income
+import com.moneytracker.app.data.model.SinkingFund
 import com.moneytracker.app.data.model.Wallet
 import com.moneytracker.app.domain.FinanceMath
 import com.moneytracker.app.ui.theme.MonoStyle
@@ -101,17 +104,21 @@ private fun sanitizeIncomeAmountInput(raw: String): String {
 fun IncomeFormSheet(
     editingIncome: Income? = null,
     wallets: List<Wallet>,
+    sinkingFunds: List<SinkingFund> = emptyList(),
     defaultDate: String? = null,
     onDismiss: () -> Unit,
     onSave: (
         walletId: String,
         amount: Double,
         description: String,
-        incomeDate: String
+        incomeDate: String,
+        budgetAllocation: String,
+        sinkingFundId: String?
     ) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val isEditing = editingIncome != null
+    val activeSinkingFunds = remember(sinkingFunds) { sinkingFunds.filter { it.isActive } }
 
     var amountText by remember(editingIncome?.id) {
         mutableStateOf(
@@ -133,6 +140,18 @@ fun IncomeFormSheet(
             ?: defaultDate?.let { FinanceMath.parseLocalDate(it)?.format(FinanceMath.ISO_DATE) }
             ?: LocalDate.now().format(FinanceMath.ISO_DATE)
         mutableStateOf(initial)
+    }
+    var budgetAllocation by remember(editingIncome?.id) {
+        mutableStateOf(
+            editingIncome?.let { FinanceMath.resolveIncomeAllocation(it) }
+                ?: FinanceMath.INCOME_ALLOC_EXCLUDE
+        )
+    }
+    var sinkingFundId by remember(editingIncome?.id, activeSinkingFunds) {
+        mutableStateOf(
+            editingIncome?.sinkingFundId?.takeIf { it.isNotBlank() }
+                ?: activeSinkingFunds.firstOrNull()?.id.orEmpty()
+        )
     }
     var validationError by remember(editingIncome?.id) { mutableStateOf<String?>(null) }
 
@@ -360,6 +379,132 @@ fun IncomeFormSheet(
                 }
             }
 
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Text(
+                text = "Where does this go?",
+                style = MaterialTheme.typography.labelLarge,
+                color = ObsidianColors.TextSecondary
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+
+            val allocOptions = listOf(
+                FinanceMath.INCOME_ALLOC_EXCLUDE to "Cash Only",
+                FinanceMath.INCOME_ALLOC_BUDGET to "Monthly Budget",
+                FinanceMath.INCOME_ALLOC_WANTS to "Wants",
+                FinanceMath.INCOME_ALLOC_EMERGENCY to "Emergency Fund",
+                FinanceMath.INCOME_ALLOC_SINKING to "Sinking Fund"
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                allocOptions.forEach { (key, label) ->
+                    val selected = budgetAllocation == key
+                    Surface(
+                        modifier = Modifier
+                            .heightIn(min = 42.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(role = Role.RadioButton) {
+                                budgetAllocation = key
+                                validationError = null
+                                if (key == FinanceMath.INCOME_ALLOC_SINKING && sinkingFundId.isBlank()) {
+                                    sinkingFundId = activeSinkingFunds.firstOrNull()?.id.orEmpty()
+                                }
+                            },
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (selected) ObsidianColors.EmeraldPrimary else ObsidianColors.ObsidianCanvas,
+                        border = BorderStroke(
+                            1.dp,
+                            if (selected) ObsidianColors.EmeraldPrimary else ObsidianColors.Hairline
+                        )
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                ),
+                                color = if (selected) ObsidianColors.TextOnAccent else ObsidianColors.TextPrimary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (budgetAllocation == FinanceMath.INCOME_ALLOC_SINKING) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = "Target Sinking Fund",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = ObsidianColors.TextSecondary
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                if (activeSinkingFunds.isEmpty()) {
+                    Text(
+                        text = "No active sinking funds yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ObsidianColors.TextMuted
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        activeSinkingFunds.forEach { sf ->
+                            val selected = sinkingFundId == sf.id
+                            Surface(
+                                modifier = Modifier
+                                    .heightIn(min = 40.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable(role = Role.RadioButton) {
+                                        sinkingFundId = sf.id
+                                        validationError = null
+                                    },
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (selected) ObsidianColors.ElectricViolet else ObsidianColors.ObsidianCanvas,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (selected) ObsidianColors.ElectricViolet else ObsidianColors.Hairline
+                                )
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = sf.name,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                        ),
+                                        color = if (selected) ObsidianColors.ObsidianCanvas else ObsidianColors.TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            validationError?.let { errMsg ->
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = errMsg,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ObsidianColors.Danger
+                )
+            }
+
             Spacer(modifier = Modifier.height(22.dp))
 
             // Footer Actions
@@ -396,12 +541,21 @@ fun IncomeFormSheet(
                             selectedWalletId.isBlank() -> {
                                 validationError = "Account wallet is not loaded yet. Please try again."
                             }
+                            budgetAllocation == FinanceMath.INCOME_ALLOC_SINKING &&
+                                activeSinkingFunds.isNotEmpty() &&
+                                sinkingFundId.isBlank() -> {
+                                validationError = "Choose a target sinking fund"
+                            }
                             else -> {
                                 onSave(
                                     selectedWalletId,
                                     parsedAmount,
                                     description.trim(),
-                                    dateStr
+                                    dateStr,
+                                    budgetAllocation,
+                                    sinkingFundId.takeIf {
+                                        budgetAllocation == FinanceMath.INCOME_ALLOC_SINKING && it.isNotBlank()
+                                    }
                                 )
                             }
                         }

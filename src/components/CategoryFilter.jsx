@@ -1,6 +1,7 @@
 import React from 'react';
 import { motion } from 'motion/react';
 import { SlidersHorizontal, RotateCcw, EyeOff, Check } from 'lucide-react';
+import CategoryIcon from './CategoryIcon';
 import './CategoryFilter.css';
 
 const CategoryFilter = ({ categories = [], excludedIds = new Set(), onChange }) => {
@@ -83,7 +84,9 @@ const CategoryFilter = ({ categories = [], excludedIds = new Set(), onChange }) 
                 aria-label={`${cat.name}: ${isIncluded ? 'included' : 'excluded'}`}
                 onClick={() => handleToggle(cat.id)}
               >
-                <span className="cat-icon" aria-hidden="true">{cat.icon}</span>
+                <span className="cat-icon" aria-hidden="true">
+                  <CategoryIcon categoryName={cat.name} storedIcon={cat.icon} size={14} />
+                </span>
                 <span className="cat-name">{cat.name}</span>
                 <span className="cat-state-indicator" aria-hidden="true">
                   {isIncluded ? <Check size={12} strokeWidth={2.6} /> : <EyeOff size={11} strokeWidth={2} />}

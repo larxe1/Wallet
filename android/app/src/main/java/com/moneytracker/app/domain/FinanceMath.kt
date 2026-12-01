@@ -1,5 +1,6 @@
 package com.moneytracker.app.domain
 
+import com.moneytracker.app.data.model.BudgetBreakdownItem
 import com.moneytracker.app.data.model.BudgetPlanSummary
 import com.moneytracker.app.data.model.BudgetSettings
 import com.moneytracker.app.data.model.CalendarMonthProjection
@@ -11,6 +12,7 @@ import com.moneytracker.app.data.model.Expense
 import com.moneytracker.app.data.model.ExpenseInsert
 import com.moneytracker.app.data.model.FlexiblePendingItem
 import com.moneytracker.app.data.model.Income
+import com.moneytracker.app.data.model.OtherCashItem
 import com.moneytracker.app.data.model.PaceDeltaTone
 import com.moneytracker.app.data.model.PaceSummary
 import com.moneytracker.app.data.model.RecurringSummary
@@ -28,6 +30,7 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -85,6 +88,44 @@ object FinanceMath {
         DefaultCategorySeed("Service", "service", 11),
         DefaultCategorySeed("Clothing", "clothing", 12)
     )
+
+    const val INCOME_ALLOC_EXCLUDE = "exclude"
+    const val INCOME_ALLOC_BUDGET = "budget"
+    const val INCOME_ALLOC_WANTS = "wants"
+    const val INCOME_ALLOC_EMERGENCY = "emergency"
+    const val INCOME_ALLOC_SINKING = "sinking"
+
+    val INCOME_ALLOCATIONS: Set<String> = setOf(
+        INCOME_ALLOC_EXCLUDE,
+        INCOME_ALLOC_BUDGET,
+        INCOME_ALLOC_WANTS,
+        INCOME_ALLOC_EMERGENCY,
+        INCOME_ALLOC_SINKING
+    )
+
+    fun resolveIncomeAllocation(income: Income): String {
+        val raw = income.budgetAllocation?.trim()?.lowercase(Locale.US)
+        if (raw != null && raw in INCOME_ALLOCATIONS) {
+            return raw
+        }
+        return if (!income.recurringId.isNullOrBlank()) {
+            INCOME_ALLOC_BUDGET
+        } else {
+            INCOME_ALLOC_EXCLUDE
+        }
+    }
+
+    fun matchesRecurringIncomeRow(income: Income, rule: RecurringTransaction): Boolean {
+        if (!income.recurringId.isNullOrBlank()) {
+            return income.recurringId == rule.id
+        }
+        val ruleDesc = rule.description?.trim()?.lowercase(Locale.US).orEmpty()
+        val incDesc = income.description?.trim()?.lowercase(Locale.US).orEmpty()
+        if (ruleDesc.isEmpty() || incDesc.isEmpty() || ruleDesc != incDesc) {
+            return false
+        }
+        return abs(income.amount - rule.amount) < 0.01
+    }
 
     fun defaultExpenseClassForCategory(categoryName: String?): String {
         val normalized = categoryName?.trim()?.lowercase(Locale.US) ?: return EXPENSE_CLASS_NON_ESSENTIAL
@@ -495,7 +536,7 @@ object FinanceMath {
 
                 if (freq == "flexible_monthly") {
                     if (isIncome) {
-                        val matched = monthInc.filter { it.recurringId == rule.id }
+                        val matched = monthInc.filter { matchesRecurringIncomeRow(it, rule) }
                         flexibleItems.add(
                             FlexiblePendingItem(
                                 rule = rule,
@@ -522,7 +563,7 @@ object FinanceMath {
                 if (occurrences.isEmpty()) return@forEach
 
                 val postedDates = if (isIncome) {
-                    monthInc.filter { it.recurringId == rule.id }.map { it.incomeDate.take(10) }
+                    monthInc.filter { matchesRecurringIncomeRow(it, rule) }.map { it.incomeDate.take(10) }
                 } else {
                     monthExp
                         .filter { it.recurringId == rule.id || it.variableBillId == rule.id }
@@ -542,6 +583,7 @@ object FinanceMath {
                                 description = rule.description,
                                 incomeDate = dateStr,
                                 recurringId = rule.id,
+                                budgetAllocation = INCOME_ALLOC_BUDGET,
                                 wallets = rule.wallets,
                                 isProjected = true
                             )
@@ -754,7 +796,8 @@ object FinanceMath {
         sinkingFunds: List<SinkingFund> = emptyList(),
         variableBillMonths: List<VariableBillMonth> = emptyList(),
         today: LocalDate = LocalDate.now(),
-        visibleWalletIds: Set<String>? = null
+        visibleWalletIds: Set<String>? = null,
+        allIncome: List<Income>? = null
     ): BudgetPlanSummary {
         val safeMonth = month.coerceIn(1, 12)
         val ym = YearMonth.of(year, safeMonth)
@@ -777,24 +820,73 @@ object FinanceMath {
             d >= monthStart && d <= monthEnd
         }
 
+        val scopedAllIncome = (allIncome ?: scopedIncome).filter { inWalletScope(it.walletId) }
+
         val activeRecurring = recurring.filter { it.isActive && inWalletScope(it.walletId) }
 
-        // 1. Planned Income = posted income + unposted active recurring income due in (year, month)
-        val postedIncome = scopedIncome.sumOf { it.amount }
-        var unpostedRecurringIncome = 0.0
+        // 1. Partition month income by allocation ('exclude' | 'budget' | 'wants' | 'emergency' | 'sinking')
+        var postedIncome = 0.0
+        var otherCashTotal = 0.0
+        var extraWantsIncome = 0.0
+        val incomeBreakdown = mutableListOf<BudgetBreakdownItem>()
+        val otherCashItems = mutableListOf<OtherCashItem>()
+        val directWantsItems = mutableListOf<BudgetBreakdownItem>()
 
+        for (inc in scopedIncome) {
+            val amount = inc.amount
+            val alloc = resolveIncomeAllocation(inc)
+            val label = inc.description?.takeIf { it.isNotBlank() } ?: "Income"
+            val date = inc.incomeDate.take(10)
+
+            when (alloc) {
+                INCOME_ALLOC_BUDGET -> {
+                    postedIncome += amount
+                    incomeBreakdown.add(BudgetBreakdownItem(label = label, amount = amount, kind = "posted"))
+                }
+                INCOME_ALLOC_WANTS -> {
+                    extraWantsIncome += amount
+                    directWantsItems.add(BudgetBreakdownItem(label = label, amount = amount, kind = "direct"))
+                }
+                INCOME_ALLOC_EXCLUDE -> {
+                    otherCashTotal += amount
+                    otherCashItems.add(OtherCashItem(label = label, amount = amount, date = date))
+                }
+            }
+        }
+
+        var allTimeDirectEmergencyIncome = 0.0
+        val allTimeDirectSinkingByFund = mutableMapOf<String, Double>()
+        for (inc in scopedAllIncome) {
+            val alloc = resolveIncomeAllocation(inc)
+            if (alloc == INCOME_ALLOC_EMERGENCY) {
+                allTimeDirectEmergencyIncome += inc.amount
+            } else if (alloc == INCOME_ALLOC_SINKING && !inc.sinkingFundId.isNullOrBlank()) {
+                allTimeDirectSinkingByFund[inc.sinkingFundId] =
+                    (allTimeDirectSinkingByFund[inc.sinkingFundId] ?: 0.0) + inc.amount
+            }
+        }
+
+        var unpostedRecurringIncome = 0.0
         for (rule in activeRecurring) {
             if (!rule.type.equals("income", ignoreCase = true)) continue
             val freq = rule.frequencyType.lowercase(Locale.US)
+            val label = rule.description?.takeIf { it.isNotBlank() } ?: "Recurring Income"
             if (freq == "flexible_monthly") {
-                val posted = scopedIncome.any { it.recurringId == rule.id }
-                if (!posted) unpostedRecurringIncome += rule.amount
+                val posted = scopedIncome.any { matchesRecurringIncomeRow(it, rule) }
+                if (!posted) {
+                    unpostedRecurringIncome += rule.amount
+                    incomeBreakdown.add(BudgetBreakdownItem(label = label, amount = rule.amount, kind = "expected"))
+                }
             } else {
                 val occurrences = getRecurringOccurrencesInMonth(rule, year, safeMonth)
                 if (occurrences.isEmpty()) continue
-                val postedCount = scopedIncome.count { it.recurringId == rule.id }
+                val postedCount = scopedIncome.count { matchesRecurringIncomeRow(it, rule) }
                 val unpostedCount = max(0, occurrences.size - postedCount)
-                unpostedRecurringIncome += rule.amount * unpostedCount
+                if (unpostedCount > 0) {
+                    val expectedAmt = rule.amount * unpostedCount
+                    unpostedRecurringIncome += expectedAmt
+                    incomeBreakdown.add(BudgetBreakdownItem(label = label, amount = expectedAmt, kind = "expected"))
+                }
             }
         }
         val plannedIncome = postedIncome + unpostedRecurringIncome
@@ -856,6 +948,8 @@ object FinanceMath {
         // 3. Committed Essentials vs Non-Essential Recurring
         var essentialRecurringUnposted = 0.0
         var nonEssentialRecurringCommitted = 0.0
+        val essentialBreakdown = mutableListOf<BudgetBreakdownItem>()
+        val wantsSpentBreakdown = mutableListOf<BudgetBreakdownItem>()
 
         for (rule in activeRecurring) {
             if (!rule.type.equals("expense", ignoreCase = true) || rule.isVariableBill) continue
@@ -868,11 +962,17 @@ object FinanceMath {
             }
             if (unpostedCount <= 0) continue
 
+            val totalDue = rule.amount * unpostedCount
+            val label = rule.description?.takeIf { it.isNotBlank() }
+                ?: rule.categories?.name
+                ?: "Recurring Expense"
             val expClass = resolveRecurringExpenseClass(rule)
             if (expClass == EXPENSE_CLASS_ESSENTIAL) {
-                essentialRecurringUnposted += rule.amount * unpostedCount
+                essentialRecurringUnposted += totalDue
+                essentialBreakdown.add(BudgetBreakdownItem(label = label, amount = totalDue, kind = "scheduled"))
             } else {
-                nonEssentialRecurringCommitted += rule.amount * unpostedCount
+                nonEssentialRecurringCommitted += totalDue
+                wantsSpentBreakdown.add(BudgetBreakdownItem(label = label, amount = totalDue, kind = "scheduled"))
             }
         }
 
@@ -880,12 +980,22 @@ object FinanceMath {
         var essentialVariableBillsLeftover = 0.0
         var nonEssentialVariableBillsLeftover = 0.0
         for (vb in variableBills) {
+            val baseLabel = vb.rule.description?.takeIf { it.isNotBlank() }
+                ?: vb.rule.categories?.name
+                ?: "Variable Bill"
+            val label = if (vb.isSettled) "$baseLabel (settled)" else "$baseLabel (cap)"
             if (vb.expenseClass == EXPENSE_CLASS_ESSENTIAL) {
                 essentialVariableBillsReserved += vb.effectiveReserved
                 essentialVariableBillsLeftover += vb.leftover
+                essentialBreakdown.add(
+                    BudgetBreakdownItem(label = label, amount = vb.effectiveReserved, kind = "variable_bill")
+                )
             } else {
                 nonEssentialRecurringCommitted += vb.effectiveReserved
                 nonEssentialVariableBillsLeftover += vb.leftover
+                wantsSpentBreakdown.add(
+                    BudgetBreakdownItem(label = label, amount = vb.effectiveReserved, kind = "variable_bill")
+                )
             }
         }
 
@@ -896,11 +1006,16 @@ object FinanceMath {
             if (variableBillExpenseIds.contains(exp.id)) continue
             if (exp.variableBillId != null && variableBillRuleIds.contains(exp.variableBillId)) continue
 
+            val label = exp.description?.takeIf { it.isNotBlank() }
+                ?: exp.categories?.name
+                ?: "Expense"
             val expClass = resolveExpenseClass(exp.expenseClass, exp.categories?.name)
             if (expClass == EXPENSE_CLASS_ESSENTIAL) {
                 postedEssentialExpenses += exp.amount
+                essentialBreakdown.add(BudgetBreakdownItem(label = label, amount = exp.amount, kind = "posted"))
             } else {
                 postedNonEssentialExpenses += exp.amount
+                wantsSpentBreakdown.add(BudgetBreakdownItem(label = label, amount = exp.amount, kind = "posted"))
             }
         }
 
@@ -911,7 +1026,9 @@ object FinanceMath {
         val sinkingFundContributions = sinkingFunds
             .filter { it.isActive }
             .map { fund ->
-                val remaining = max(0.0, fund.targetAmount - fund.savedAmount)
+                val directAdded = allTimeDirectSinkingByFund[fund.id] ?: 0.0
+                val effectiveSaved = max(0.0, fund.savedAmount) + directAdded
+                val remaining = max(0.0, max(0.0, fund.targetAmount) - effectiveSaved)
                 val targetLocalDate = parseLocalDate(fund.targetDate)
                 val monthsRem = if (targetLocalDate != null) {
                     monthsInclusive(ym, YearMonth.of(targetLocalDate.year, targetLocalDate.monthValue))
@@ -925,12 +1042,17 @@ object FinanceMath {
                     fund = fund,
                     remainingAmount = remaining,
                     monthsRemaining = monthsRem,
-                    monthlySetAside = monthlySetAside
+                    monthlySetAside = monthlySetAside,
+                    directAdded = directAdded,
+                    effectiveSaved = effectiveSaved
                 )
             }
         val sinkingFundMonthly = sinkingFundContributions.sumOf { it.monthlySetAside }
+        val sinkingBreakdown = sinkingFundContributions.map { c ->
+            BudgetBreakdownItem(label = c.fund.name, amount = c.monthlySetAside, kind = "fund")
+        }
 
-        // 5. Money Left -> Emergency Fund -> Wants
+        // 5. Left to Allocate -> Emergency Fund -> Wants
         val moneyLeftToAllocate = plannedIncome - committedEssentials - sinkingFundMonthly
         val baseAllocatablePool = moneyLeftToAllocate - essentialVariableBillsLeftover
         val positiveBasePool = max(0.0, baseAllocatablePool)
@@ -943,12 +1065,49 @@ object FinanceMath {
         }
 
         val emergencyAllocation = baseEmergencyAllocation + totalSpilloverToEmergency
+        val effectiveEmergencyBalance = budgetSettings.emergencyCurrentBalance + allTimeDirectEmergencyIncome
+
+        val emergencyBreakdown = mutableListOf<BudgetBreakdownItem>()
+        if (baseEmergencyAllocation > 0.0) {
+            val efLabel = if (budgetSettings.emergencyMode.equals("fixed", ignoreCase = true)) {
+                "Fixed Monthly Reserve"
+            } else {
+                val pctLabel = if (emergencyValue % 1.0 == 0.0) {
+                    emergencyValue.toInt().toString()
+                } else {
+                    emergencyValue.toString()
+                }
+                "$pctLabel% of Left to Allocate"
+            }
+            emergencyBreakdown.add(BudgetBreakdownItem(label = efLabel, amount = baseEmergencyAllocation, kind = "base"))
+        }
+        if (totalSpilloverToEmergency > 0.0) {
+            emergencyBreakdown.add(
+                BudgetBreakdownItem(label = "Bill Savings Spillover", amount = totalSpilloverToEmergency, kind = "spillover")
+            )
+        }
+
+        val baseWantsFromBudget =
+            baseAllocatablePool - baseEmergencyAllocation - nonEssentialVariableBillsLeftover
         val wantsAllowance =
-            baseAllocatablePool -
-                baseEmergencyAllocation -
-                nonEssentialVariableBillsLeftover +
-                totalSpilloverToWants -
-                totalVariableBillOverages
+            baseWantsFromBudget + totalSpilloverToWants - totalVariableBillOverages + extraWantsIncome
+
+        val wantsAllowanceBreakdown = mutableListOf(
+            BudgetBreakdownItem(label = "Remaining Budget Pool", amount = baseWantsFromBudget, kind = "base")
+        )
+        if (extraWantsIncome > 0.0) {
+            wantsAllowanceBreakdown.addAll(directWantsItems)
+        }
+        if (totalSpilloverToWants > 0.0) {
+            wantsAllowanceBreakdown.add(
+                BudgetBreakdownItem(label = "Bill Savings Spillover", amount = totalSpilloverToWants, kind = "spillover")
+            )
+        }
+        if (totalVariableBillOverages > 0.0) {
+            wantsAllowanceBreakdown.add(
+                BudgetBreakdownItem(label = "Variable Bill Overage", amount = -totalVariableBillOverages, kind = "overage")
+            )
+        }
 
         val wantsCommittedAndSpent = nonEssentialRecurringCommitted + postedNonEssentialExpenses
         val wantsLeftMonth = wantsAllowance - wantsCommittedAndSpent
@@ -967,7 +1126,7 @@ object FinanceMath {
             .filter { it.frequencyType.equals("flexible_monthly", ignoreCase = true) }
             .map { rule ->
                 if (rule.type.equals("income", ignoreCase = true)) {
-                    val matched = scopedIncome.filter { it.recurringId == rule.id }
+                    val matched = scopedIncome.filter { matchesRecurringIncomeRow(it, rule) }
                     FlexiblePendingItem(
                         rule = rule,
                         postedThisMonth = matched.sumOf { it.amount },
@@ -991,6 +1150,11 @@ object FinanceMath {
             plannedIncome = plannedIncome,
             postedIncome = postedIncome,
             unpostedRecurringIncome = unpostedRecurringIncome,
+            otherCashTotal = otherCashTotal,
+            otherCashItems = otherCashItems,
+            extraWantsIncome = extraWantsIncome,
+            allTimeDirectEmergencyIncome = allTimeDirectEmergencyIncome,
+            effectiveEmergencyBalance = effectiveEmergencyBalance,
             committedEssentials = committedEssentials,
             essentialRecurringUnposted = essentialRecurringUnposted,
             essentialVariableBillsReserved = essentialVariableBillsReserved,
@@ -1013,6 +1177,12 @@ object FinanceMath {
             totalSpilloverToEmergency = totalSpilloverToEmergency,
             totalVariableBillOverages = totalVariableBillOverages,
             flexiblePendingItems = flexiblePendingItems,
+            incomeBreakdown = incomeBreakdown,
+            essentialBreakdown = essentialBreakdown,
+            sinkingBreakdown = sinkingBreakdown,
+            emergencyBreakdown = emergencyBreakdown,
+            wantsAllowanceBreakdown = wantsAllowanceBreakdown,
+            wantsSpentBreakdown = wantsSpentBreakdown,
             budgetSettings = budgetSettings
         )
     }

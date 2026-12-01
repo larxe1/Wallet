@@ -18,6 +18,7 @@ import { useWallets } from '../hooks/useWallets';
 import { useCategories } from '../hooks/useCategories';
 import { usePaymentMethods } from '../hooks/usePaymentMethods';
 import { useRecurring } from '../hooks/useRecurring';
+import { useBudgetPlan } from '../hooks/useBudgetPlan';
 import { useFeedback } from '../context/FeedbackContext';
 import { formatCurrency, parseLocalDate, formatDate } from '../utils/format';
 import {
@@ -37,6 +38,7 @@ import CalendarView from '../components/CalendarView';
 import ExpenseForm from '../components/ExpenseForm';
 import IncomeForm from '../components/IncomeForm';
 import MonthSelector from '../components/MonthSelector';
+import CategoryIcon from '../components/CategoryIcon';
 import './Calendar.css';
 
 const Calendar = () => {
@@ -62,6 +64,7 @@ const Calendar = () => {
   const { income, addIncome, deleteIncome } = useIncome(selectedMonth, selectedYear);
   const { recurring, updateRecurring } = useRecurring();
   const { wallets } = useWallets();
+  const { sinkingFunds } = useBudgetPlan(selectedMonth, selectedYear);
   const { categories } = useCategories();
   const { paymentMethods } = usePaymentMethods();
   const { showToast, confirm } = useFeedback();
@@ -206,6 +209,7 @@ const Calendar = () => {
         wallet_id: walletId,
         income_date: targetDate,
         recurring_id: rule.id,
+        budget_allocation: 'budget',
       });
       if (res?.error) {
         showToast(res.error, 'error');
@@ -511,10 +515,12 @@ const Calendar = () => {
                             <span className="cal-tx-badge cal-tx-badge--expense" aria-hidden="true">
                               {exp.isProjected ? (
                                 <Repeat size={14} />
-                              ) : exp.categories?.icon ? (
-                                <span className="cal-tx-cat-emoji">{exp.categories.icon}</span>
                               ) : (
-                                <Receipt size={14} />
+                                <CategoryIcon
+                                  categoryName={exp.categories?.name}
+                                  storedIcon={exp.categories?.icon}
+                                  size={14}
+                                />
                               )}
                             </span>
                             <div className="cal-tx-text">
@@ -625,6 +631,7 @@ const Calendar = () => {
           setShowIncomeForm(false);
         }}
         wallets={wallets}
+        sinkingFunds={sinkingFunds}
       />
     </div>
   );

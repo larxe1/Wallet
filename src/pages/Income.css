@@ -418,6 +418,48 @@
   white-space: nowrap;
 }
 
+.inc-desc-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.inc-alloc-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.inc-alloc-pill.is-exclude {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-secondary, #9bb8a9);
+}
+
+.inc-alloc-pill.is-budget {
+  background: rgba(40, 201, 145, 0.14);
+  color: #35D49A;
+}
+
+.inc-alloc-pill.is-wants {
+  background: rgba(200, 248, 101, 0.14);
+  color: #C8F865;
+}
+
+.inc-alloc-pill.is-emergency {
+  background: rgba(142, 124, 248, 0.16);
+  color: #B4A8FC;
+}
+
+.inc-alloc-pill.is-sinking {
+  background: rgba(56, 189, 248, 0.15);
+  color: #7DD3FC;
+}
+
 /* Empty & Skeleton */
 .inc-empty-card {
   background: var(--bg-surface, #121E1B);

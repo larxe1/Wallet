@@ -470,7 +470,7 @@ class FinanceMathTest {
             isVariableBill = true,
             spilloverWantsPct = 50.0
         )
-        val income = listOf(Income(id = "i1", walletId = "w1", amount = 20000.0, incomeDate = "2027-01-01"))
+        val income = listOf(Income(id = "i1", walletId = "w1", amount = 20000.0, incomeDate = "2027-01-01", budgetAllocation = "budget"))
         val settings = BudgetSettings(emergencyMode = "percent", emergencyValue = 20.0)
 
         // 1. Open under cap: actual 3800, cap 5000 -> reserves 5000, no spillover yet
@@ -549,7 +549,7 @@ class FinanceMathTest {
             monthExpenses = listOf(
                 Expense(id = "e-g1", walletId = "w1", amount = 3000.0, expenseDate = "2027-01-15", variableBillId = "r-gaming", expenseClass = "non_essential")
             ),
-            monthIncome = listOf(Income(id = "i-g", walletId = "w1", amount = 50000.0, incomeDate = "2027-01-01")),
+            monthIncome = listOf(Income(id = "i-g", walletId = "w1", amount = 50000.0, incomeDate = "2027-01-01", budgetAllocation = "budget")),
             recurring = listOf(gamingCap),
             budgetSettings = BudgetSettings(emergencyMode = "percent", emergencyValue = 20.0),
             variableBillMonths = listOf(VariableBillMonth(recurringId = "r-gaming", year = 2027, month = 1, isSettled = true)),
@@ -713,5 +713,137 @@ class FinanceMathTest {
         val steady = FinanceMath.computePaceDelta(listOf(TrendPoint("Aug", 0.0), TrendPoint("Sep", 0.0)))
         assertEquals("Steady", steady.deltaText)
         assertEquals(PaceDeltaTone.NEUTRAL, steady.deltaTone)
+    }
+
+    @Test
+    fun computeBudgetPlan_incomeAllocationRoutingAndBreakdowns() {
+        val prevNovEmergency = Income(
+            id = "inc-ef-prev",
+            walletId = "w1",
+            amount = 2000.0,
+            description = "Bonus Reserve",
+            incomeDate = "2026-12-15",
+            budgetAllocation = "emergency"
+        )
+        val prevNovSinking = Income(
+            id = "inc-sf-prev",
+            walletId = "w1",
+            amount = 1500.0,
+            description = "Insurance Topup",
+            incomeDate = "2026-12-20",
+            budgetAllocation = "sinking",
+            sinkingFundId = "sf-ins"
+        )
+        val janIncome = listOf(
+            Income(
+                id = "inc-cash",
+                walletId = "w1",
+                amount = 16725.0,
+                description = "Current Money",
+                incomeDate = "2027-01-01"
+            ),
+            Income(
+                id = "inc-mom",
+                walletId = "w1",
+                amount = 60000.0,
+                description = "Monthly Allowance",
+                incomeDate = "2027-01-02",
+                recurringId = "rec-allow"
+            ),
+            Income(
+                id = "inc-wants",
+                walletId = "w1",
+                amount = 3000.0,
+                description = "Gift",
+                incomeDate = "2027-01-05",
+                budgetAllocation = "wants"
+            ),
+            Income(
+                id = "inc-ef-jan",
+                walletId = "w1",
+                amount = 1000.0,
+                description = "Refund Reserve",
+                incomeDate = "2027-01-08",
+                budgetAllocation = "emergency"
+            ),
+            Income(
+                id = "inc-sf-jan",
+                walletId = "w1",
+                amount = 500.0,
+                description = "Bonus to Insurance",
+                incomeDate = "2027-01-09",
+                budgetAllocation = "sinking",
+                sinkingFundId = "sf-ins"
+            )
+        )
+        val recurring = listOf(
+            RecurringTransaction(
+                id = "rec-allow",
+                type = "income",
+                amount = 60000.0,
+                description = "Monthly Allowance",
+                walletId = "w1",
+                frequencyType = "monthly",
+                dayOfMonth = 2
+            ),
+            RecurringTransaction(
+                id = "rec-rent",
+                type = "expense",
+                amount = 10000.0,
+                description = "Rent",
+                walletId = "w1",
+                frequencyType = "monthly",
+                dayOfMonth = 5,
+                expenseClass = "essential"
+            )
+        )
+        val sinkingFunds = listOf(
+            SinkingFund(
+                id = "sf-ins",
+                name = "Insurance",
+                targetAmount = 12000.0,
+                savedAmount = 2000.0,
+                targetDate = "2027-02-01"
+            )
+        )
+        val settings = BudgetSettings(
+            emergencyMode = "percent",
+            emergencyValue = 20.0,
+            emergencyCurrentBalance = 5000.0
+        )
+
+        val plan = FinanceMath.computeBudgetPlan(
+            year = 2027,
+            month = 1,
+            monthExpenses = listOf(
+                Expense(id = "e-1", walletId = "w1", amount = 1000.0, description = "Medicine", expenseDate = "2027-01-10", expenseClass = "essential")
+            ),
+            monthIncome = janIncome,
+            recurring = recurring,
+            budgetSettings = settings,
+            sinkingFunds = sinkingFunds,
+            today = LocalDate.of(2027, 1, 10),
+            allIncome = listOf(prevNovEmergency, prevNovSinking) + janIncome
+        )
+
+        assertEquals(60000.0, plan.plannedIncome, 1e-6)
+        assertEquals(16725.0, plan.otherCashTotal, 1e-6)
+        assertEquals(1, plan.otherCashItems.size)
+        assertEquals("Current Money", plan.otherCashItems.first().label)
+        assertEquals(3000.0, plan.extraWantsIncome, 1e-6)
+        assertEquals(3000.0, plan.allTimeDirectEmergencyIncome, 1e-6)
+        assertEquals(8000.0, plan.effectiveEmergencyBalance, 1e-6)
+
+        val insContrib = plan.sinkingFundContributions.first()
+        assertEquals(2000.0, insContrib.directAdded, 1e-6)
+        assertEquals(4000.0, insContrib.effectiveSaved, 1e-6)
+        assertEquals(4000.0, insContrib.monthlySetAside, 1e-6)
+
+        assertEquals(11000.0, plan.committedEssentials, 1e-6)
+        assertEquals(2, plan.essentialBreakdown.size)
+        assertEquals(1, plan.incomeBreakdown.size)
+        assertEquals(45000.0, plan.moneyLeftToAllocate, 1e-6)
+        assertEquals(9000.0, plan.emergencyAllocation, 1e-6)
+        assertEquals(39000.0, plan.wantsAllowance, 1e-6)
     }
 }

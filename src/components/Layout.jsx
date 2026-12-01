@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import Sidebar from './Sidebar';
 import ChangelogModal from './ChangelogModal';
+import CategoryIcon from './CategoryIcon';
 import { useAutoPost } from '../hooks/useAutoPost';
 import { useAuth } from '../context/AuthContext';
 import { useExpenses } from '../hooks/useExpenses';
@@ -371,7 +372,11 @@ const Layout = () => {
                                 }`}
                               >
                                 {tx.iconText ? (
-                                  <span>{tx.iconText}</span>
+                                  <CategoryIcon
+                                    categoryName={tx.subtitle}
+                                    storedIcon={tx.iconText}
+                                    size={15}
+                                  />
                                 ) : tx.kind === 'income' ? (
                                   <TrendingUp size={15} />
                                 ) : (

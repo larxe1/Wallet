@@ -74,10 +74,60 @@ export default function BudgetPlanPanel({
   const [confirmFlexId, setConfirmFlexId] = useState(null);
   const [flexAmount, setFlexAmount] = useState('');
   const [flexDate, setFlexDate] = useState(todayLocalYmd());
+  const [activePopoverKey, setActivePopoverKey] = useState(null);
 
   if (!plan) return null;
 
   const fmt = (val) => formatCurrency(val, { masked: isPrivacyMode });
+
+  const renderBudgetRow = ({
+    keyId,
+    label,
+    value,
+    valueClass = '',
+    rowClass = '',
+    items = [],
+    popoverTitle,
+  }) => {
+    const hasItems = Array.isArray(items) && items.length > 0;
+    const isOpen = activePopoverKey === keyId && hasItems;
+
+    return (
+      <div
+        key={keyId}
+        className={`bp-wf-row ${rowClass} ${hasItems ? 'bp-wf-row--interactive' : ''}`}
+        tabIndex={hasItems ? 0 : undefined}
+        onMouseEnter={hasItems ? () => setActivePopoverKey(keyId) : undefined}
+        onMouseLeave={hasItems ? () => setActivePopoverKey((prev) => (prev === keyId ? null : prev)) : undefined}
+        onFocus={hasItems ? () => setActivePopoverKey(keyId) : undefined}
+        onBlur={hasItems ? () => setActivePopoverKey((prev) => (prev === keyId ? null : prev)) : undefined}
+        onClick={
+          hasItems
+            ? () => setActivePopoverKey((prev) => (prev === keyId ? null : keyId))
+            : undefined
+        }
+      >
+        <div className="bp-wf-label">
+          <span>{label}</span>
+        </div>
+        <span className={`bp-wf-val tabular-nums ${valueClass}`}>{value}</span>
+
+        {isOpen && (
+          <div className="bp-wf-popover" role="tooltip">
+            <div className="bp-wf-popover-title">{popoverTitle || label}</div>
+            <ul className="bp-wf-popover-list">
+              {items.map((item, idx) => (
+                <li key={`${keyId}-${idx}`} className="bp-wf-popover-item">
+                  <span className="bp-wf-popover-name">{item.label}</span>
+                  <span className="bp-wf-popover-amt tabular-nums">{fmt(item.amount)}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
+    );
+  };
 
   const openEmergencyEditor = () => {
     setEmergencyDraft({
@@ -193,12 +243,14 @@ export default function BudgetPlanPanel({
 
   const wantsNegative = plan.wantsLeftMonth < 0;
   const emergencyTarget = Number(budgetSettings?.emergency_target) || 0;
-  const emergencyBalance = Number(budgetSettings?.emergency_current_balance) || 0;
+  const emergencyBalance = Number(
+    plan.effectiveEmergencyBalance ?? budgetSettings?.emergency_current_balance ?? 0,
+  );
   const emergencyPctProgress =
     emergencyTarget > 0 ? Math.min(100, Math.round((emergencyBalance / emergencyTarget) * 100)) : 0;
 
   return (
-    <section className="bp-section" aria-label="Monthly budget plan and Money Left">
+    <section className="bp-section" aria-label="Monthly budget plan">
       {schemaMigrationRequired && (
         <div className="bp-migration-banner" role="status">
           <AlertTriangle size={16} aria-hidden="true" />
@@ -270,7 +322,7 @@ export default function BudgetPlanPanel({
           </div>
         </article>
 
-        {/* Monthly Money Left Waterfall */}
+        {/* Budget Card */}
         <article className="surface-card bp-waterfall-card">
           <div className="bp-card-header">
             <div className="bp-card-title-group">
@@ -278,8 +330,7 @@ export default function BudgetPlanPanel({
                 <ShieldCheck size={16} />
               </span>
               <div>
-                <h2 className="bp-card-title">Monthly Money Left</h2>
-                <p className="bp-card-sub">Zero-based allocation waterfall</p>
+                <h2 className="bp-card-title">Budget</h2>
               </div>
             </div>
             <button
@@ -294,97 +345,77 @@ export default function BudgetPlanPanel({
           </div>
 
           <div className="bp-waterfall-list">
-            <div className="bp-wf-row">
-              <div className="bp-wf-label">
-                <span>Monthly Income</span>
-                {plan.unpostedRecurringIncome > 0 && (
-                  <small className="bp-wf-note tabular-nums">
-                    {fmt(plan.postedIncome)} posted + {fmt(plan.unpostedRecurringIncome)} expected
-                  </small>
-                )}
-              </div>
-              <span className="bp-wf-val is-income tabular-nums">{fmt(plan.plannedIncome)}</span>
-            </div>
+            {renderBudgetRow({
+              keyId: 'income',
+              label: 'Budget Income',
+              value: fmt(plan.plannedIncome),
+              valueClass: 'is-income',
+              items: plan.incomeBreakdown,
+              popoverTitle: 'Budget Income',
+            })}
 
-            <div className="bp-wf-row">
-              <div className="bp-wf-label">
-                <span>- Essential Commitments</span>
-                <small className="bp-wf-note tabular-nums">
-                  Bills, loans, variable caps & essential spend
-                </small>
-              </div>
-              <span className="bp-wf-val is-deduct tabular-nums">
-                -{fmt(plan.committedEssentials)}
-              </span>
-            </div>
+            {renderBudgetRow({
+              keyId: 'essentials',
+              label: '- Essential Commitments',
+              value: `-${fmt(plan.committedEssentials)}`,
+              valueClass: 'is-deduct',
+              items: plan.essentialBreakdown,
+              popoverTitle: 'Essential Commitments',
+            })}
 
-            <div className="bp-wf-row">
-              <div className="bp-wf-label">
-                <span>- Sinking Funds</span>
-                <small className="bp-wf-note">Monthly set-aside for upcoming targets</small>
-              </div>
-              <span className="bp-wf-val is-deduct tabular-nums">
-                -{fmt(plan.sinkingFundMonthly)}
-              </span>
-            </div>
+            {renderBudgetRow({
+              keyId: 'sinking',
+              label: '- Sinking Funds',
+              value: `-${fmt(plan.sinkingFundMonthly)}`,
+              valueClass: 'is-deduct',
+              items: plan.sinkingBreakdown,
+              popoverTitle: 'Sinking Funds',
+            })}
 
             <div className="bp-wf-row is-subtotal">
-              <span className="bp-wf-label">= Money Left to Allocate</span>
+              <span className="bp-wf-label">= Left to Allocate</span>
               <span className="bp-wf-val tabular-nums">{fmt(plan.moneyLeftToAllocate)}</span>
             </div>
 
-            <div className="bp-wf-row">
-              <div className="bp-wf-label">
-                <span>
-                  - Emergency Fund (
-                  {budgetSettings?.emergency_mode === 'fixed'
-                    ? 'Fixed'
-                    : `${Number(budgetSettings?.emergency_value ?? 20)}%`}
-                  )
-                </span>
-                {emergencyTarget > 0 && (
-                  <small className="bp-wf-note tabular-nums">
-                    Saved {fmt(emergencyBalance)} of {fmt(emergencyTarget)} ({emergencyPctProgress}%)
-                  </small>
-                )}
-              </div>
-              <span className="bp-wf-val is-violet tabular-nums">
-                -{fmt(plan.emergencyAllocation)}
-              </span>
-            </div>
+            {renderBudgetRow({
+              keyId: 'emergency',
+              label: `- Emergency Fund (${
+                budgetSettings?.emergency_mode === 'fixed'
+                  ? 'Fixed'
+                  : `${Number(budgetSettings?.emergency_value ?? 20)}%`
+              })`,
+              value: `-${fmt(plan.emergencyAllocation)}`,
+              valueClass: 'is-violet',
+              items: [
+                ...(plan.emergencyBreakdown || []),
+                ...(emergencyTarget > 0
+                  ? [
+                      {
+                        label: `Saved (${emergencyPctProgress}% of ${fmt(emergencyTarget)})`,
+                        amount: emergencyBalance,
+                      },
+                    ]
+                  : []),
+              ],
+              popoverTitle: 'Emergency Fund',
+            })}
 
-            <div className="bp-wf-row">
-              <div className="bp-wf-label">
-                <span>= Wants Allowance</span>
-                {(plan.totalSpilloverToWants > 0 || plan.totalVariableBillOverages > 0) && (
-                  <small className="bp-wf-note tabular-nums">
-                    {plan.totalSpilloverToWants > 0
-                      ? `+${fmt(plan.totalSpilloverToWants)} bill savings`
-                      : ''}
-                    {plan.totalSpilloverToWants > 0 && plan.totalVariableBillOverages > 0
-                      ? ' · '
-                      : ''}
-                    {plan.totalVariableBillOverages > 0
-                      ? `-${fmt(plan.totalVariableBillOverages)} variable overage`
-                      : ''}
-                  </small>
-                )}
-              </div>
-              <span className="bp-wf-val tabular-nums">{fmt(plan.wantsAllowance)}</span>
-            </div>
+            {renderBudgetRow({
+              keyId: 'wants-allowance',
+              label: '= Wants Allowance',
+              value: fmt(plan.wantsAllowance),
+              items: plan.wantsAllowanceBreakdown,
+              popoverTitle: 'Wants Allowance',
+            })}
 
-            <div className="bp-wf-row">
-              <div className="bp-wf-label">
-                <span>- Non-Essential Recurring & Wants Spent</span>
-                <small className="bp-wf-note tabular-nums">
-                  {fmt(plan.nonEssentialRecurringCommitted)} scheduled +{' '}
-                  {fmt(plan.postedNonEssentialExpenses)} spent
-                </small>
-              </div>
-              <span className="bp-wf-val is-deduct tabular-nums">
-                -{fmt(plan.wantsCommittedAndSpent)}
-              </span>
-            </div>
+            {renderBudgetRow({
+              keyId: 'wants-spent',
+              label: '- Wants & Subscriptions',
+              value: `-${fmt(plan.wantsCommittedAndSpent)}`,
+              valueClass: 'is-deduct',
+              items: plan.wantsSpentBreakdown,
+              popoverTitle: 'Wants & Subscriptions',
+            })}
 
             <div className="bp-wf-row is-total">
               <span className="bp-wf-label">= Wants Left</span>
@@ -394,6 +425,16 @@ export default function BudgetPlanPanel({
                 {fmt(plan.wantsLeftMonth)}
               </span>
             </div>
+
+            {plan.otherCashTotal > 0 &&
+              renderBudgetRow({
+                keyId: 'other-cash',
+                label: 'Other Cash (Not in Budget)',
+                value: fmt(plan.otherCashTotal),
+                rowClass: 'is-other-cash',
+                items: plan.otherCashItems,
+                popoverTitle: 'Other Cash (Excluded from Budget)',
+              })}
           </div>
 
           {editingEmergency && (
@@ -741,9 +782,9 @@ export default function BudgetPlanPanel({
             </p>
           ) : (
             <div className="bp-list">
-              {plan.sinkingFundContributions.map(({ fund, monthsRemaining, monthlySetAside }) => {
+              {plan.sinkingFundContributions.map(({ fund, effectiveSaved, monthsRemaining, monthlySetAside }) => {
                 const target = Math.max(1, Number(fund.target_amount) || 1);
-                const saved = Math.max(0, Number(fund.saved_amount) || 0);
+                const saved = Math.max(0, Number(effectiveSaved ?? fund.saved_amount) || 0);
                 const pct = Math.min(100, Math.round((saved / target) * 100));
                 const isTopUpOpen = topUpFundId === fund.id;
 

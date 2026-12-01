@@ -222,12 +222,97 @@
 }
 
 .bp-wf-row {
+  position: relative;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  padding: 6px 8px;
+  padding: 7px 10px;
   border-radius: 10px;
+  transition: background-color 140ms ease;
+}
+
+.bp-wf-row--interactive {
+  cursor: pointer;
+}
+
+.bp-wf-row--interactive:hover,
+.bp-wf-row--interactive:focus-visible {
+  background: rgba(255, 255, 255, 0.045);
+  outline: none;
+}
+
+.bp-wf-row.is-other-cash {
+  margin-top: 4px;
+  padding: 8px 10px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px dashed rgba(255, 255, 255, 0.1);
+}
+
+.bp-wf-row.is-other-cash .bp-wf-label {
+  color: var(--text-secondary, #98ADA6);
+  font-size: 0.78rem;
+}
+
+.bp-wf-row.is-other-cash .bp-wf-val {
+  color: var(--text-secondary, #98ADA6);
+  font-size: 0.82rem;
+}
+
+.bp-wf-popover {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 30;
+  background: rgba(14, 24, 21, 0.96);
+  backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 12px;
+  padding: 10px 12px;
+  box-shadow: 0 18px 38px rgba(0, 0, 0, 0.6);
+}
+
+.bp-wf-popover-title {
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary, #98ADA6);
+  margin-bottom: 6px;
+}
+
+.bp-wf-popover-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.bp-wf-popover-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.78rem;
+  color: var(--text-primary, #F2F7F5);
+}
+
+.bp-wf-popover-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bp-wf-popover-amt {
+  font-family: var(--font-mono, 'JetBrains Mono', monospace);
+  font-weight: 600;
+  white-space: nowrap;
+  color: #35D49A;
 }
 
 .bp-wf-row.is-subtotal {

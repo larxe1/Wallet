@@ -1,5 +1,6 @@
 package com.moneytracker.app.ui.screens.income
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,6 +40,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
@@ -56,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.moneytracker.app.data.model.Income
+import com.moneytracker.app.data.model.SinkingFund
 import com.moneytracker.app.data.model.TransactionSortOrder
 import com.moneytracker.app.domain.FinanceMath
 import com.moneytracker.app.ui.components.ConfirmDeleteDialog
@@ -346,6 +349,7 @@ fun IncomeScreen(
                 items(uiState.filteredIncome, key = { it.id }) { inc ->
                     IncomeLedgerCard(
                         income = inc,
+                        sinkingFunds = uiState.sinkingFunds,
                         onEdit = {
                             editingIncome = inc
                             isFormOpen = true
@@ -423,11 +427,12 @@ fun IncomeScreen(
         IncomeFormSheet(
             editingIncome = editingIncome,
             wallets = uiState.wallets,
+            sinkingFunds = uiState.sinkingFunds,
             onDismiss = {
                 isFormOpen = false
                 editingIncome = null
             },
-            onSave = { walletId, amount, description, incomeDate ->
+            onSave = { walletId, amount, description, incomeDate, budgetAllocation, sinkingFundId ->
                 val currentEditing = editingIncome
                 if (currentEditing != null) {
                     viewModel.updateIncome(
@@ -435,7 +440,10 @@ fun IncomeScreen(
                         walletId = walletId,
                         amount = amount,
                         description = description,
-                        incomeDate = incomeDate
+                        incomeDate = incomeDate,
+                        recurringId = currentEditing.recurringId,
+                        budgetAllocation = budgetAllocation,
+                        sinkingFundId = sinkingFundId
                     ) { success ->
                         if (success) {
                             isFormOpen = false
@@ -447,7 +455,9 @@ fun IncomeScreen(
                         walletId = walletId,
                         amount = amount,
                         description = description,
-                        incomeDate = incomeDate
+                        incomeDate = incomeDate,
+                        budgetAllocation = budgetAllocation,
+                        sinkingFundId = sinkingFundId
                     ) { success ->
                         if (success) {
                             isFormOpen = false
@@ -463,10 +473,29 @@ fun IncomeScreen(
 @Composable
 private fun IncomeLedgerCard(
     income: Income,
+    sinkingFunds: List<SinkingFund>,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
     val titleText = income.description?.takeIf { it.isNotBlank() } ?: "Income"
+    val alloc = FinanceMath.resolveIncomeAllocation(income)
+    val fundName = remember(income.sinkingFundId, sinkingFunds) {
+        sinkingFunds.find { it.id == income.sinkingFundId }?.name
+    }
+    val allocLabel = when (alloc) {
+        FinanceMath.INCOME_ALLOC_BUDGET -> "Budget"
+        FinanceMath.INCOME_ALLOC_WANTS -> "Wants"
+        FinanceMath.INCOME_ALLOC_EMERGENCY -> "Emergency"
+        FinanceMath.INCOME_ALLOC_SINKING -> if (!fundName.isNullOrBlank()) "Sinking · $fundName" else "Sinking"
+        else -> "Cash Only"
+    }
+    val allocColor = when (alloc) {
+        FinanceMath.INCOME_ALLOC_BUDGET -> ObsidianColors.EmeraldPrimary
+        FinanceMath.INCOME_ALLOC_WANTS -> ObsidianColors.Warning
+        FinanceMath.INCOME_ALLOC_EMERGENCY -> ObsidianColors.EmeraldPrimary
+        FinanceMath.INCOME_ALLOC_SINKING -> ObsidianColors.ElectricViolet
+        else -> ObsidianColors.TextSecondary
+    }
 
     ObsidianSurfaceCard(
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
@@ -488,14 +517,33 @@ private fun IncomeLedgerCard(
                     overflow = TextOverflow.Ellipsis
                 )
 
-                Text(
-                    text = FinanceMath.formatDateDisplay(income.incomeDate, "MMM dd, yyyy")
-                        .ifBlank { income.incomeDate },
-                    style = MonoStyle.copy(fontSize = 12.sp),
-                    color = ObsidianColors.TextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = FinanceMath.formatDateDisplay(income.incomeDate, "MMM dd, yyyy")
+                            .ifBlank { income.incomeDate },
+                        style = MonoStyle.copy(fontSize = 12.sp),
+                        color = ObsidianColors.TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = allocColor.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, allocColor.copy(alpha = 0.35f))
+                    ) {
+                        Text(
+                            text = allocLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = allocColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                }
             }
 
             Spacer(modifier = Modifier.width(10.dp))

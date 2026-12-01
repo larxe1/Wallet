@@ -1,6 +1,6 @@
 {
-  "version": "1.4.0",
-  "build": 6,
-  "releasedAt": "2026-12-01T07:30:00Z",
-  "releaseNotes": "Added zero-based Money Left budget waterfall, Wants daily/weekly/monthly pacing, Sinking Funds, Variable Bill caps, calendar-anchored Recurring schedules with 5 frequencies, deduplicated Calendar projections, and Visible-by-default Web Dashboard."
+  "version": "1.4.1",
+  "build": 7,
+  "releasedAt": "2026-12-01T12:00:00Z",
+  "releaseNotes": "Simplified the Budget view, added hover and tap itemized breakdowns, separated Cash Only balances from Monthly Budget with editable income routing, and replaced Web category emojis with vector icons."
 }

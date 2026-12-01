@@ -1,9 +1,11 @@
-import React, { useState, useEffect, useId, useMemo } from 'react';
+import React, { useState, useEffect, useId } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { X, Tag } from 'lucide-react';
+import CategoryIcon, {
+  CATEGORY_ICON_OPTIONS,
+  normalizeCategoryIconKey,
+} from './CategoryIcon';
 import './CategoryForm.css';
-
-const EMOJIS = ['🏠', '🛒', '🍔', '🚗', '⚡', '🎮', '🎬', '🏋️', '💰', '💳', '📦', '❤️', '🎁', '✈️', '📚', '👔', '🐾', '🏥'];
 
 const CategoryForm = ({ isOpen, onClose, onSave, category }) => {
   const uid = useId();
@@ -11,24 +13,17 @@ const CategoryForm = ({ isOpen, onClose, onSave, category }) => {
   const nameFieldId = `cat-name-${uid}`;
 
   const [name, setName] = useState('');
-  const [icon, setIcon] = useState('🏠');
-
-  const iconChoices = useMemo(() => {
-    if (category?.icon && !EMOJIS.includes(category.icon)) {
-      return [category.icon, ...EMOJIS];
-    }
-    return EMOJIS;
-  }, [category]);
+  const [icon, setIcon] = useState('home');
 
   useEffect(() => {
     if (!isOpen) return;
 
     if (category) {
       setName(category.name || '');
-      setIcon(category.icon || '🏠');
+      setIcon(normalizeCategoryIconKey(category.icon, category.name));
     } else {
       setName('');
-      setIcon('🏠');
+      setIcon('home');
     }
   }, [category, isOpen]);
 
@@ -95,7 +90,9 @@ const CategoryForm = ({ isOpen, onClose, onSave, category }) => {
             <form onSubmit={handleSubmit} className="ww-cat-form">
               <div className="ww-cat-preview-row">
                 <div className="ww-cat-preview-pill">
-                  <span className="ww-cat-preview-emoji" aria-hidden="true">{icon}</span>
+                  <span className="ww-cat-preview-emoji" aria-hidden="true">
+                    <CategoryIcon storedIcon={icon} categoryName={name} size={16} />
+                  </span>
                   <span className="ww-cat-preview-name">{name.trim() || 'Category Preview'}</span>
                 </div>
                 <span className="ww-cat-preview-tag">
@@ -120,19 +117,20 @@ const CategoryForm = ({ isOpen, onClose, onSave, category }) => {
               <div className="ww-cat-field">
                 <label>Choose Icon</label>
                 <div className="emoji-picker" role="group" aria-label="Category icon picker">
-                  {iconChoices.map((e) => {
-                    const selected = e === icon;
+                  {CATEGORY_ICON_OPTIONS.map((opt) => {
+                    const selected = opt.key === icon;
                     return (
                       <motion.button
-                        key={e}
+                        key={opt.key}
                         type="button"
                         whileTap={{ scale: 0.92 }}
                         className={`emoji-btn ${selected ? 'selected' : ''}`}
                         aria-pressed={selected}
-                        aria-label={`Select icon ${e}`}
-                        onClick={() => setIcon(e)}
+                        aria-label={`Select icon ${opt.label}`}
+                        title={opt.label}
+                        onClick={() => setIcon(opt.key)}
                       >
-                        {e}
+                        <CategoryIcon storedIcon={opt.key} categoryName={opt.label} size={16} />
                       </motion.button>
                     );
                   })}

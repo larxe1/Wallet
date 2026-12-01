@@ -279,6 +279,7 @@ async function insertRecurringRow(
       description: rule.description || 'Recurring Income',
       income_date: postDateStr,
       recurring_id: rule.id,
+      budget_allocation: 'budget',
     })
     return error
   }

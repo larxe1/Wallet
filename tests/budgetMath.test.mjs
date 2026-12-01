@@ -346,7 +346,7 @@ test('computeBudgetPlan: variable bill open vs settled 50/50 spillover vs overag
     spillover_wants_pct: 50,
     is_active: true,
   };
-  const monthIncome = [{ id: 'i1', wallet_id: 'w1', amount: 20000, income_date: '2027-01-01' }];
+  const monthIncome = [{ id: 'i1', wallet_id: 'w1', amount: 20000, income_date: '2027-01-01', budget_allocation: 'budget' }];
   const settings = { emergency_mode: 'percent', emergency_value: 20 };
 
   // Case 1: OPEN under budget (actual = 3,800, cap = 5,000) -> reserves full 5,000, no spillover yet
@@ -433,7 +433,7 @@ test('computeBudgetPlan: variable bill open vs settled 50/50 spillover vs overag
     monthExpenses: [
       { id: 'e-g1', wallet_id: 'w1', amount: 3000, expense_date: '2027-01-15', variable_bill_id: 'r-gaming', expense_class: 'non_essential' },
     ],
-    monthIncome: [{ id: 'i-g', wallet_id: 'w1', amount: 50000, income_date: '2027-01-01' }],
+    monthIncome: [{ id: 'i-g', wallet_id: 'w1', amount: 50000, income_date: '2027-01-01', budget_allocation: 'budget' }],
     recurring: [gamingCap],
     budgetSettings: { emergency_mode: 'percent', emergency_value: 20 },
     variableBillMonths: [{ recurring_id: 'r-gaming', year: 2027, month: 1, is_settled: true }],
@@ -470,4 +470,85 @@ test('category inference, schema-missing detection, and computeTodaySpent', () =
   ];
   assertNear(computeTodaySpent(expenses, '2027-01-15', new Set(['w1'])), 400);
   assertNear(computeTodaySpent(expenses, '2027-01-15'), 1399);
+});
+
+test('income allocation routing: exclude (Current Money), budget, wants, emergency, sinking, and breakdowns', () => {
+  const recurring = [
+    {
+      id: 'r-padala',
+      type: 'income',
+      amount: 60000,
+      description: 'Padala',
+      wallet_id: 'w1',
+      frequency_type: 'monthly',
+      day_of_month: 1,
+      is_active: true,
+    },
+    {
+      id: 'r-loan',
+      type: 'expense',
+      amount: 19498,
+      description: 'BYD Seagull Loan',
+      wallet_id: 'w1',
+      frequency_type: 'monthly',
+      day_of_month: 17,
+      expense_class: 'essential',
+      is_active: true,
+    },
+  ];
+  const sinkingFunds = [
+    {
+      id: 'sf-ins',
+      name: 'Insurance',
+      target_amount: 20000,
+      saved_amount: 0,
+      target_date: '2027-04-01', // Dec..Apr = 5 months
+      cadence: 'annual',
+      monthly_override: 4000,
+      is_active: true,
+    },
+  ];
+  const monthIncome = [
+    { id: 'i-cur', wallet_id: 'w1', amount: 16725, description: 'Current Money', income_date: '2026-12-01' }, // defaults to exclude!
+    { id: 'i-side', wallet_id: 'w1', amount: 2000, description: 'Refund', income_date: '2026-12-02', budget_allocation: 'wants' },
+    { id: 'i-ef', wallet_id: 'w1', amount: 3000, description: 'Bonus to EF', income_date: '2026-12-03', budget_allocation: 'emergency' },
+    { id: 'i-sf', wallet_id: 'w1', amount: 5000, description: 'Bonus to Insurance', income_date: '2026-12-04', budget_allocation: 'sinking', sinking_fund_id: 'sf-ins' },
+  ];
+  const allIncome = [
+    ...monthIncome,
+    { id: 'i-prev-ef', wallet_id: 'w1', amount: 1500, description: 'Prior EF topup', income_date: '2026-11-15', budget_allocation: 'emergency' },
+  ];
+
+  const plan = computeBudgetPlan({
+    year: 2026,
+    month: 12,
+    monthExpenses: [],
+    monthIncome,
+    allIncome,
+    recurring,
+    budgetSettings: { emergency_mode: 'percent', emergency_value: 20, emergency_current_balance: 10000 },
+    sinkingFunds,
+    todayYmd: '2026-12-01',
+  });
+
+  // Only Padala (60k) counts in Budget Income; 16,725 Current Money stays in otherCashTotal
+  assertNear(plan.plannedIncome, 60000);
+  assertNear(plan.otherCashTotal, 16725);
+  assert.equal(plan.otherCashItems.length, 1);
+  assert.equal(plan.otherCashItems[0].label, 'Current Money');
+  // Left to allocate = 60,000 - 19,498 - 4,000 = 36,502
+  assertNear(plan.moneyLeftToAllocate, 36502);
+  // Base EF = 20% of 36,502 = 7,300.40; effectiveEmergencyBalance = 10,000 + 3,000 + 1,500 = 14,500
+  assertNear(plan.emergencyAllocation, 7300.4);
+  assertNear(plan.effectiveEmergencyBalance, 14500);
+  // Wants Allowance = (36,502 - 7,300.40) + 2,000 direct to wants = 31,201.60
+  assertNear(plan.extraWantsIncome, 2000);
+  assertNear(plan.wantsAllowance, 31201.6);
+  // Sinking fund direct contribution = 5,000 -> effectiveSaved = 5,000
+  assertNear(plan.sinkingFundContributions[0].directAdded, 5000);
+  assertNear(plan.sinkingFundContributions[0].effectiveSaved, 5000);
+  // Breakdowns populated
+  assert.equal(plan.incomeBreakdown.length, 1);
+  assert.equal(plan.essentialBreakdown.length, 1);
+  assert.equal(plan.sinkingBreakdown.length, 1);
 });

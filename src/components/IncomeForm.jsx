@@ -3,9 +3,18 @@ import { format } from 'date-fns';
 import { motion, AnimatePresence } from 'motion/react';
 import { X, Calculator, AlertTriangle } from 'lucide-react';
 import { parseLocalDate } from '../utils/format';
+import { resolveIncomeAllocation } from '../utils/budgetMath';
 import { getPrimaryWalletId } from '../utils/ledgerStart';
 import InlineCalculator from './InlineCalculator';
 import './IncomeForm.css';
+
+const ALLOCATION_OPTIONS = [
+  { id: 'exclude', label: 'Cash Only' },
+  { id: 'budget', label: 'Monthly Budget' },
+  { id: 'wants', label: 'Wants' },
+  { id: 'emergency', label: 'Emergency Fund' },
+  { id: 'sinking', label: 'Sinking Fund' },
+];
 
 const IncomeForm = ({
   isOpen,
@@ -13,6 +22,7 @@ const IncomeForm = ({
   onSave,
   income,
   wallets = [],
+  sinkingFunds = [],
   defaultDate,
 }) => {
   const uid = useId();
@@ -20,13 +30,19 @@ const IncomeForm = ({
   const amountId = `income-amount-${uid}`;
   const descId = `income-desc-${uid}`;
   const dateFieldId = `income-date-${uid}`;
+  const allocFieldId = `income-alloc-${uid}`;
+  const sinkingFieldId = `income-sinking-${uid}`;
 
   const [amount, setAmount] = useState('');
   const [description, setDescription] = useState('');
   const [walletId, setWalletId] = useState('');
   const [walletError, setWalletError] = useState('');
   const [date, setDate] = useState(format(new Date(), 'yyyy-MM-dd'));
+  const [budgetAllocation, setBudgetAllocation] = useState('exclude');
+  const [sinkingFundId, setSinkingFundId] = useState('');
   const [showCalc, setShowCalc] = useState(false);
+
+  const activeSinkingFunds = (sinkingFunds || []).filter((f) => f.is_active !== false);
 
   useEffect(() => {
     if (!isOpen) {
@@ -41,15 +57,22 @@ const IncomeForm = ({
       setWalletId(income.wallet_id || '');
       const rawDate = income.income_date || income.date;
       setDate(rawDate ? format(parseLocalDate(rawDate), 'yyyy-MM-dd') : format(new Date(), 'yyyy-MM-dd'));
+      const alloc = resolveIncomeAllocation(income);
+      setBudgetAllocation(alloc);
+      setSinkingFundId(
+        income.sinking_fund_id || (alloc === 'sinking' && activeSinkingFunds[0]?.id) || '',
+      );
     } else {
       setAmount('');
       setDescription('');
       setWalletId(getPrimaryWalletId(wallets) || '');
       setDate(defaultDate ? format(parseLocalDate(defaultDate), 'yyyy-MM-dd') : format(new Date(), 'yyyy-MM-dd'));
+      setBudgetAllocation('exclude');
+      setSinkingFundId(activeSinkingFunds[0]?.id || '');
     }
     setWalletError('');
     setShowCalc(false);
-  }, [income, wallets, defaultDate, isOpen]);
+  }, [income, wallets, sinkingFunds, defaultDate, isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -72,6 +95,10 @@ const IncomeForm = ({
       setWalletError('No active wallet is available. Please refresh and try again.');
       return;
     }
+    if (budgetAllocation === 'sinking' && !sinkingFundId) {
+      setWalletError('Select a sinking fund for this deposit, or choose another destination.');
+      return;
+    }
     setWalletError('');
 
     onSave({
@@ -79,6 +106,8 @@ const IncomeForm = ({
       description,
       wallet_id: resolvedWalletId,
       income_date: date,
+      budget_allocation: budgetAllocation,
+      sinking_fund_id: budgetAllocation === 'sinking' ? sinkingFundId || null : null,
     });
   };
 
@@ -189,6 +218,46 @@ const IncomeForm = ({
                   required
                 />
               </div>
+
+              <div className="ww-inc-field">
+                <label htmlFor={allocFieldId}>Where does this go?</label>
+                <div id={allocFieldId} className="ww-inc-alloc-chips" role="group" aria-label="Income destination">
+                  {ALLOCATION_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      className={`ww-inc-alloc-chip ${budgetAllocation === opt.id ? 'active' : ''}`}
+                      onClick={() => {
+                        setBudgetAllocation(opt.id);
+                        if (opt.id === 'sinking' && !sinkingFundId && activeSinkingFunds[0]?.id) {
+                          setSinkingFundId(activeSinkingFunds[0].id);
+                        }
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {budgetAllocation === 'sinking' && (
+                <div className="ww-inc-field">
+                  <label htmlFor={sinkingFieldId}>Target Sinking Fund</label>
+                  <select
+                    id={sinkingFieldId}
+                    value={sinkingFundId}
+                    onChange={(e) => setSinkingFundId(e.target.value)}
+                    required
+                  >
+                    <option value="">Select a sinking fund...</option>
+                    {activeSinkingFunds.map((sf) => (
+                      <option key={sf.id} value={sf.id}>
+                        {sf.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               {isArchivedDate && (
                 <div className="ww-inc-date-warning" role="status">

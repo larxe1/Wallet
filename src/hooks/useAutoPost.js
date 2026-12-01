@@ -86,10 +86,15 @@ export const useAutoPost = () => {
               wallet_id: item.wallet_id,
               income_date: postDateStr,
               recurring_id: item.id,
+              budget_allocation: 'budget',
             };
             const { error } = await supabase.from('income').insert([payload]);
             if (error && isSchemaMissingError(error)) {
-              const { recurring_id: _omitted, ...legacyPayload } = payload;
+              const {
+                recurring_id: _omittedRec,
+                budget_allocation: _omittedAlloc,
+                ...legacyPayload
+              } = payload;
               const { error: retryErr } = await supabase.from('income').insert([legacyPayload]);
               if (retryErr) throw retryErr;
             } else if (error) {

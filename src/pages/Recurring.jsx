@@ -19,6 +19,7 @@ import { useFeedback } from '../context/FeedbackContext';
 import { formatCurrency, formatDate } from '../utils/format';
 import { parseYmd, resolveRecurringExpenseClass } from '../utils/budgetMath';
 import RecurringForm from '../components/RecurringForm';
+import CategoryIcon from '../components/CategoryIcon';
 import './Recurring.css';
 
 const getOrdinal = (day) => {
@@ -290,7 +291,11 @@ const Recurring = () => {
 
                       {item.categories && (
                         <span className="rec-category-pill">
-                          <span aria-hidden="true">{item.categories.icon}</span>
+                          <CategoryIcon
+                            categoryName={item.categories?.name}
+                            storedIcon={item.categories?.icon}
+                            size={14}
+                          />
                           <span>{item.categories.name}</span>
                         </span>
                       )}

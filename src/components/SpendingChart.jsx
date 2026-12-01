@@ -1,7 +1,8 @@
 import React from 'react';
 import { motion, useReducedMotion } from 'motion/react';
-import { Tag, BarChart2, RotateCcw } from 'lucide-react';
+import { BarChart2, RotateCcw } from 'lucide-react';
 import { formatCurrency } from '../utils/format';
+import CategoryIcon from './CategoryIcon';
 import './SpendingChart.css';
 
 const BAR_PALETTES = [
@@ -63,7 +64,6 @@ export default function SpendingChart({
         const sharePct = totalSpend > 0 ? Math.round((amount / totalSpend) * 100) : 0;
         const label = item.categoryName || item.name || 'Category';
         const rawIcon = item.categoryIcon || item.icon;
-        const hasValidIcon = rawIcon && rawIcon !== '❓';
         const barGradient = BAR_PALETTES[idx % BAR_PALETTES.length];
         const accentColor = DOT_COLORS[idx % DOT_COLORS.length];
 
@@ -74,11 +74,12 @@ export default function SpendingChart({
               style={{ borderColor: `${accentColor}33`, background: `${accentColor}14` }}
               aria-hidden="true"
             >
-              {hasValidIcon ? (
-                <span className="spending-cat-emoji">{rawIcon}</span>
-              ) : (
-                <Tag size={15} style={{ color: accentColor }} />
-              )}
+              <CategoryIcon
+                categoryName={label}
+                storedIcon={rawIcon}
+                size={15}
+                style={{ color: accentColor }}
+              />
             </div>
 
             <div className="spending-bar-body">

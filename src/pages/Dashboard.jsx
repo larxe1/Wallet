@@ -48,6 +48,7 @@ import MonthSelector from '../components/MonthSelector';
 import CategoryFilter from '../components/CategoryFilter';
 import ExpenseForm from '../components/ExpenseForm';
 import IncomeForm from '../components/IncomeForm';
+import CategoryIcon from '../components/CategoryIcon';
 import './Dashboard.css';
 
 function startOfLocalDay(date) {
@@ -153,6 +154,7 @@ const Dashboard = () => {
   const { recurring, updateRecurring } = useRecurring();
   const {
     budgetSettings,
+    sinkingFunds,
     schemaMigrationRequired,
     loading: budgetSaving,
     saveBudgetSettings,
@@ -270,6 +272,7 @@ const Dashboard = () => {
       description: e.description || e.categories?.name || 'Expense',
       dateStr: e.expense_date,
       createdAt: e.created_at || '',
+      categoryName: e.categories?.name || null,
       categoryIcon: e.categories?.icon,
     }));
 
@@ -344,10 +347,11 @@ const Dashboard = () => {
       computePlan({
         monthExpenses: expenses,
         monthIncome: income,
+        allIncome: dashboardData?.allIncome,
         recurring,
         todayYmd: todayLocalYmd(),
       }),
-    [computePlan, expenses, income, recurring],
+    [computePlan, expenses, income, dashboardData?.allIncome, recurring],
   );
 
   const variableBills = useMemo(
@@ -551,6 +555,7 @@ const Dashboard = () => {
         wallet_id: walletId,
         income_date: targetDate,
         recurring_id: rule.id,
+        budget_allocation: 'budget',
       });
       if (res?.error) {
         showToast(res.error, 'error');
@@ -1015,8 +1020,6 @@ const Dashboard = () => {
               <ul className="dash-tx-list">
                 {recentTransactions.map((tx) => {
                   const isIncome = tx.type === 'income';
-                  const hasUserEmoji =
-                    !isIncome && tx.categoryIcon && tx.categoryIcon !== '❓';
 
                   return (
                     <li key={tx.id} className="dash-tx-row">
@@ -1026,10 +1029,12 @@ const Dashboard = () => {
                       >
                         {isIncome ? (
                           <ArrowDownLeft size={16} />
-                        ) : hasUserEmoji ? (
-                          <span className="dash-tx-emoji">{tx.categoryIcon}</span>
                         ) : (
-                          <Receipt size={15} />
+                          <CategoryIcon
+                            categoryName={tx.categoryName}
+                            storedIcon={tx.categoryIcon}
+                            size={16}
+                          />
                         )}
                       </div>
 
@@ -1224,6 +1229,7 @@ const Dashboard = () => {
         onClose={() => setQuickAddType(null)}
         onSave={handleSaveQuickIncome}
         wallets={wallets}
+        sinkingFunds={sinkingFunds}
         defaultDate={defaultQuickDate}
       />
     </div>

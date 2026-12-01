@@ -296,12 +296,20 @@ export const useBudgetPlan = (month, year) => {
   };
 
   const computePlan = useCallback(
-    ({ monthExpenses = [], monthIncome = [], recurring = [], todayYmd, visibleWalletIds = null }) =>
+    ({
+      monthExpenses = [],
+      monthIncome = [],
+      allIncome = null,
+      recurring = [],
+      todayYmd,
+      visibleWalletIds = null,
+    }) =>
       computeBudgetPlan({
         year: targetYear,
         month: targetMonth1Based,
         monthExpenses,
         monthIncome,
+        allIncome,
         recurring,
         budgetSettings,
         sinkingFunds,

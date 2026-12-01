@@ -2,7 +2,10 @@ import { useState, useEffect } from 'react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import { format } from 'date-fns';
-import { isSchemaMissingError, MIGRATION_REQUIRED_ERROR } from '../utils/budgetMath';
+import { isSchemaMissingError } from '../utils/budgetMath';
+
+const INCOME_ALLOCATION_MIGRATION_ERROR =
+  'Run supabase/migrations/20261201_v2_1_income_allocation.sql in Supabase SQL Editor first.';
 
 const INCOME_SELECT = `
   *,
@@ -72,17 +75,37 @@ export const useIncome = (month, year) => {
         user_id: user.id,
         income_date: income.income_date || format(new Date(), 'yyyy-MM-dd'),
       };
-      const { data: newInc, error: err } = await supabase
+      let { data: newInc, error: err } = await supabase
         .from('income')
         .insert([payload])
         .select(INCOME_SELECT)
         .single();
 
+      if (
+        err &&
+        isSchemaMissingError(err) &&
+        (!payload.budget_allocation || payload.budget_allocation === 'exclude') &&
+        !payload.sinking_fund_id
+      ) {
+        const {
+          budget_allocation: _omitAlloc,
+          sinking_fund_id: _omitFund,
+          ...legacyPayload
+        } = payload;
+        const retry = await supabase
+          .from('income')
+          .insert([legacyPayload])
+          .select(INCOME_SELECT)
+          .single();
+        newInc = retry.data;
+        err = retry.error;
+      }
+
       if (err) throw err;
       setData((prev) => [newInc, ...prev]);
       return { data: newInc, error: null };
     } catch (err) {
-      const msg = isSchemaMissingError(err) ? MIGRATION_REQUIRED_ERROR : err.message;
+      const msg = isSchemaMissingError(err) ? INCOME_ALLOCATION_MIGRATION_ERROR : err.message;
       setError(msg);
       return { data: null, error: msg };
     } finally {
@@ -106,7 +129,7 @@ export const useIncome = (month, year) => {
       setData((prev) => prev.map((i) => (i.id === id ? updated : i)));
       return { data: updated, error: null };
     } catch (err) {
-      const msg = isSchemaMissingError(err) ? MIGRATION_REQUIRED_ERROR : err.message;
+      const msg = isSchemaMissingError(err) ? INCOME_ALLOCATION_MIGRATION_ERROR : err.message;
       setError(msg);
       return { data: null, error: msg };
     } finally {

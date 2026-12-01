@@ -469,17 +469,20 @@ fun CalendarScreen(
         IncomeFormSheet(
             editingIncome = null,
             wallets = state.wallets,
+            sinkingFunds = state.sinkingFunds,
             defaultDate = sheetDefaultDate ?: state.selectedDate,
             onDismiss = {
                 showIncomeSheet = false
                 sheetDefaultDate = null
             },
-            onSave = { walletId, amount, description, incomeDate ->
+            onSave = { walletId, amount, description, incomeDate, budgetAllocation, sinkingFundId ->
                 viewModel.addIncome(
                     walletId = walletId,
                     amount = amount,
                     description = description,
-                    incomeDate = incomeDate
+                    incomeDate = incomeDate,
+                    budgetAllocation = budgetAllocation,
+                    sinkingFundId = sinkingFundId
                 ) { success ->
                     if (success) {
                         showIncomeSheet = false

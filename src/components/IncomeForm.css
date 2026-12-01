@@ -258,6 +258,40 @@
   line-height: 1.4;
 }
 
+.ww-inc-alloc-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ww-inc-alloc-chip {
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: var(--bg-canvas, #09110F);
+  color: var(--text-secondary, #98B3AA);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.ww-inc-alloc-chip.active {
+  background: rgba(40, 201, 145, 0.18);
+  border-color: #28C991;
+  color: #35D49A;
+}
+
+.ww-inc-field select {
+  width: 100%;
+  background: var(--bg-canvas, #09110F);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+  padding: 10px 12px;
+  color: var(--text-primary, #EEF6F1);
+  font-size: 0.88rem;
+}
+
 @media (max-width: 560px) {
   .ww-inc-panel {
     padding: 20px;

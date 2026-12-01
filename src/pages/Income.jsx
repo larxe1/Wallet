@@ -15,9 +15,10 @@ import {
 import { useIncome } from '../hooks/useIncome';
 import { useRecurring } from '../hooks/useRecurring';
 import { useWallets } from '../hooks/useWallets';
+import { useBudgetPlan } from '../hooks/useBudgetPlan';
 import { useFeedback } from '../context/FeedbackContext';
 import { formatCurrency, formatDate } from '../utils/format';
-import { computeBudgetPlan } from '../utils/budgetMath';
+import { computeBudgetPlan, resolveIncomeAllocation } from '../utils/budgetMath';
 import {
   LEDGER_START_MONTH,
   LEDGER_START_YEAR,
@@ -49,7 +50,26 @@ const Income = () => {
   );
   const { recurring } = useRecurring();
   const { wallets } = useWallets();
+  const { sinkingFunds } = useBudgetPlan(selectedMonth, selectedYear);
   const { showToast, confirm } = useFeedback();
+
+  const sinkingFundMap = useMemo(() => {
+    const map = new Map();
+    (sinkingFunds || []).forEach((sf) => map.set(sf.id, sf.name));
+    return map;
+  }, [sinkingFunds]);
+
+  const formatAllocationBadge = (inc) => {
+    const alloc = resolveIncomeAllocation(inc);
+    if (alloc === 'budget') return { text: 'Budget', cls: 'is-budget' };
+    if (alloc === 'wants') return { text: 'Wants', cls: 'is-wants' };
+    if (alloc === 'emergency') return { text: 'Emergency', cls: 'is-emergency' };
+    if (alloc === 'sinking') {
+      const name = sinkingFundMap.get(inc.sinking_fund_id);
+      return { text: name ? `Sinking · ${name}` : 'Sinking', cls: 'is-sinking' };
+    }
+    return { text: 'Cash Only', cls: 'is-exclude' };
+  };
 
   useEffect(() => {
     setSearchQuery(urlQuery);
@@ -314,9 +334,19 @@ const Income = () => {
                       {formatDate(inc.income_date, 'MMM dd, yyyy')}
                     </td>
                     <td className="inc-desc-cell">
-                      {inc.description || (
-                        <span className="inc-muted-text">No description</span>
-                      )}
+                      <div className="inc-desc-wrap">
+                        <span>
+                          {inc.description || (
+                            <span className="inc-muted-text">No description</span>
+                          )}
+                        </span>
+                        {(() => {
+                          const badge = formatAllocationBadge(inc);
+                          return (
+                            <span className={`inc-alloc-pill ${badge.cls}`}>{badge.text}</span>
+                          );
+                        })()}
+                      </div>
                     </td>
                     <td className="inc-col-right inc-amount-cell">
                       +{formatCurrency(inc.amount)}
@@ -387,6 +417,12 @@ const Income = () => {
                     <span className="inc-mobile-date">
                       {formatDate(inc.income_date, 'MMM dd, yyyy')}
                     </span>
+                    {(() => {
+                      const badge = formatAllocationBadge(inc);
+                      return (
+                        <span className={`inc-alloc-pill ${badge.cls}`}>{badge.text}</span>
+                      );
+                    })()}
                   </div>
 
                   <div className="inc-row-actions">
@@ -442,6 +478,7 @@ const Income = () => {
           handleCloseForm();
         }}
         wallets={wallets}
+        sinkingFunds={sinkingFunds}
       />
     </div>
   );

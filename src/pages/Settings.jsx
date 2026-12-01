@@ -14,21 +14,22 @@ import { useCategories } from '../hooks/useCategories';
 import { usePaymentMethods } from '../hooks/usePaymentMethods';
 import { useFeedback } from '../context/FeedbackContext';
 import CategoryForm from '../components/CategoryForm';
+import CategoryIcon from '../components/CategoryIcon';
 import './Settings.css';
 
 const DEFAULT_CATEGORIES = [
-  { name: 'Rent', icon: '🏠', sort_order: 1 },
-  { name: 'Restaurant', icon: '🍔', sort_order: 2 },
-  { name: 'Grocery', icon: '🛒', sort_order: 3 },
-  { name: 'Subscription', icon: '🔄', sort_order: 4 },
-  { name: 'Transportation', icon: '🚌', sort_order: 5 },
-  { name: 'Work/School', icon: '💼', sort_order: 6 },
-  { name: 'Bills', icon: '🧾', sort_order: 7 },
-  { name: 'Household Items', icon: '🧻', sort_order: 8 },
-  { name: 'Technology', icon: '💻', sort_order: 9 },
-  { name: 'Healthcare', icon: '🏥', sort_order: 10 },
-  { name: 'Service', icon: '🛠️', sort_order: 11 },
-  { name: 'Clothing', icon: '👕', sort_order: 12 }
+  { name: 'Rent', icon: 'home', sort_order: 1 },
+  { name: 'Restaurant', icon: 'restaurant', sort_order: 2 },
+  { name: 'Grocery', icon: 'grocery', sort_order: 3 },
+  { name: 'Subscription', icon: 'subscription', sort_order: 4 },
+  { name: 'Transportation', icon: 'transit', sort_order: 5 },
+  { name: 'Work/School', icon: 'work', sort_order: 6 },
+  { name: 'Bills', icon: 'bills', sort_order: 7 },
+  { name: 'Household Items', icon: 'household', sort_order: 8 },
+  { name: 'Technology', icon: 'tech', sort_order: 9 },
+  { name: 'Healthcare', icon: 'health', sort_order: 10 },
+  { name: 'Service', icon: 'service', sort_order: 11 },
+  { name: 'Clothing', icon: 'clothing', sort_order: 12 }
 ];
 
 const Settings = () => {
@@ -389,7 +390,7 @@ const Settings = () => {
                 }}
               >
                 <span className="set-cat-emoji-badge" aria-hidden="true">
-                  {cat.icon}
+                  <CategoryIcon categoryName={cat.name} storedIcon={cat.icon} size={15} />
                 </span>
                 <span className="set-cat-name">{cat.name}</span>
                 {cat.is_default ? (

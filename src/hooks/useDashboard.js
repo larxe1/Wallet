@@ -53,7 +53,7 @@ export const useDashboard = () => {
             .eq('user_id', user.id),
           supabase
             .from('income')
-            .select('id, amount, wallet_id, income_date')
+            .select('*')
             .eq('user_id', user.id),
         ]);
 
@@ -222,6 +222,7 @@ export const useDashboard = () => {
 
         setData({
           walletsData,
+          allIncome,
           allTotalIncome,
           allTotalExpenses,
           netBalance: allTotalIncome - allTotalExpenses,

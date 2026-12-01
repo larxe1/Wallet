@@ -502,6 +502,56 @@ private fun QuickLogOverlaySheet(
                             onSelect = { viewModel.setExpenseClass(it) },
                             modifier = Modifier.fillMaxWidth()
                         )
+                    } else {
+                        ChipSectionLabel("Where does this go?")
+                        val allocOptions = listOf(
+                            FinanceMath.INCOME_ALLOC_EXCLUDE to "Cash Only",
+                            FinanceMath.INCOME_ALLOC_BUDGET to "Monthly Budget",
+                            FinanceMath.INCOME_ALLOC_WANTS to "Wants",
+                            FinanceMath.INCOME_ALLOC_EMERGENCY to "Emergency Fund",
+                            FinanceMath.INCOME_ALLOC_SINKING to "Sinking Fund"
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            allocOptions.forEach { (key, label) ->
+                                QuickSelectChip(
+                                    label = label,
+                                    selected = state.budgetAllocation == key,
+                                    onClick = { viewModel.setBudgetAllocation(key) }
+                                )
+                            }
+                        }
+
+                        if (state.budgetAllocation == FinanceMath.INCOME_ALLOC_SINKING) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            ChipSectionLabel("Target Sinking Fund")
+                            if (state.sinkingFunds.isEmpty()) {
+                                Text(
+                                    text = "No active sinking funds yet.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ObsidianColors.TextMuted
+                                )
+                            } else {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    state.sinkingFunds.forEach { sf ->
+                                        QuickSelectChip(
+                                            label = sf.name,
+                                            selected = state.sinkingFundId == sf.id,
+                                            onClick = { viewModel.setSinkingFund(sf.id) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 

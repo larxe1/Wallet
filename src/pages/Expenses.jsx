@@ -30,6 +30,7 @@ import {
 import ExpenseForm from '../components/ExpenseForm';
 import MonthSelector from '../components/MonthSelector';
 import MultiSelectDropdown from '../components/MultiSelectDropdown';
+import CategoryIcon from '../components/CategoryIcon';
 import './Expenses.css';
 
 const Expenses = () => {
@@ -304,7 +305,7 @@ const Expenses = () => {
           </div>
 
           <MultiSelectDropdown
-            options={categories.map((c) => ({ id: c.id, label: `${c.icon} ${c.name}` }))}
+            options={categories.map((c) => ({ id: c.id, label: c.name }))}
             selectedIds={selectedCategoryIds}
             onChange={setSelectedCategoryIds}
             placeholder="All Categories"
@@ -446,7 +447,7 @@ const Expenses = () => {
                         {cat ? (
                           <span className="exp-category-pill">
                             <span className="exp-category-emoji" aria-hidden="true">
-                              {cat.icon}
+                              <CategoryIcon categoryName={cat.name} storedIcon={cat.icon} size={14} />
                             </span>
                             <span>{cat.name}</span>
                           </span>
@@ -543,7 +544,7 @@ const Expenses = () => {
                     {cat && (
                       <span className="exp-category-pill">
                         <span className="exp-category-emoji" aria-hidden="true">
-                          {cat.icon}
+                          <CategoryIcon categoryName={cat.name} storedIcon={cat.icon} size={14} />
                         </span>
                         <span>{cat.name}</span>
                       </span>

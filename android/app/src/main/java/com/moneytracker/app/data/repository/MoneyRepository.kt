@@ -58,6 +58,7 @@ data class DashboardBundle(
     val summary: DashboardSummary,
     val monthExpenses: List<Expense>,
     val monthIncome: List<Income>,
+    val allIncome: List<Income> = emptyList(),
     val recurring: List<RecurringTransaction>,
     val wallets: List<Wallet>,
     val categories: List<Category>,
@@ -281,7 +282,8 @@ class MoneyRepository(
                     amount = item.amount,
                     description = item.description?.takeIf { it.isNotBlank() } ?: "Recurring Income",
                     incomeDate = postDateStr,
-                    recurringId = item.id
+                    recurringId = item.id,
+                    budgetAllocation = FinanceMath.INCOME_ALLOC_BUDGET
                 ),
                 allowLegacyFallback = true
             )
@@ -369,6 +371,7 @@ class MoneyRepository(
             summary = summary,
             monthExpenses = monthExpenses,
             monthIncome = monthIncome,
+            allIncome = allIncome,
             recurring = recurring,
             wallets = wallets,
             categories = categories,
@@ -562,7 +565,8 @@ class MoneyRepository(
                     amount = amount,
                     description = rule.description?.takeIf { it.isNotBlank() } ?: "Recurring Income",
                     incomeDate = safeDate,
-                    recurringId = rule.id
+                    recurringId = rule.id,
+                    budgetAllocation = FinanceMath.INCOME_ALLOC_BUDGET
                 ),
                 allowLegacyFallback = true
             )
@@ -798,9 +802,20 @@ class MoneyRepository(
         amount: Double,
         description: String?,
         incomeDate: String,
-        recurringId: String? = null
+        recurringId: String? = null,
+        budgetAllocation: String? = null,
+        sinkingFundId: String? = null
     ): Income {
         val userId = requireUserId()
+        val cleanRecId = recurringId?.takeIf { it.isNotBlank() }
+        val normalizedAlloc = budgetAllocation?.trim()?.lowercase(Locale.US)
+            ?.takeIf { it in FinanceMath.INCOME_ALLOCATIONS }
+            ?: if (cleanRecId != null) FinanceMath.INCOME_ALLOC_BUDGET else FinanceMath.INCOME_ALLOC_EXCLUDE
+        val cleanFundId = if (normalizedAlloc == FinanceMath.INCOME_ALLOC_SINKING) {
+            sinkingFundId?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
         val created = supabase.insertIncome(
             IncomeInsert(
                 userId = userId,
@@ -808,7 +823,9 @@ class MoneyRepository(
                 amount = amount,
                 description = description?.trim()?.takeIf { it.isNotEmpty() },
                 incomeDate = incomeDate.ifBlank { LocalDate.now().format(FinanceMath.ISO_DATE) },
-                recurringId = recurringId?.takeIf { it.isNotBlank() }
+                recurringId = cleanRecId,
+                budgetAllocation = normalizedAlloc,
+                sinkingFundId = cleanFundId
             )
         )
         afterMutation()
@@ -821,9 +838,20 @@ class MoneyRepository(
         amount: Double,
         description: String?,
         incomeDate: String,
-        recurringId: String? = null
+        recurringId: String? = null,
+        budgetAllocation: String? = null,
+        sinkingFundId: String? = null
     ): Income {
         val userId = requireUserId()
+        val cleanRecId = recurringId?.takeIf { it.isNotBlank() }
+        val normalizedAlloc = budgetAllocation?.trim()?.lowercase(Locale.US)
+            ?.takeIf { it in FinanceMath.INCOME_ALLOCATIONS }
+            ?: if (cleanRecId != null) FinanceMath.INCOME_ALLOC_BUDGET else FinanceMath.INCOME_ALLOC_EXCLUDE
+        val cleanFundId = if (normalizedAlloc == FinanceMath.INCOME_ALLOC_SINKING) {
+            sinkingFundId?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
         val updated = supabase.updateIncome(
             id = id,
             userId = userId,
@@ -832,7 +860,9 @@ class MoneyRepository(
                 amount = amount,
                 description = description?.trim()?.takeIf { it.isNotEmpty() },
                 incomeDate = incomeDate,
-                recurringId = recurringId?.takeIf { it.isNotBlank() }
+                recurringId = cleanRecId,
+                budgetAllocation = normalizedAlloc,
+                sinkingFundId = cleanFundId
             )
         )
         afterMutation()

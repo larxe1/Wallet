@@ -5,6 +5,16 @@ import './ChangelogModal.css';
 
 const CHANGELOG = [
   {
+    version: 'v1.4.1',
+    date: '2026-12-01',
+    changes: [
+      'Simplified the Budget card and removed subcaptions',
+      'Added itemized breakdowns on hover or tap so you can inspect every commitment and income line item',
+      'Separated existing Cash Only balances from Budget income and added editable allocation routing (Cash Only, Monthly Budget, Wants, Emergency Fund, or Sinking Fund)',
+      'Replaced Web category emojis with vector icons across pickers, ledgers, charts, and search',
+    ],
+  },
+  {
     version: 'v1.4.0',
     date: '2026-12-01',
     changes: [

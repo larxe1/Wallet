@@ -106,6 +106,8 @@ data class Income(
     val description: String? = null,
     @SerialName("income_date") val incomeDate: String,
     @SerialName("recurring_id") val recurringId: String? = null,
+    @SerialName("budget_allocation") val budgetAllocation: String? = null,
+    @SerialName("sinking_fund_id") val sinkingFundId: String? = null,
     @SerialName("created_at") val createdAt: String? = null,
     val wallets: WalletSummaryRef? = null,
     @Transient val isProjected: Boolean = false
@@ -235,7 +237,9 @@ data class IncomeInsert(
     val amount: Double,
     val description: String? = null,
     @SerialName("income_date") val incomeDate: String,
-    @SerialName("recurring_id") val recurringId: String? = null
+    @SerialName("recurring_id") val recurringId: String? = null,
+    @SerialName("budget_allocation") val budgetAllocation: String? = null,
+    @SerialName("sinking_fund_id") val sinkingFundId: String? = null
 )
 
 @Serializable
@@ -244,7 +248,9 @@ data class IncomeUpdate(
     val amount: Double,
     val description: String? = null,
     @SerialName("income_date") val incomeDate: String,
-    @SerialName("recurring_id") val recurringId: String? = null
+    @SerialName("recurring_id") val recurringId: String? = null,
+    @SerialName("budget_allocation") val budgetAllocation: String? = null,
+    @SerialName("sinking_fund_id") val sinkingFundId: String? = null
 )
 
 @Serializable
@@ -443,11 +449,25 @@ data class VariableBillStatus(
     val expenseClass: String
 )
 
+data class BudgetBreakdownItem(
+    val label: String,
+    val amount: Double,
+    val kind: String = ""
+)
+
+data class OtherCashItem(
+    val label: String,
+    val amount: Double,
+    val date: String = ""
+)
+
 data class SinkingFundContribution(
     val fund: SinkingFund,
     val remainingAmount: Double,
     val monthsRemaining: Int,
-    val monthlySetAside: Double
+    val monthlySetAside: Double,
+    val directAdded: Double = 0.0,
+    val effectiveSaved: Double = fund.savedAmount
 )
 
 data class FlexiblePendingItem(
@@ -468,6 +488,11 @@ data class BudgetPlanSummary(
     val plannedIncome: Double,
     val postedIncome: Double,
     val unpostedRecurringIncome: Double,
+    val otherCashTotal: Double = 0.0,
+    val otherCashItems: List<OtherCashItem> = emptyList(),
+    val extraWantsIncome: Double = 0.0,
+    val allTimeDirectEmergencyIncome: Double = 0.0,
+    val effectiveEmergencyBalance: Double = 0.0,
     val committedEssentials: Double,
     val essentialRecurringUnposted: Double,
     val essentialVariableBillsReserved: Double,
@@ -490,6 +515,12 @@ data class BudgetPlanSummary(
     val totalSpilloverToEmergency: Double,
     val totalVariableBillOverages: Double,
     val flexiblePendingItems: List<FlexiblePendingItem>,
+    val incomeBreakdown: List<BudgetBreakdownItem> = emptyList(),
+    val essentialBreakdown: List<BudgetBreakdownItem> = emptyList(),
+    val sinkingBreakdown: List<BudgetBreakdownItem> = emptyList(),
+    val emergencyBreakdown: List<BudgetBreakdownItem> = emptyList(),
+    val wantsAllowanceBreakdown: List<BudgetBreakdownItem> = emptyList(),
+    val wantsSpentBreakdown: List<BudgetBreakdownItem> = emptyList(),
     val budgetSettings: BudgetSettings
 )
 

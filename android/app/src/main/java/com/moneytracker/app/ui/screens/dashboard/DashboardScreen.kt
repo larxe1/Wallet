@@ -29,6 +29,8 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.PlaylistAddCheck
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Remove
@@ -69,10 +71,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.moneytracker.app.data.model.BudgetBreakdownItem
 import com.moneytracker.app.data.model.BudgetPlanSummary
 import com.moneytracker.app.data.model.Category
 import com.moneytracker.app.data.model.DashboardTimeframe
 import com.moneytracker.app.data.model.FlexiblePendingItem
+import com.moneytracker.app.data.model.OtherCashItem
 import com.moneytracker.app.data.model.PaceDeltaTone
 import com.moneytracker.app.data.model.RecentTxItem
 import com.moneytracker.app.data.model.SinkingFund
@@ -777,14 +781,17 @@ fun DashboardScreen(
         IncomeFormSheet(
             editingIncome = null,
             wallets = state.wallets,
+            sinkingFunds = state.sinkingFunds,
             defaultDate = null,
             onDismiss = { quickAddType = null },
-            onSave = { walletId, amount, description, incomeDate ->
+            onSave = { walletId, amount, description, incomeDate, budgetAllocation, sinkingFundId ->
                 viewModel.quickAddIncome(
                     walletId = walletId,
                     amount = amount,
                     description = description,
-                    incomeDate = incomeDate
+                    incomeDate = incomeDate,
+                    budgetAllocation = budgetAllocation,
+                    sinkingFundId = sinkingFundId
                 ) { ok ->
                     if (ok) quickAddType = null
                 }
@@ -1095,8 +1102,8 @@ private fun MoneyLeftBreakdownCard(
     } else {
         "${settings.emergencyValue.roundToInt()}%"
     }
-    val emergencyGoalCaption = if (settings.emergencyTarget > 0.0 || settings.emergencyCurrentBalance > 0.0) {
-        "Saved ${FinanceMath.formatPhpCurrency(settings.emergencyCurrentBalance, compact = true, masked = isPrivacyMode)}" +
+    val emergencyGoalCaption = if (settings.emergencyTarget > 0.0 || plan.effectiveEmergencyBalance > 0.0) {
+        "Saved ${FinanceMath.formatPhpCurrency(plan.effectiveEmergencyBalance, compact = true, masked = isPrivacyMode)}" +
             if (settings.emergencyTarget > 0.0) {
                 " / ${FinanceMath.formatPhpCurrency(settings.emergencyTarget, compact = true, masked = isPrivacyMode)}"
             } else ""
@@ -1104,48 +1111,52 @@ private fun MoneyLeftBreakdownCard(
         "Tap Configure to set % or ₱"
     }
 
+    var expandedKey by remember { mutableStateOf<String?>(null) }
+
     ObsidianSurfaceCard(
         modifier = Modifier.fillMaxWidth(),
         cornerRadius = 22.dp,
         contentPadding = PaddingValues(16.dp)
     ) {
         Text(
-            text = "Monthly Money Left",
+            text = "Budget",
             style = MaterialTheme.typography.titleLarge,
             color = ObsidianColors.TextPrimary
         )
-        Spacer(modifier = Modifier.height(2.dp))
-        Text(
-            text = "Where every peso goes before wants spending",
-            style = MaterialTheme.typography.bodySmall,
-            color = ObsidianColors.TextSecondary
-        )
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
         WaterfallLine(
-            label = "Monthly Income",
-            subtitle = if (plan.unpostedRecurringIncome > 0.0) {
-                "Posted ${FinanceMath.formatPhpCurrency(plan.postedIncome, compact = true, masked = isPrivacyMode)} + Expected ${FinanceMath.formatPhpCurrency(plan.unpostedRecurringIncome, compact = true, masked = isPrivacyMode)}"
-            } else {
-                "Posted & scheduled income"
-            },
+            label = "Budget Income",
+            subtitle = null,
             amountText = FinanceMath.formatPhpCurrency(plan.plannedIncome, masked = isPrivacyMode),
-            amountColor = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.EmeraldPrimary
+            amountColor = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.EmeraldPrimary,
+            breakdown = plan.incomeBreakdown,
+            isExpanded = expandedKey == "income",
+            onToggleExpand = { expandedKey = if (expandedKey == "income") null else "income" },
+            isPrivacyMode = isPrivacyMode
         )
 
         WaterfallLine(
             label = "Minus Essential Commitments",
-            subtitle = "Fixed bills, variable caps & essential spend",
+            subtitle = null,
             amountText = "-${FinanceMath.formatPhpCurrency(plan.committedEssentials, masked = isPrivacyMode)}",
-            amountColor = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.TextPrimary
+            amountColor = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.TextPrimary,
+            breakdown = plan.essentialBreakdown,
+            isExpanded = expandedKey == "essentials",
+            onToggleExpand = { expandedKey = if (expandedKey == "essentials") null else "essentials" },
+            isPrivacyMode = isPrivacyMode
         )
 
         WaterfallLine(
             label = "Minus Sinking Funds",
-            subtitle = "Monthly goal set-aside",
+            subtitle = null,
             amountText = "-${FinanceMath.formatPhpCurrency(plan.sinkingFundMonthly, masked = isPrivacyMode)}",
-            amountColor = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.ElectricViolet
+            amountColor = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.ElectricViolet,
+            breakdown = plan.sinkingBreakdown,
+            isExpanded = expandedKey == "sinking",
+            onToggleExpand = { expandedKey = if (expandedKey == "sinking") null else "sinking" },
+            isPrivacyMode = isPrivacyMode
         )
 
         HorizontalDivider(
@@ -1155,88 +1166,116 @@ private fun MoneyLeftBreakdownCard(
         )
 
         WaterfallLine(
-            label = "Equals Money Left to Allocate",
+            label = "Equals Left to Allocate",
             subtitle = null,
             amountText = FinanceMath.formatPhpCurrency(plan.moneyLeftToAllocate, masked = isPrivacyMode),
             amountColor = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.TextPrimary,
             emphasized = true
         )
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (plan.emergencyBreakdown.isNotEmpty()) {
+                            Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    expandedKey = if (expandedKey == "emergency") null else "emergency"
+                                }
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .padding(vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Minus Emergency Fund",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = ObsidianColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(ObsidianColors.EmeraldPrimary.copy(alpha = 0.14f))
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = emergencyBadge,
+                                style = MonoStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                                color = ObsidianColors.EmeraldPrimary
+                            )
+                        }
+                        if (plan.emergencyBreakdown.isNotEmpty()) {
+                            Icon(
+                                imageVector = if (expandedKey == "emergency") {
+                                    Icons.Rounded.KeyboardArrowUp
+                                } else {
+                                    Icons.Rounded.KeyboardArrowDown
+                                },
+                                contentDescription = "Toggle breakdown",
+                                tint = ObsidianColors.TextMuted,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
                     Text(
-                        text = "Minus Emergency Fund",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = ObsidianColors.TextPrimary,
+                        text = emergencyGoalCaption,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ObsidianColors.TextSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Box(
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = "-${FinanceMath.formatPhpCurrency(plan.emergencyAllocation, masked = isPrivacyMode)}",
+                        style = MonoStyle.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+                        color = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.EmeraldPrimary,
+                        maxLines = 1
+                    )
+                    Surface(
                         modifier = Modifier
+                            .padding(top = 4.dp)
                             .clip(RoundedCornerShape(999.dp))
-                            .background(ObsidianColors.EmeraldPrimary.copy(alpha = 0.14f))
-                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                            .clickable(role = Role.Button, onClick = onConfigureEmergency),
+                        shape = RoundedCornerShape(999.dp),
+                        color = ObsidianColors.JadeElevated,
+                        border = BorderStroke(1.dp, ObsidianColors.HairlineHover)
                     ) {
-                        Text(
-                            text = emergencyBadge,
-                            style = MonoStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
-                            color = ObsidianColors.EmeraldPrimary
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Shield,
+                                contentDescription = null,
+                                tint = ObsidianColors.EmeraldPrimary,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = "Configure",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ObsidianColors.TextPrimary
+                            )
+                        }
                     }
                 }
-                Text(
-                    text = emergencyGoalCaption,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = ObsidianColors.TextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
-            Spacer(modifier = Modifier.width(8.dp))
-            Column(horizontalAlignment = Alignment.End) {
-                Text(
-                    text = "-${FinanceMath.formatPhpCurrency(plan.emergencyAllocation, masked = isPrivacyMode)}",
-                    style = MonoStyle.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
-                    color = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.EmeraldPrimary,
-                    maxLines = 1
-                )
-                Surface(
-                    modifier = Modifier
-                        .padding(top = 4.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .clickable(role = Role.Button, onClick = onConfigureEmergency),
-                    shape = RoundedCornerShape(999.dp),
-                    color = ObsidianColors.JadeElevated,
-                    border = BorderStroke(1.dp, ObsidianColors.HairlineHover)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Shield,
-                            contentDescription = null,
-                            tint = ObsidianColors.EmeraldPrimary,
-                            modifier = Modifier.size(12.dp)
-                        )
-                        Text(
-                            text = "Configure",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = ObsidianColors.TextPrimary
-                        )
-                    }
-                }
+            if (expandedKey == "emergency" && plan.emergencyBreakdown.isNotEmpty()) {
+                BudgetBreakdownList(items = plan.emergencyBreakdown, isPrivacyMode = isPrivacyMode)
             }
         }
 
@@ -1248,34 +1287,27 @@ private fun MoneyLeftBreakdownCard(
 
         WaterfallLine(
             label = "Equals Wants Allowance",
-            subtitle = if (plan.totalSpilloverToWants > 0.0 || plan.totalVariableBillOverages > 0.0) {
-                val parts = buildList {
-                    if (plan.totalSpilloverToWants > 0.0) {
-                        add("+${FinanceMath.formatPhpCurrency(plan.totalSpilloverToWants, compact = true, masked = isPrivacyMode)} bill savings")
-                    }
-                    if (plan.totalVariableBillOverages > 0.0) {
-                        add("-${FinanceMath.formatPhpCurrency(plan.totalVariableBillOverages, compact = true, masked = isPrivacyMode)} bill overage")
-                    }
-                }
-                parts.joinToString(" · ")
-            } else null,
+            subtitle = null,
             amountText = FinanceMath.formatPhpCurrency(plan.wantsAllowance, masked = isPrivacyMode),
             amountColor = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.TextPrimary,
-            emphasized = true
+            emphasized = true,
+            breakdown = plan.wantsAllowanceBreakdown,
+            isExpanded = expandedKey == "wantsAllowance",
+            onToggleExpand = {
+                expandedKey = if (expandedKey == "wantsAllowance") null else "wantsAllowance"
+            },
+            isPrivacyMode = isPrivacyMode
         )
 
         WaterfallLine(
-            label = "Minus Non-Essential Recurring",
-            subtitle = "Subscriptions & non-essential rules",
-            amountText = "-${FinanceMath.formatPhpCurrency(plan.nonEssentialRecurringCommitted, masked = isPrivacyMode)}",
-            amountColor = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.Warning
-        )
-
-        WaterfallLine(
-            label = "Minus Wants Spent",
-            subtitle = "Discretionary expenses logged this month",
-            amountText = "-${FinanceMath.formatPhpCurrency(plan.postedNonEssentialExpenses, masked = isPrivacyMode)}",
-            amountColor = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.Danger
+            label = "Minus Wants & Subscriptions",
+            subtitle = null,
+            amountText = "-${FinanceMath.formatPhpCurrency(plan.wantsCommittedAndSpent, masked = isPrivacyMode)}",
+            amountColor = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.Warning,
+            breakdown = plan.wantsSpentBreakdown,
+            isExpanded = expandedKey == "wantsSpent",
+            onToggleExpand = { expandedKey = if (expandedKey == "wantsSpent") null else "wantsSpent" },
+            isPrivacyMode = isPrivacyMode
         )
 
         HorizontalDivider(
@@ -1295,6 +1327,96 @@ private fun MoneyLeftBreakdownCard(
             },
             emphasized = true
         )
+
+        if (plan.otherCashTotal > 0.0) {
+            HorizontalDivider(
+                color = ObsidianColors.Hairline,
+                thickness = 1.dp,
+                modifier = Modifier.padding(vertical = 8.dp)
+            )
+            WaterfallLine(
+                label = "Other Cash (Not in Budget)",
+                subtitle = null,
+                amountText = FinanceMath.formatPhpCurrency(plan.otherCashTotal, masked = isPrivacyMode),
+                amountColor = ObsidianColors.TextSecondary,
+                breakdown = plan.otherCashItems.map {
+                    BudgetBreakdownItem(label = it.label, amount = it.amount, kind = it.date)
+                },
+                isExpanded = expandedKey == "otherCash",
+                onToggleExpand = { expandedKey = if (expandedKey == "otherCash") null else "otherCash" },
+                isPrivacyMode = isPrivacyMode
+            )
+        }
+    }
+}
+
+@Composable
+private fun BudgetBreakdownList(
+    items: List<BudgetBreakdownItem>,
+    isPrivacyMode: Boolean
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp, bottom = 6.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = ObsidianColors.JadeElevated,
+        border = BorderStroke(1.dp, ObsidianColors.Hairline)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            items.forEach { item ->
+                val kindTag = when (item.kind) {
+                    "expected" -> "Expected"
+                    "scheduled" -> "Scheduled"
+                    "direct" -> "Direct"
+                    "spillover" -> "Saved"
+                    "overage" -> "Overage"
+                    "variable_bill" -> "Bill"
+                    else -> ""
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = item.label,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ObsidianColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (kindTag.isNotEmpty()) {
+                            Text(
+                                text = kindTag,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ObsidianColors.TextMuted
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = FinanceMath.formatPhpCurrency(item.amount, masked = isPrivacyMode),
+                        style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                        color = if (item.amount < 0.0 && !isPrivacyMode) {
+                            ObsidianColors.Danger
+                        } else {
+                            ObsidianColors.TextSecondary
+                        },
+                        maxLines = 1
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -1304,47 +1426,83 @@ private fun WaterfallLine(
     subtitle: String?,
     amountText: String,
     amountColor: Color,
-    emphasized: Boolean = false
+    emphasized: Boolean = false,
+    breakdown: List<BudgetBreakdownItem> = emptyList(),
+    isExpanded: Boolean = false,
+    onToggleExpand: (() -> Unit)? = null,
+    isPrivacyMode: Boolean = false
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 5.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = label,
-                style = if (emphasized) {
-                    MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                } else {
-                    MaterialTheme.typography.bodyMedium
-                },
-                color = ObsidianColors.TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (!subtitle.isNullOrBlank()) {
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = ObsidianColors.TextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+    val canExpand = breakdown.isNotEmpty() && onToggleExpand != null
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (canExpand) {
+                        Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = { onToggleExpand?.invoke() })
+                    } else {
+                        Modifier
+                    }
                 )
+                .padding(vertical = 5.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = label,
+                        style = if (emphasized) {
+                            MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                        } else {
+                            MaterialTheme.typography.bodyMedium
+                        },
+                        color = ObsidianColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (canExpand) {
+                        Icon(
+                            imageVector = if (isExpanded) {
+                                Icons.Rounded.KeyboardArrowUp
+                            } else {
+                                Icons.Rounded.KeyboardArrowDown
+                            },
+                            contentDescription = "Toggle breakdown",
+                            tint = ObsidianColors.TextMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ObsidianColors.TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(
+                text = amountText,
+                style = MonoStyle.copy(
+                    fontSize = if (emphasized) 15.sp else 14.sp,
+                    fontWeight = if (emphasized) FontWeight.Bold else FontWeight.SemiBold
+                ),
+                color = amountColor,
+                maxLines = 1
+            )
         }
-        Spacer(modifier = Modifier.width(10.dp))
-        Text(
-            text = amountText,
-            style = MonoStyle.copy(
-                fontSize = if (emphasized) 15.sp else 14.sp,
-                fontWeight = if (emphasized) FontWeight.Bold else FontWeight.SemiBold
-            ),
-            color = amountColor,
-            maxLines = 1
-        )
+        if (canExpand && isExpanded) {
+            BudgetBreakdownList(items = breakdown, isPrivacyMode = isPrivacyMode)
+        }
     }
 }
 
@@ -1535,7 +1693,7 @@ private fun SinkingFundsCard(
             contributions.forEachIndexed { idx, contrib ->
                 val fund = contrib.fund
                 val progress = if (fund.targetAmount > 0.0) {
-                    (fund.savedAmount / fund.targetAmount).toFloat().coerceIn(0f, 1f)
+                    (contrib.effectiveSaved / fund.targetAmount).toFloat().coerceIn(0f, 1f)
                 } else {
                     0f
                 }
@@ -1613,7 +1771,7 @@ private fun SinkingFundsCard(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "${FinanceMath.formatPhpCurrency(fund.savedAmount, compact = true, masked = isPrivacyMode)} / ${FinanceMath.formatPhpCurrency(fund.targetAmount, compact = true, masked = isPrivacyMode)}",
+                            text = "${FinanceMath.formatPhpCurrency(contrib.effectiveSaved, compact = true, masked = isPrivacyMode)} / ${FinanceMath.formatPhpCurrency(fund.targetAmount, compact = true, masked = isPrivacyMode)}",
                             style = MonoStyle.copy(fontSize = 12.sp),
                             color = ObsidianColors.TextSecondary
                         )

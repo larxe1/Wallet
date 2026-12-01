@@ -145,6 +145,15 @@ class SupabaseClient(
     )
 
     @Serializable
+    private data class LegacyIncomeUpdate(
+        @SerialName("wallet_id") val walletId: String,
+        val amount: Double,
+        val description: String? = null,
+        @SerialName("income_date") val incomeDate: String,
+        @SerialName("recurring_id") val recurringId: String? = null
+    )
+
+    @Serializable
     private data class LegacyRecurringInsert(
         @SerialName("user_id") val userId: String,
         val type: String,
@@ -679,7 +688,10 @@ class SupabaseClient(
                 extractErrorCode(text)
             )
             if (isSchemaMissingException(err)) {
-                if (allowLegacyFallback) {
+                val canFallback = allowLegacyFallback ||
+                    ((payload.budgetAllocation == null || payload.budgetAllocation == "exclude") &&
+                        payload.sinkingFundId == null)
+                if (canFallback) {
                     val legacy = LegacyIncomeInsert(
                         userId = payload.userId,
                         walletId = payload.walletId,
@@ -698,7 +710,11 @@ class SupabaseClient(
                     val retryList: List<Income> = decodeOrThrow(retryResp, retryText, "Failed to add income")
                     return retryList.firstOrNull() ?: throw SupabaseException("Income insert returned empty response")
                 }
-                throw SupabaseException(MIGRATION_REQUIRED_ERROR, err.statusCode, err.errorCode)
+                throw SupabaseException(
+                    "Run supabase/migrations/20261201_v2_1_income_allocation.sql in Supabase SQL Editor to enable income budget allocation.",
+                    err.statusCode,
+                    err.errorCode
+                )
             }
             throw err
         }
@@ -707,7 +723,7 @@ class SupabaseClient(
     }
 
     suspend fun updateIncome(id: String, userId: String, payload: IncomeUpdate): Income {
-        val bodyJson = if (payload.recurringId != null) {
+        val bodyJson = if (payload.recurringId != null || payload.budgetAllocation != null) {
             explicitNullJson.encodeToString(payload)
         } else {
             json.encodeToString(payload)
@@ -729,7 +745,40 @@ class SupabaseClient(
                 extractErrorCode(text)
             )
             if (isSchemaMissingException(err)) {
-                throw SupabaseException(MIGRATION_REQUIRED_ERROR, err.statusCode, err.errorCode)
+                val canFallback =
+                    (payload.budgetAllocation == null || payload.budgetAllocation == "exclude") &&
+                        payload.sinkingFundId == null
+                if (canFallback) {
+                    val legacy = LegacyIncomeUpdate(
+                        walletId = payload.walletId,
+                        amount = payload.amount,
+                        description = payload.description,
+                        incomeDate = payload.incomeDate,
+                        recurringId = payload.recurringId
+                    )
+                    val legacyJson = if (legacy.recurringId != null) {
+                        explicitNullJson.encodeToString(legacy)
+                    } else {
+                        json.encodeToString(legacy)
+                    }
+                    val (retryResp, retryText) = executeAuthenticated { session ->
+                        httpClient.patch("$baseUrl/rest/v1/income") {
+                            applySupabaseAuth(session, prefer = "return=representation")
+                            parameter("select", INCOME_SELECT)
+                            parameter("id", "eq.$id")
+                            parameter("user_id", "eq.$userId")
+                            contentType(ContentType.Application.Json)
+                            setBody(legacyJson)
+                        }
+                    }
+                    val retryList: List<Income> = decodeOrThrow(retryResp, retryText, "Failed to update income")
+                    return retryList.firstOrNull() ?: throw SupabaseException("Income update returned empty response")
+                }
+                throw SupabaseException(
+                    "Run supabase/migrations/20261201_v2_1_income_allocation.sql in Supabase SQL Editor to enable income budget allocation.",
+                    err.statusCode,
+                    err.errorCode
+                )
             }
             throw err
         }
