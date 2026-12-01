@@ -138,7 +138,7 @@ The palette pairs deep obsidian-emerald surfaces with luminous mint-emerald prim
 ### Hierarchy
 - **Display** (`800`, `1.5rem–1.75rem`, line-height `1.15`, tracking `-0.03em`): Top-level page titles (`My Dashboard`, `Money Tracker` login heading).
 - **Headline** (`700`, `1.25rem`, line-height `1.25`, tracking `-0.025em`): Section and modal headers (`Release Notes`, `ExpenseForm`, `IncomeForm`).
-- **Title** (`700`, `1.05rem`, line-height `1.3`, tracking `-0.02em`): Card headers (`Cashflow & Spending`, `Category Breakdown`, `My Balance`).
+- **Title** (`700`, `1.05rem`, line-height `1.3`, tracking `-0.02em`): Card headers (`Spending Trend`, `Category Breakdown`, `Cash on Hand`, `Wants Budget`, `Monthly Money Left`).
 - **Body** (`400–600`, `0.875rem–0.925rem`, line-height `1.5`): Descriptions, form labels, ledger entries, and navigation tooltips (`text-wrap: balance` applied to headings).
 - **Monospace / Tabular** (`500–600`, `0.8rem–1.35rem`, `font-variant-numeric: tabular-nums`): Currency amounts (`₱`), ledger columns, calculator display, axis ticks, and release version tags.
 
@@ -153,10 +153,10 @@ Money Tracker uses a persistent floating navigation shell enclosing responsive s
 
 - **Desktop Navigation Rail (`>= 900px`):** Fixed slim left floating icon rail (`76px` wide, inset `16px` from top/left/bottom) dividing primary workspace destinations (`Dashboard`, `Expenses`, `Income`, `Calendar`, `Recurring`) from utility controls (`Settings`, `Release Notes`) and bottom `Sign Out`. Content reserves `margin-left: 108px` and centers inside a `1480px` max-width container.
 - **Top Header Bar:** Three-zone grid (`auto minmax(260px, 470px) auto`) anchored above `<Outlet />`:
-  - *Left:* Geometric emerald SVG brand mark, `Money Tracker` wordmark, and clickable `v1.3.0` changelog trigger pill.
+  - *Left:* Geometric emerald SVG brand mark, `Money Tracker` wordmark, and clickable `v1.4.0` changelog trigger pill.
   - *Center:* Global Quick Search pill (`Ctrl K` / `/` shortcut) querying pages and current-month transactions.
   - *Right:* Email-derived greeting pill (`Hi, <Name>`) + gradient monogram avatar (plus compact mobile sign-out button below `900px`).
-- **Dashboard Executive Grid:** Two-column desktop grid (`minmax(0, 1fr) 380px`, `24px` gap) pairing left analytical controls (header bar, primary chart card, and `1.15fr / 0.85fr` bottom split for donut chart + stacked Income/Expense KPIs) with the right-hand `My Balance` card, overlapping frosted Transactions tray, and 2-column mini insight widgets (`Recurring` + `Spending Pace`).
+- **Dashboard Executive Grid:** Two-column desktop grid (`minmax(0, 1fr) 380px`, `24px` gap) pairing left analytical controls (header bar with Visible-by-default privacy toggle, `Spending Trend` primary chart card, and `1.15fr / 0.85fr` bottom split for donut chart + stacked Monthly Income/Monthly Spent KPIs) with the right-hand `Cash on Hand` card, overlapping frosted Transactions tray, and 2-column mini insight widgets (`Recurring` peso commitments + `Spending Pace`), followed by the full-width `BudgetPlanPanel` (`Wants Budget`, `Monthly Money Left` waterfall, `Variable Bills`, `Sinking Funds`, and `Due This Month` flexible checklist).
 - **Mobile & Tablet Adaptation (`< 900px` / `< 768px`):**
   - Left rail transforms into a fixed bottom floating dock bar (`height: 64px`, `12px` inset) with `96px` bottom content padding so dock controls never obscure ledger totals.
   - Top bar wraps cleanly into two rows below `720px` (brand + user on row 1, full-width quick search on row 2).
@@ -195,8 +195,8 @@ Depth uses a strict two-tier separation: **solid tonal layering** for resting su
 - **Dropdown Popovers:** `MonthSelector` and `MultiSelectDropdown` render frosted elevated popovers with `AnimatePresence`, Escape/click-outside dismissal, and `aria-expanded` attributes.
 
 ### Cards & Balance Card
-- **Sculpted Surface Card (`.surface-card`):** `20px` radius, `#121E1B` solid fill, `1px` `rgba(255,255,255,0.07)` border, inner specular top highlight.
-- **Balance Card (`BalanceCard`):** Signature emerald-mesh card (`224px` height, `22px` radius) featuring decorative light-wave SVG, net balance (`AnimatedNumber` honoring default privacy masking `••••••`), inflow/outflow summary, and circular white `+` quick-add trigger.
+- **Sculpted Surface Card (`.surface-card`):** `20px` radius, `#121E1B` solid fill, `1px` `rgba(255,255,255,0.07)` border, inner specular top highlight. Used by `BudgetPlanPanel` (`Wants Budget`, `Monthly Money Left`, `Variable Bills`, `Sinking Funds`, `Due This Month`) with zero nested `.glass-card` containers.
+- **Balance Card (`BalanceCard`):** Signature emerald-mesh card (`224px` height, `22px` radius) featuring decorative light-wave SVG, cumulative **Cash on Hand** (`AnimatedNumber`, opening Visible by default on Web with optional `••••••` privacy masking), all-time inflow/outflow summary, and circular white `+` quick-add trigger.
 - **Overlapping Transactions Tray:** Positioned seamlessly over the lower margin of the Balance Card using `rgba(18, 32, 28, 0.72)` frosted glass (`blur(22px)`) and top specular highlight.
 
 ### Inputs & Native Browser Integration

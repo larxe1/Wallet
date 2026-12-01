@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Calculate
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDefaults
@@ -325,6 +326,37 @@ fun IncomeFormSheet(
                         style = MaterialTheme.typography.labelMedium,
                         color = ObsidianColors.EmeraldPrimary
                     )
+                }
+            }
+
+            val parsedChosenDate = remember(dateStr) { FinanceMath.parseLocalDate(dateStr) }
+            val isBeforeDec2026 = parsedChosenDate != null &&
+                parsedChosenDate.isBefore(LocalDate.of(FinanceMath.MIN_YEAR, FinanceMath.MIN_MONTH, 1))
+            if (isBeforeDec2026) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = ObsidianColors.Warning.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, ObsidianColors.Warning.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.WarningAmber,
+                            contentDescription = null,
+                            tint = ObsidianColors.Warning,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "This date is before Dec 2026. It will still be saved, but monthly views start at Dec 2026.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ObsidianColors.Warning
+                        )
+                    }
                 }
             }
 

@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDefaults
@@ -72,6 +73,7 @@ import androidx.compose.ui.unit.sp
 import com.moneytracker.app.data.model.Category
 import com.moneytracker.app.data.model.Expense
 import com.moneytracker.app.data.model.PaymentMethod
+import com.moneytracker.app.data.model.RecurringTransaction
 import com.moneytracker.app.data.model.Wallet
 import com.moneytracker.app.domain.FinanceMath
 import com.moneytracker.app.ui.theme.MonoStyle
@@ -116,6 +118,7 @@ fun ExpenseFormSheet(
     wallets: List<Wallet>,
     categories: List<Category>,
     paymentMethods: List<PaymentMethod>,
+    variableBillRules: List<RecurringTransaction> = emptyList(),
     defaultDate: String? = null,
     onDismiss: () -> Unit,
     onSave: (
@@ -125,7 +128,9 @@ fun ExpenseFormSheet(
         amount: Double,
         description: String,
         expenseDate: String,
-        installmentMonths: Int
+        installmentMonths: Int,
+        expenseClass: String,
+        variableBillId: String?
     ) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -155,6 +160,21 @@ fun ExpenseFormSheet(
             editingExpense?.paymentMethodId ?: paymentMethods.firstOrNull()?.id
         )
     }
+    var expenseClass by remember(editingExpense?.id) {
+        val initialCatName = editingExpense?.categories?.name
+            ?: categories.find { it.id == (editingExpense?.categoryId ?: categories.firstOrNull()?.id) }?.name
+        mutableStateOf(
+            if (editingExpense != null) {
+                FinanceMath.resolveExpenseClass(editingExpense.expenseClass, initialCatName)
+            } else {
+                FinanceMath.defaultExpenseClassForCategory(initialCatName)
+            }
+        )
+    }
+    var hasUserOverriddenClass by remember(editingExpense?.id) { mutableStateOf(false) }
+    var selectedVariableBillId by remember(editingExpense?.id) {
+        mutableStateOf(editingExpense?.variableBillId)
+    }
     var dateStr by remember(editingExpense?.id, defaultDate) {
         val initial = editingExpense?.expenseDate
             ?.let { FinanceMath.parseLocalDate(it)?.format(FinanceMath.ISO_DATE) }
@@ -174,7 +194,11 @@ fun ExpenseFormSheet(
             selectedWalletId = FinanceMath.primaryWallet(wallets)?.id.orEmpty()
         }
         if (!isEditing && selectedCategoryId == null && categories.isNotEmpty()) {
-            selectedCategoryId = categories.first().id
+            val firstCat = categories.first()
+            selectedCategoryId = firstCat.id
+            if (!hasUserOverriddenClass) {
+                expenseClass = FinanceMath.defaultExpenseClassForCategory(firstCat.name)
+            }
         }
         if (!isEditing && selectedPaymentMethodId == null && paymentMethods.isNotEmpty()) {
             selectedPaymentMethodId = paymentMethods.first().id
@@ -365,6 +389,37 @@ fun ExpenseFormSheet(
                 }
             }
 
+            val parsedChosenDate = remember(dateStr) { FinanceMath.parseLocalDate(dateStr) }
+            val isBeforeDec2026 = parsedChosenDate != null &&
+                parsedChosenDate.isBefore(LocalDate.of(FinanceMath.MIN_YEAR, FinanceMath.MIN_MONTH, 1))
+            if (isBeforeDec2026) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = ObsidianColors.Warning.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, ObsidianColors.Warning.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.WarningAmber,
+                            contentDescription = null,
+                            tint = ObsidianColors.Warning,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "This date is before Dec 2026. It will still be saved, but monthly views start at Dec 2026.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ObsidianColors.Warning
+                        )
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(14.dp))
 
             // Category Selector
@@ -389,7 +444,13 @@ fun ExpenseFormSheet(
                         val selected = category.id == selectedCategoryId
                         FilterChip(
                             selected = selected,
-                            onClick = { selectedCategoryId = category.id },
+                            onClick = {
+                                selectedCategoryId = category.id
+                                if (!isEditing) {
+                                    expenseClass = FinanceMath.defaultExpenseClassForCategory(category.name)
+                                    hasUserOverriddenClass = false
+                                }
+                            },
                             leadingIcon = {
                                 CategoryIcon(
                                     categoryName = category.name,
@@ -416,6 +477,95 @@ fun ExpenseFormSheet(
                                 selected = selected,
                                 borderColor = ObsidianColors.Hairline,
                                 selectedBorderColor = ObsidianColors.EmeraldPrimary
+                            ),
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Essential / Non-Essential Budget Class Toggle
+            Text(
+                text = "Budget Type",
+                style = MaterialTheme.typography.labelLarge,
+                color = ObsidianColors.TextSecondary
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            ObsidianSegmentedPill(
+                options = listOf(
+                    FinanceMath.EXPENSE_CLASS_ESSENTIAL to "Essential",
+                    FinanceMath.EXPENSE_CLASS_NON_ESSENTIAL to "Non-Essential"
+                ),
+                selected = expenseClass,
+                onSelect = { next ->
+                    expenseClass = next
+                    hasUserOverriddenClass = true
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            // Optional Variable Bill Attribution
+            if (variableBillRules.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(14.dp))
+                Text(
+                    text = "Counts toward Variable Bill",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = ObsidianColors.TextSecondary
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    item(key = "vb-none") {
+                        val isNone = selectedVariableBillId == null
+                        FilterChip(
+                            selected = isNone,
+                            onClick = { selectedVariableBillId = null },
+                            label = { Text("None", maxLines = 1) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = ObsidianColors.JadeMuted,
+                                labelColor = ObsidianColors.TextSecondary,
+                                selectedContainerColor = ObsidianColors.EmeraldPrimary.copy(alpha = 0.18f),
+                                selectedLabelColor = ObsidianColors.EmeraldBright
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = isNone,
+                                borderColor = ObsidianColors.Hairline,
+                                selectedBorderColor = ObsidianColors.EmeraldPrimary
+                            ),
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        )
+                    }
+                    items(variableBillRules, key = { it.id }) { rule ->
+                        val selected = selectedVariableBillId == rule.id
+                        val billLabel = rule.description?.takeIf { it.isNotBlank() }
+                            ?: rule.categories?.name
+                            ?: "Variable Bill"
+                        FilterChip(
+                            selected = selected,
+                            onClick = { selectedVariableBillId = rule.id },
+                            label = {
+                                Text(
+                                    text = "$billLabel (${FinanceMath.formatPhpCurrency(rule.amount, compact = true)})",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = ObsidianColors.JadeMuted,
+                                labelColor = ObsidianColors.TextSecondary,
+                                selectedContainerColor = ObsidianColors.ElectricViolet.copy(alpha = 0.2f),
+                                selectedLabelColor = ObsidianColors.TextPrimary
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = selected,
+                                borderColor = ObsidianColors.Hairline,
+                                selectedBorderColor = ObsidianColors.ElectricViolet
                             ),
                             modifier = Modifier.heightIn(min = 48.dp)
                         )
@@ -649,7 +799,9 @@ fun ExpenseFormSheet(
                                     parsedAmount,
                                     description.trim(),
                                     dateStr,
-                                    months
+                                    months,
+                                    expenseClass,
+                                    selectedVariableBillId
                                 )
                             }
                         }

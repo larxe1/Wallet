@@ -5,27 +5,18 @@ import AnimatedNumber from './AnimatedNumber';
 import './BalanceCard.css';
 
 export default function BalanceCard({
-  walletName = 'My Balance',
+  walletName = 'Cash on Hand',
   walletColor = '#28C991',
   totalIncome = 0,
   totalExpenses = 0,
   isPrivacyMode = false,
-  isFront = true,
   onQuickAdd,
-  onClick,
-  depth = 0,
 }) {
   const [quickMenuOpen, setQuickMenuOpen] = useState(false);
   const menuRef = useRef(null);
 
   const balance = (Number(totalIncome) || 0) - (Number(totalExpenses) || 0);
   const isNegative = balance < 0;
-
-  useEffect(() => {
-    if (!isFront && quickMenuOpen) {
-      setQuickMenuOpen(false);
-    }
-  }, [isFront, quickMenuOpen]);
 
   useEffect(() => {
     if (!quickMenuOpen) return;
@@ -45,13 +36,6 @@ export default function BalanceCard({
     };
   }, [quickMenuOpen]);
 
-  const handleCardClick = (e) => {
-    if (!isFront && onClick) {
-      e.stopPropagation();
-      onClick();
-    }
-  };
-
   const handleQuickAddToggle = (e) => {
     e.stopPropagation();
     setQuickMenuOpen((prev) => !prev);
@@ -63,49 +47,40 @@ export default function BalanceCard({
     if (onQuickAdd) onQuickAdd(type);
   };
 
-  const Tag = isFront ? 'div' : 'button';
-
   return (
-    <Tag
-      type={isFront ? undefined : 'button'}
-      className={`balance-card ${isFront ? 'is-front' : `is-stacked depth-${depth}`}`}
+    <div
+      className="balance-card"
       style={{ '--wallet-color': walletColor }}
-      onClick={handleCardClick}
-      aria-label={!isFront ? `Select ${walletName} wallet` : undefined}
     >
       {/* Clipped decorative mesh & curved SVG light waves */}
       <div className="bc-decor" aria-hidden="true">
-        {isFront ? (
-          <svg
-            className="bc-wave-svg"
-            viewBox="0 0 360 220"
-            preserveAspectRatio="none"
-            fill="none"
-          >
-            <path
-              d="M-20 148 C 60 95, 165 185, 255 110 C 310 64, 345 48, 385 60 L 385 240 L -20 240 Z"
-              fill="url(#bcWaveGrad1)"
-            />
-            <path
-              d="M-20 175 C 80 120, 195 205, 310 132 C 340 112, 365 96, 385 104"
-              stroke="rgba(255, 255, 255, 0.16)"
-              strokeWidth="1.5"
-            />
-            <path
-              d="M30 -10 C 120 45, 210 10, 345 85"
-              stroke="rgba(200, 248, 101, 0.18)"
-              strokeWidth="1.2"
-            />
-            <defs>
-              <linearGradient id="bcWaveGrad1" x1="0" y1="60" x2="360" y2="220" gradientUnits="userSpaceOnUse">
-                <stop offset="0%" stopColor="rgba(255, 255, 255, 0.10)" />
-                <stop offset="100%" stopColor="rgba(9, 17, 15, 0.22)" />
-              </linearGradient>
-            </defs>
-          </svg>
-        ) : (
-          <div className="bc-stacked-tint" />
-        )}
+        <svg
+          className="bc-wave-svg"
+          viewBox="0 0 360 220"
+          preserveAspectRatio="none"
+          fill="none"
+        >
+          <path
+            d="M-20 148 C 60 95, 165 185, 255 110 C 310 64, 345 48, 385 60 L 385 240 L -20 240 Z"
+            fill="url(#bcWaveGrad1)"
+          />
+          <path
+            d="M-20 175 C 80 120, 195 205, 310 132 C 340 112, 365 96, 385 104"
+            stroke="rgba(255, 255, 255, 0.16)"
+            strokeWidth="1.5"
+          />
+          <path
+            d="M30 -10 C 120 45, 210 10, 345 85"
+            stroke="rgba(200, 248, 101, 0.18)"
+            strokeWidth="1.2"
+          />
+          <defs>
+            <linearGradient id="bcWaveGrad1" x1="0" y1="60" x2="360" y2="220" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="rgba(255, 255, 255, 0.10)" />
+              <stop offset="100%" stopColor="rgba(9, 17, 15, 0.22)" />
+            </linearGradient>
+          </defs>
+        </svg>
       </div>
 
       {/* Card header */}
@@ -119,13 +94,13 @@ export default function BalanceCard({
           <span className="bc-title">{walletName}</span>
         </div>
 
-        {isFront && onQuickAdd && (
+        {onQuickAdd && (
           <div className="bc-quick-add-wrap" ref={menuRef}>
             <button
               type="button"
               className={`bc-quick-add-btn ${quickMenuOpen ? 'open' : ''}`}
               onClick={handleQuickAddToggle}
-              aria-label={`Quick add transaction to ${walletName}`}
+              aria-label="Quick add transaction"
               aria-expanded={quickMenuOpen}
               aria-haspopup="menu"
               title="Quick add transaction"
@@ -173,31 +148,27 @@ export default function BalanceCard({
       </div>
 
       {/* Main Balance */}
-      {isFront && (
-        <>
-          <div className="bc-balance-section">
-            <span className="bc-label">Net Balance</span>
-            <div className={`bc-balance ${isNegative && !isPrivacyMode ? 'is-negative' : ''}`}>
-              <AnimatedNumber value={balance} masked={isPrivacyMode} />
-            </div>
-          </div>
+      <div className="bc-balance-section">
+        <span className="bc-label">All-Time Balance</span>
+        <div className={`bc-balance ${isNegative && !isPrivacyMode ? 'is-negative' : ''}`}>
+          <AnimatedNumber value={balance} masked={isPrivacyMode} />
+        </div>
+      </div>
 
-          <div className="bc-details">
-            <div className="bc-stat">
-              <span className="bc-stat-label">Inflow</span>
-              <span className="bc-stat-value">
-                <AnimatedNumber value={totalIncome} masked={isPrivacyMode} />
-              </span>
-            </div>
-            <div className="bc-stat bc-stat-right">
-              <span className="bc-stat-label">Outflow</span>
-              <span className="bc-stat-value">
-                <AnimatedNumber value={totalExpenses} masked={isPrivacyMode} />
-              </span>
-            </div>
-          </div>
-        </>
-      )}
-    </Tag>
+      <div className="bc-details">
+        <div className="bc-stat">
+          <span className="bc-stat-label">All-Time Inflow</span>
+          <span className="bc-stat-value">
+            <AnimatedNumber value={totalIncome} masked={isPrivacyMode} />
+          </span>
+        </div>
+        <div className="bc-stat bc-stat-right">
+          <span className="bc-stat-label">All-Time Outflow</span>
+          <span className="bc-stat-value">
+            <AnimatedNumber value={totalExpenses} masked={isPrivacyMode} />
+          </span>
+        </div>
+      </div>
+    </div>
   );
 }

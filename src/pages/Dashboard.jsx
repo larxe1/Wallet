@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Link } from 'react-router-dom';
-import { format, addMonths, addDays, getDaysInMonth, isSameDay } from 'date-fns';
+import { format, addMonths, addDays, isSameDay } from 'date-fns';
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import {
   Eye,
@@ -12,7 +12,6 @@ import {
   Receipt,
   Repeat,
   TrendingUp,
-  Layers,
   AlertCircle,
   RefreshCw,
   Plus,
@@ -22,11 +21,17 @@ import { useDashboard } from '../hooks/useDashboard';
 import { useExpenses } from '../hooks/useExpenses';
 import { useIncome } from '../hooks/useIncome';
 import { useRecurring } from '../hooks/useRecurring';
+import { useBudgetPlan } from '../hooks/useBudgetPlan';
 import { useWallets } from '../hooks/useWallets';
 import { useCategories } from '../hooks/useCategories';
 import { usePaymentMethods } from '../hooks/usePaymentMethods';
 import { useFeedback } from '../context/FeedbackContext';
 import { formatCurrency, formatDate, parseLocalDate } from '../utils/format';
+import {
+  computeNextRecurringDate as computeNextRecurringYmd,
+  resolveRecurringExpenseClass,
+  todayLocalYmd,
+} from '../utils/budgetMath';
 import {
   LEDGER_START_MONTH,
   LEDGER_START_YEAR,
@@ -34,6 +39,7 @@ import {
   getPrimaryWalletId,
 } from '../utils/ledgerStart';
 import BalanceCard from '../components/BalanceCard';
+import BudgetPlanPanel from '../components/BudgetPlanPanel';
 import SpendingChart from '../components/SpendingChart';
 import TrendChart from '../components/TrendChart';
 import CategoryPieChart from '../components/CategoryPieChart';
@@ -46,50 +52,6 @@ import './Dashboard.css';
 
 function startOfLocalDay(date) {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate());
-}
-
-function computeNextRecurringDate(item, todayStart) {
-  const todayYmd = format(todayStart, 'yyyy-MM-dd');
-
-  if (item.frequency_type === 'interval' && item.start_date && item.interval_days > 0) {
-    let cursor = startOfLocalDay(parseLocalDate(item.start_date));
-    const step = Math.max(1, Number(item.interval_days) || 1);
-    let safety = 0;
-    while (
-      (cursor < todayStart ||
-        (isSameDay(cursor, todayStart) && item.last_posted_date === todayYmd)) &&
-      safety < 2000
-    ) {
-      cursor = addDays(cursor, step);
-      safety += 1;
-    }
-    return cursor;
-  }
-
-  const dom = Math.max(1, Number(item.day_of_month) || 1);
-  const daysInCurMonth = getDaysInMonth(todayStart);
-  let candidate = new Date(
-    todayStart.getFullYear(),
-    todayStart.getMonth(),
-    Math.min(dom, daysInCurMonth)
-  );
-
-  if (
-    candidate < todayStart ||
-    (isSameDay(candidate, todayStart) && item.last_posted_date === todayYmd)
-  ) {
-    const nextMonthBase = addMonths(
-      new Date(todayStart.getFullYear(), todayStart.getMonth(), 1),
-      1
-    );
-    const daysInNext = getDaysInMonth(nextMonthBase);
-    candidate = new Date(
-      nextMonthBase.getFullYear(),
-      nextMonthBase.getMonth(),
-      Math.min(dom, daysInNext)
-    );
-  }
-  return candidate;
 }
 
 function buildSparklineGeometry(trendData) {
@@ -156,7 +118,7 @@ function buildSparklineGeometry(trendData) {
 }
 
 const CHART_VIEWS = [
-  { id: 'trend', label: 'Flow' },
+  { id: 'trend', label: 'Trend' },
   { id: 'categories', label: 'Categories' },
   { id: 'averages', label: 'Averages' },
 ];
@@ -170,7 +132,7 @@ const Dashboard = () => {
   const [selectedMonth, setSelectedMonth] = useState(initialPeriod.month);
   const [selectedYear, setSelectedYear] = useState(initialPeriod.year);
   const [timeframe, setTimeframe] = useState('monthly'); // 'monthly' | 'annual'
-  const [isPrivacyMode, setIsPrivacyMode] = useState(true);
+  const [isPrivacyMode, setIsPrivacyMode] = useState(false);
   const [excludedCategoryIds, setExcludedCategoryIds] = useState(new Set());
   const [activeChartView, setActiveChartView] = useState('trend'); // 'trend' | 'categories' | 'averages'
   const [isCatFilterOpen, setIsCatFilterOpen] = useState(false);
@@ -188,11 +150,22 @@ const Dashboard = () => {
     addMultipleExpenses,
   } = useExpenses(selectedMonth, selectedYear);
   const { income, fetchIncome, addIncome } = useIncome(selectedMonth, selectedYear);
-  const { recurring } = useRecurring();
+  const { recurring, updateRecurring } = useRecurring();
+  const {
+    budgetSettings,
+    schemaMigrationRequired,
+    loading: budgetSaving,
+    saveBudgetSettings,
+    addSinkingFund,
+    updateSinkingFund,
+    deleteSinkingFund,
+    setVariableBillSettled,
+    computePlan,
+  } = useBudgetPlan(selectedMonth, selectedYear);
   const { wallets } = useWallets();
   const { categories } = useCategories();
   const { paymentMethods } = usePaymentMethods();
-  const { showToast } = useFeedback();
+  const { showToast, confirm } = useFeedback();
 
   useEffect(() => {
     fetchDashboardData(selectedMonth, selectedYear, timeframe);
@@ -323,21 +296,70 @@ const Dashboard = () => {
   // Recurring summary widget
   const recurringSummary = useMemo(() => {
     const todayStart = startOfLocalDay(new Date());
-    const activeItems = (recurring || []).filter((r) => r.is_active);
+    const todayYmd = todayLocalYmd();
+    const activeItems = (recurring || []).filter((r) => r.is_active !== false);
 
     const withNext = activeItems
-      .map((item) => ({
-        ...item,
-        nextDate: computeNextRecurringDate(item, todayStart),
-      }))
+      .map((item) => {
+        const nextYmd = computeNextRecurringYmd(item, todayYmd);
+        return {
+          ...item,
+          nextDate: parseLocalDate(nextYmd),
+        };
+      })
       .sort((a, b) => a.nextDate.getTime() - b.nextDate.getTime());
 
+    let essentialMonthly = 0;
+    let wantsMonthly = 0;
+    activeItems.forEach((item) => {
+      if (String(item.type || 'expense').toLowerCase() === 'income') return;
+      const amt = Number(item.amount) || 0;
+      const freq = String(item.frequency_type || 'monthly').toLowerCase();
+      let monthlyVal = amt;
+      if (freq === 'interval' && Number(item.interval_days) > 0) {
+        monthlyVal = amt * (30 / Number(item.interval_days));
+      } else if (freq === 'semi_annual') {
+        monthlyVal = amt / 6;
+      } else if (freq === 'annual') {
+        monthlyVal = amt / 12;
+      }
+      if (resolveRecurringExpenseClass(item) === 'essential') {
+        essentialMonthly += monthlyVal;
+      } else {
+        wantsMonthly += monthlyVal;
+      }
+    });
+
     return {
-      activeCount: activeItems.length,
+      essentialMonthly,
+      wantsMonthly,
+      totalMonthlyExpense: essentialMonthly + wantsMonthly,
       nextItem: withNext[0] || null,
       todayStart,
     };
   }, [recurring]);
+
+  const budgetPlan = useMemo(
+    () =>
+      computePlan({
+        monthExpenses: expenses,
+        monthIncome: income,
+        recurring,
+        todayYmd: todayLocalYmd(),
+      }),
+    [computePlan, expenses, income, recurring],
+  );
+
+  const variableBills = useMemo(
+    () =>
+      (recurring || []).filter(
+        (r) => r.is_active !== false && r.type === 'expense' && r.is_variable_bill,
+      ),
+    [recurring],
+  );
+
+  const periodIncome = Number(dashboardData?.periodIncome) || 0;
+  const periodExpenses = Number(dashboardData?.periodExpenses) || 0;
 
   // Spending Pace sparkline & delta
   const paceSummary = useMemo(() => {
@@ -365,27 +387,23 @@ const Dashboard = () => {
     return { ...geom, latest, deltaText, deltaTone };
   }, [aggregated.trendData]);
 
-  // KPI Pill Badges
+  // KPI Pill Badges (period-scoped)
   const incomeBadgeText = useMemo(() => {
-    if (aggregated.totalIncome <= 0) return 'All-time';
-    if (aggregated.totalIncome >= aggregated.totalExpenses) {
-      const netRate = Math.round(
-        ((aggregated.totalIncome - aggregated.totalExpenses) / aggregated.totalIncome) * 100
-      );
+    if (periodIncome <= 0) return timeframe === 'annual' ? 'Year' : 'Month';
+    if (periodIncome >= periodExpenses) {
+      const netRate = Math.round(((periodIncome - periodExpenses) / periodIncome) * 100);
       return `+${netRate}% net`;
     }
-    return 'Cumulative';
-  }, [aggregated]);
+    return 'Inflow';
+  }, [periodIncome, periodExpenses, timeframe]);
 
   const expenseBadgeText = useMemo(() => {
-    if (aggregated.totalIncome > 0) {
-      const ratio = Math.round(
-        (aggregated.totalExpenses / aggregated.totalIncome) * 100
-      );
+    if (periodIncome > 0) {
+      const ratio = Math.round((periodExpenses / periodIncome) * 100);
       return `${ratio}% of income`;
     }
     return 'Outflow';
-  }, [aggregated]);
+  }, [periodIncome, periodExpenses]);
 
   const defaultQuickDate = useMemo(() => {
     const now = new Date();
@@ -460,6 +478,122 @@ const Dashboard = () => {
     }
   };
 
+  const handleSaveBudgetSettings = async (updates) => {
+    const res = await saveBudgetSettings(updates);
+    if (res?.error) {
+      showToast(res.error, 'error');
+    } else {
+      showToast('Budget settings saved', 'success');
+    }
+    return res;
+  };
+
+  const handleAddSinkingFund = async (fund) => {
+    const res = await addSinkingFund(fund);
+    if (res?.error) {
+      showToast(res.error, 'error');
+    } else {
+      showToast('Sinking fund added', 'success');
+    }
+    return res;
+  };
+
+  const handleUpdateSinkingFund = async (id, updates) => {
+    const res = await updateSinkingFund(id, updates);
+    if (res?.error) {
+      showToast(res.error, 'error');
+    } else {
+      showToast('Sinking fund updated', 'success');
+    }
+    return res;
+  };
+
+  const handleDeleteSinkingFund = async (fund) => {
+    const confirmed = await confirm({
+      title: 'Delete Sinking Fund',
+      message: `Remove "${fund.name}"?`,
+      confirmText: 'Delete',
+      cancelText: 'Cancel',
+      variant: 'danger',
+    });
+    if (!confirmed) return { error: 'Cancelled' };
+    const res = await deleteSinkingFund(fund.id);
+    if (res?.error) {
+      showToast(res.error, 'error');
+    } else {
+      showToast('Sinking fund removed', 'success');
+    }
+    return res;
+  };
+
+  const handleToggleVariableBillSettled = async (recurringId, nextSettled) => {
+    const res = await setVariableBillSettled(recurringId, nextSettled);
+    if (res?.error) {
+      showToast(res.error, 'error');
+    } else {
+      showToast(nextSettled ? 'Variable bill marked settled' : 'Variable bill reopened', 'success');
+    }
+    return res;
+  };
+
+  const handleLogFlexibleRecurring = async (rule, amount, dateStr) => {
+    const walletId = rule.wallet_id || getPrimaryWalletId(wallets);
+    if (!walletId) {
+      showToast('No active wallet found', 'error');
+      return { error: 'No active wallet found' };
+    }
+    const targetDate = dateStr || todayLocalYmd();
+    const isIncome = String(rule.type || 'expense').toLowerCase() === 'income';
+    if (isIncome) {
+      const res = await addIncome({
+        amount,
+        description: rule.description || 'Flexible Income',
+        wallet_id: walletId,
+        income_date: targetDate,
+        recurring_id: rule.id,
+      });
+      if (res?.error) {
+        showToast(res.error, 'error');
+        return res;
+      }
+      if (!rule.last_posted_date || targetDate >= rule.last_posted_date) {
+        await updateRecurring(rule.id, { last_posted_date: targetDate });
+      }
+      showToast('Income logged', 'success');
+      await Promise.all([
+        fetchDashboardData(selectedMonth, selectedYear, timeframe),
+        fetchIncome({ month: selectedMonth + 1, year: selectedYear }),
+      ]);
+      return res;
+    }
+
+    const res = await addExpense({
+      amount,
+      description: rule.description || rule.categories?.name || 'Flexible Expense',
+      wallet_id: walletId,
+      category_id: rule.category_id || categories[0]?.id || null,
+      payment_method_id: rule.payment_method_id || paymentMethods[0]?.id || null,
+      expense_date: targetDate,
+      is_recurring: true,
+      recurring_id: rule.id,
+      expense_class: resolveRecurringExpenseClass(rule),
+      variable_bill_id: rule.is_variable_bill ? rule.id : null,
+    });
+    if (res?.error) {
+      showToast(res.error, 'error');
+      return res;
+    }
+    if (!rule.last_posted_date || targetDate >= rule.last_posted_date) {
+      await updateRecurring(rule.id, { last_posted_date: targetDate });
+    }
+    showToast('Expense logged', 'success');
+    await Promise.all([
+      fetchDashboardData(selectedMonth, selectedYear, timeframe),
+      fetchExpenses({ month: selectedMonth + 1, year: selectedYear }),
+    ]);
+    return res;
+  };
+
   const formatDueBadge = (nextDate) => {
     if (!nextDate) return '';
     if (isSameDay(nextDate, recurringSummary.todayStart)) return 'Today';
@@ -527,7 +661,7 @@ const Dashboard = () => {
 
   const chartCardTitle =
     activeChartView === 'trend'
-      ? 'Cashflow Flow'
+      ? 'Spending Trend'
       : activeChartView === 'categories'
         ? 'Category Spend'
         : 'Category Averages';
@@ -654,7 +788,7 @@ const Dashboard = () => {
           </header>
 
           {/* Primary Chart Card (NO double-nested glass cards) */}
-          <section className="dash-chart-card" aria-label="Cashflow and spending overview">
+          <section className="dash-chart-card" aria-label="Spending trend and overview">
             <div className="dash-chart-header">
               <div className="dash-chart-title-block">
                 <h2 className="dash-chart-title">{chartCardTitle}</h2>
@@ -786,47 +920,55 @@ const Dashboard = () => {
             />
 
             <div className="dash-kpi-stack">
-              {/* Income KPI Card */}
+              {/* Period Income KPI Card */}
               <div className="dash-kpi-card">
                 <div className="dash-kpi-top">
                   <div className="dash-kpi-label-group">
                     <span className="dash-kpi-icon income" aria-hidden="true">
                       <ArrowDownLeft size={15} />
                     </span>
-                    <span className="dash-kpi-title">Income</span>
+                    <span className="dash-kpi-title">
+                      {timeframe === 'annual' ? 'Annual Income' : 'Monthly Income'}
+                    </span>
                   </div>
                   <span className="dash-kpi-badge emerald">{incomeBadgeText}</span>
                 </div>
                 <div className="dash-kpi-value">
                   <AnimatedNumber
-                    value={aggregated.totalIncome}
+                    value={periodIncome}
                     masked={isPrivacyMode}
                   />
                 </div>
                 <p className="dash-kpi-subtitle">
-                  Cumulative inflow
+                  {timeframe === 'annual'
+                    ? `${selectedYear} posted inflow`
+                    : format(new Date(selectedYear, selectedMonth, 1), 'MMMM yyyy')}
                 </p>
               </div>
 
-              {/* Expense KPI Card */}
+              {/* Period Spent KPI Card */}
               <div className="dash-kpi-card">
                 <div className="dash-kpi-top">
                   <div className="dash-kpi-label-group">
                     <span className="dash-kpi-icon expense" aria-hidden="true">
                       <ArrowUpRight size={15} />
                     </span>
-                    <span className="dash-kpi-title">Expense</span>
+                    <span className="dash-kpi-title">
+                      {timeframe === 'annual' ? 'Annual Spent' : 'Monthly Spent'}
+                    </span>
                   </div>
                   <span className="dash-kpi-badge violet">{expenseBadgeText}</span>
                 </div>
                 <div className="dash-kpi-value">
                   <AnimatedNumber
-                    value={aggregated.totalExpenses}
+                    value={periodExpenses}
                     masked={isPrivacyMode}
                   />
                 </div>
                 <p className="dash-kpi-subtitle">
-                  Cumulative outflow
+                  {timeframe === 'annual'
+                    ? `${selectedYear} posted outflow`
+                    : format(new Date(selectedYear, selectedMonth, 1), 'MMMM yyyy')}
                 </p>
               </div>
             </div>
@@ -836,7 +978,7 @@ const Dashboard = () => {
         {/* RIGHT COLUMN: Balance Card + Overlapping Glass Transactions + Mini Widgets */}
         <aside className="dash-right-col" aria-label="Balance and activity">
           <BalanceCard
-            walletName="My Balance"
+            walletName="Cash on Hand"
             walletColor={primaryWalletColor}
             totalIncome={aggregated.totalIncome}
             totalExpenses={aggregated.totalExpenses}
@@ -923,7 +1065,29 @@ const Dashboard = () => {
                   <Repeat size={14} className="dash-mini-icon emerald" aria-hidden="true" />
                   <span>Recurring</span>
                 </span>
-                <span className="dash-mini-count">{recurringSummary.activeCount} active</span>
+                <span className="dash-mini-count">
+                  {isPrivacyMode
+                    ? '••••••'
+                    : `${formatCurrency(recurringSummary.totalMonthlyExpense, { compact: true })}/mo`}
+                </span>
+              </div>
+
+              <div className="dash-rec-split">
+                <span>
+                  Ess.{' '}
+                  {formatCurrency(recurringSummary.essentialMonthly, {
+                    compact: true,
+                    masked: isPrivacyMode,
+                  })}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  Wants{' '}
+                  {formatCurrency(recurringSummary.wantsMonthly, {
+                    compact: true,
+                    masked: isPrivacyMode,
+                  })}
+                </span>
               </div>
 
               {recurringSummary.nextItem ? (
@@ -1026,6 +1190,23 @@ const Dashboard = () => {
         </aside>
       </div>
 
+      {/* Zero-Based Budget Plan & Money Left Waterfall */}
+      <div className="dash-budget-wrap">
+        <BudgetPlanPanel
+          plan={budgetPlan}
+          budgetSettings={budgetSettings}
+          schemaMigrationRequired={schemaMigrationRequired}
+          isPrivacyMode={isPrivacyMode}
+          saving={budgetSaving}
+          onSaveBudgetSettings={handleSaveBudgetSettings}
+          onAddSinkingFund={handleAddSinkingFund}
+          onUpdateSinkingFund={handleUpdateSinkingFund}
+          onDeleteSinkingFund={handleDeleteSinkingFund}
+          onToggleVariableBillSettled={handleToggleVariableBillSettled}
+          onLogFlexibleRecurring={handleLogFlexibleRecurring}
+        />
+      </div>
+
       {/* Quick-Add Expense / Income Modals */}
       <ExpenseForm
         isOpen={quickAddType === 'expense'}
@@ -1034,6 +1215,7 @@ const Dashboard = () => {
         wallets={wallets}
         categories={categories}
         paymentMethods={paymentMethods}
+        variableBills={variableBills}
         defaultDate={defaultQuickDate}
       />
 

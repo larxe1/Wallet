@@ -5,6 +5,8 @@ import androidx.glance.appwidget.updateAll
 import com.moneytracker.app.data.local.SessionStore
 import com.moneytracker.app.data.local.WidgetSnapshotStore
 import com.moneytracker.app.data.model.AuthSession
+import com.moneytracker.app.data.model.BudgetSettings
+import com.moneytracker.app.data.model.BudgetSettingsUpsert
 import com.moneytracker.app.data.model.Category
 import com.moneytracker.app.data.model.CategoryInsert
 import com.moneytracker.app.data.model.DashboardSummary
@@ -21,6 +23,11 @@ import com.moneytracker.app.data.model.RecurringInsert
 import com.moneytracker.app.data.model.RecurringTransaction
 import com.moneytracker.app.data.model.RecurringUpdate
 import com.moneytracker.app.data.model.SignUpResult
+import com.moneytracker.app.data.model.SinkingFund
+import com.moneytracker.app.data.model.SinkingFundInsert
+import com.moneytracker.app.data.model.SinkingFundUpdate
+import com.moneytracker.app.data.model.VariableBillMonth
+import com.moneytracker.app.data.model.VariableBillMonthUpsert
 import com.moneytracker.app.data.model.Wallet
 import com.moneytracker.app.data.model.WidgetSnapshot
 import com.moneytracker.app.data.model.WidgetWalletBalance
@@ -36,8 +43,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
+import java.util.Locale
 import kotlin.math.min
 
 data class SeedCategoriesResult(
@@ -52,7 +61,11 @@ data class DashboardBundle(
     val recurring: List<RecurringTransaction>,
     val wallets: List<Wallet>,
     val categories: List<Category>,
-    val paymentMethods: List<PaymentMethod>
+    val paymentMethods: List<PaymentMethod>,
+    val budgetSettings: BudgetSettings = BudgetSettings(),
+    val sinkingFunds: List<SinkingFund> = emptyList(),
+    val variableBillMonths: List<VariableBillMonth> = emptyList(),
+    val schemaMigrationRequired: Boolean = false
 )
 
 class MoneyRepository(
@@ -116,7 +129,7 @@ class MoneyRepository(
         bumpVersion()
     }
 
-    // --- AutoPostManager (once per authenticated session) ---
+    // --- AutoPostManager (once per authenticated session, safe recurring_id deduplication) ---
 
     suspend fun runAutoPostIfNeeded(): Int = autoPostMutex.withLock {
         val session = sessionStore.getSession() ?: return 0
@@ -127,40 +140,46 @@ class MoneyRepository(
         var postedCount = 0
         runCatching {
             val today = LocalDate.now()
-            val currentMonthStart = today.withDayOfMonth(1).format(FinanceMath.ISO_DATE)
+            val currentYm = YearMonth.of(today.year, today.monthValue)
+            val monthStart = currentYm.atDay(1).format(FinanceMath.ISO_DATE)
+            val monthEnd = currentYm.atEndOfMonth().format(FinanceMath.ISO_DATE)
 
-            // 1. Deduplicate current-month income by description|income_date|wallet_id
-            val recentIncome = supabase.getIncome(userId = userId, startDate = currentMonthStart)
-            val duplicateIncomeIds = recentIncome
-                .groupBy { "${it.description.orEmpty()}|${it.incomeDate}|${it.walletId}" }
-                .values
-                .flatMap { group -> if (group.size > 1) group.drop(1).map { it.id } else emptyList() }
-            if (duplicateIncomeIds.isNotEmpty()) {
-                supabase.deleteIncomeByIds(duplicateIncomeIds, userId)
+            val (activeRecurring, monthExpenses, monthIncome) = coroutineScope {
+                val recDef = async { supabase.getRecurring(userId = userId, activeOnly = true) }
+                val expDef = async { supabase.getExpenses(userId = userId, startDate = monthStart, endDate = monthEnd) }
+                val incDef = async { supabase.getIncome(userId = userId, startDate = monthStart, endDate = monthEnd) }
+                Triple(recDef.await(), expDef.await(), incDef.await())
             }
 
-            // 2. Deduplicate current-month expenses by description|expense_date|wallet_id
-            val recentExpenses = supabase.getExpenses(userId = userId, startDate = currentMonthStart)
-            val duplicateExpenseIds = recentExpenses
-                .groupBy { "${it.description.orEmpty()}|${it.expenseDate}|${it.walletId}" }
-                .values
-                .flatMap { group -> if (group.size > 1) group.drop(1).map { it.id } else emptyList() }
-            if (duplicateExpenseIds.isNotEmpty()) {
-                supabase.deleteExpensesByIds(duplicateExpenseIds, userId)
-            }
+            val postedExpenseRuleIdsThisMonth = monthExpenses
+                .mapNotNull { it.recurringId }
+                .toMutableSet()
+            val postedExpenseDates = monthExpenses
+                .mapNotNull { exp -> exp.recurringId?.let { "$it|${exp.expenseDate.take(10)}" } }
+                .toMutableSet()
+            val postedIncomeRuleIdsThisMonth = monthIncome
+                .mapNotNull { it.recurringId }
+                .toMutableSet()
+            val postedIncomeDates = monthIncome
+                .mapNotNull { inc -> inc.recurringId?.let { "$it|${inc.incomeDate.take(10)}" } }
+                .toMutableSet()
 
-            // 3. Post due active recurring transactions
-            val activeRecurring = supabase.getRecurring(userId = userId, activeOnly = true)
             for (item in activeRecurring) {
-                val freq = item.frequencyType.lowercase()
+                val freq = item.frequencyType.lowercase(Locale.US)
+                if (freq == "flexible_monthly" || item.isVariableBill) {
+                    continue
+                }
+
+                val isIncome = item.type.equals("income", ignoreCase = true)
+                val lastDate = FinanceMath.parseLocalDate(item.lastPostedDate)
+
                 if (freq == "interval") {
                     val startDate = FinanceMath.parseLocalDate(item.startDate) ?: continue
                     val intervalDays = item.intervalDays ?: continue
                     if (intervalDays <= 0) continue
 
-                    val lastPostedParsed = FinanceMath.parseLocalDate(item.lastPostedDate)
-                    var nextDue = if (lastPostedParsed != null) {
-                        lastPostedParsed.plusDays(intervalDays.toLong())
+                    var nextDue = if (lastDate != null) {
+                        lastDate.plusDays(intervalDays.toLong())
                     } else {
                         startDate
                     }
@@ -169,9 +188,23 @@ class MoneyRepository(
                     var safety = 0
                     while (!nextDue.isAfter(today) && safety < 500) {
                         val postDateStr = nextDue.format(FinanceMath.ISO_DATE)
-                        postRecurringInstance(userId, item, postDateStr)
+                        val dedupKey = "${item.id}|$postDateStr"
+                        val alreadyExists = if (isIncome) {
+                            postedIncomeDates.contains(dedupKey)
+                        } else {
+                            postedExpenseDates.contains(dedupKey)
+                        }
+
+                        if (!alreadyExists) {
+                            postRecurringInstance(userId, item, postDateStr)
+                            if (isIncome) {
+                                postedIncomeDates.add(dedupKey)
+                            } else {
+                                postedExpenseDates.add(dedupKey)
+                            }
+                            postedCount++
+                        }
                         lastPostedStr = postDateStr
-                        postedCount++
                         nextDue = nextDue.plusDays(intervalDays.toLong())
                         safety++
                     }
@@ -180,25 +213,54 @@ class MoneyRepository(
                         supabase.updateRecurringLastPosted(item.id, userId, lastPostedStr)
                     }
                 } else {
-                    val dom = (item.dayOfMonth ?: 1).coerceAtLeast(1)
-                    val isDue = dom <= today.dayOfMonth
-                    val lastDate = FinanceMath.parseLocalDate(item.lastPostedDate)
-                    val alreadyPostedThisMonth = lastDate != null &&
+                    val alreadyMarkedThisMonth = lastDate != null &&
                         lastDate.year == today.year &&
                         lastDate.monthValue == today.monthValue
+                    if (alreadyMarkedThisMonth) continue
 
-                    if (isDue && !alreadyPostedThisMonth) {
-                        val clampedDay = min(dom, today.lengthOfMonth())
-                        val postDateStr = LocalDate.of(today.year, today.monthValue, clampedDay)
-                            .format(FinanceMath.ISO_DATE)
-                        postRecurringInstance(userId, item, postDateStr)
-                        supabase.updateRecurringLastPosted(item.id, userId, postDateStr)
-                        postedCount++
+                    if (freq == "semi_annual" || freq == "annual") {
+                        val stepMonths = if (freq == "semi_annual") 6 else 12
+                        val anchor = FinanceMath.parseLocalDate(item.startDate) ?: continue
+                        val monthsDiff = (today.year - anchor.year) * 12 + (today.monthValue - anchor.monthValue)
+                        if (monthsDiff < 0 || monthsDiff % stepMonths != 0) continue
                     }
+
+                    val anchorDay = FinanceMath.parseLocalDate(item.startDate)?.dayOfMonth ?: 1
+                    val dom = (item.dayOfMonth ?: anchorDay).coerceAtLeast(1)
+                    val clampedDay = if (item.endOfMonth) {
+                        today.lengthOfMonth()
+                    } else {
+                        min(dom, today.lengthOfMonth())
+                    }
+                    val dueDate = LocalDate.of(today.year, today.monthValue, clampedDay)
+
+                    // Clamp day_of_month / end_of_month BEFORE checking dueDate <= today
+                    if (dueDate.isAfter(today)) continue
+
+                    val postDateStr = dueDate.format(FinanceMath.ISO_DATE)
+                    val alreadyInTable = if (isIncome) {
+                        postedIncomeRuleIdsThisMonth.contains(item.id)
+                    } else {
+                        postedExpenseRuleIdsThisMonth.contains(item.id)
+                    }
+
+                    if (alreadyInTable) {
+                        supabase.updateRecurringLastPosted(item.id, userId, postDateStr)
+                        continue
+                    }
+
+                    postRecurringInstance(userId, item, postDateStr)
+                    if (isIncome) {
+                        postedIncomeRuleIdsThisMonth.add(item.id)
+                    } else {
+                        postedExpenseRuleIdsThisMonth.add(item.id)
+                    }
+                    supabase.updateRecurringLastPosted(item.id, userId, postDateStr)
+                    postedCount++
                 }
             }
 
-            if (postedCount > 0 || duplicateIncomeIds.isNotEmpty() || duplicateExpenseIds.isNotEmpty()) {
+            if (postedCount > 0) {
                 refreshWidgetSnapshot()
                 bumpVersion()
             }
@@ -213,13 +275,15 @@ class MoneyRepository(
     ) {
         if (item.type.equals("income", ignoreCase = true)) {
             supabase.insertIncome(
-                IncomeInsert(
+                payload = IncomeInsert(
                     userId = userId,
                     walletId = item.walletId,
                     amount = item.amount,
                     description = item.description?.takeIf { it.isNotBlank() } ?: "Recurring Income",
-                    incomeDate = postDateStr
-                )
+                    incomeDate = postDateStr,
+                    recurringId = item.id
+                ),
+                allowLegacyFallback = true
             )
         } else {
             supabase.insertExpenses(
@@ -233,7 +297,8 @@ class MoneyRepository(
                         description = item.description?.takeIf { it.isNotBlank() } ?: "Recurring Expense",
                         expenseDate = postDateStr,
                         isRecurring = true,
-                        recurringId = item.id
+                        recurringId = item.id,
+                        expenseClass = FinanceMath.resolveRecurringExpenseClass(item)
                     )
                 )
             )
@@ -249,7 +314,8 @@ class MoneyRepository(
         excludedCategoryIds: Set<String> = emptySet()
     ): DashboardBundle = coroutineScope {
         val userId = requireUserId()
-        val ym = YearMonth.of(year, month.coerceIn(1, 12))
+        val safeMonth = month.coerceIn(1, 12)
+        val ym = YearMonth.of(year, safeMonth)
         val monthStart = ym.atDay(1).format(FinanceMath.ISO_DATE)
         val monthEnd = ym.atEndOfMonth().format(FinanceMath.ISO_DATE)
 
@@ -259,6 +325,9 @@ class MoneyRepository(
         val allExpensesDef = async { supabase.getExpenses(userId) }
         val allIncomeDef = async { supabase.getIncome(userId) }
         val recurringDef = async { supabase.getRecurring(userId) }
+        val settingsDef = async { fetchBudgetSettingsSafe(userId) }
+        val fundsDef = async { fetchSinkingFundsSafe(userId) }
+        val vbmDef = async { fetchVariableBillMonthsSafe(userId, year, safeMonth) }
 
         val wallets = walletsDef.await()
         val categories = categoriesDef.await()
@@ -266,13 +335,16 @@ class MoneyRepository(
         val allExpenses = allExpensesDef.await()
         val allIncome = allIncomeDef.await()
         val recurring = recurringDef.await()
+        val (budgetSettings, settingsMissing) = settingsDef.await()
+        val (sinkingFunds, fundsMissing) = fundsDef.await()
+        val (variableBillMonths, vbmMissing) = vbmDef.await()
 
         val summary = FinanceMath.computeDashboardByWallet(
             wallets = wallets,
             allExpenses = allExpenses,
             allIncome = allIncome,
             year = year,
-            month = month,
+            month = safeMonth,
             timeframe = timeframe,
             excludedCategoryIds = excludedCategoryIds
         )
@@ -300,8 +372,221 @@ class MoneyRepository(
             recurring = recurring,
             wallets = wallets,
             categories = categories,
-            paymentMethods = paymentMethods
+            paymentMethods = paymentMethods,
+            budgetSettings = budgetSettings,
+            sinkingFunds = sinkingFunds,
+            variableBillMonths = variableBillMonths,
+            schemaMigrationRequired = settingsMissing || fundsMissing || vbmMissing
         )
+    }
+
+    // --- Budget Settings, Sinking Funds & Variable Bills (v1.4.0, Pre-Migration Resilient) ---
+
+    private suspend fun fetchBudgetSettingsSafe(userId: String): Pair<BudgetSettings, Boolean> {
+        return try {
+            val loaded = supabase.getBudgetSettings(userId)
+            (loaded ?: BudgetSettings(userId = userId)) to false
+        } catch (err: Throwable) {
+            if (SupabaseClient.isSchemaMissingException(err)) {
+                BudgetSettings(userId = userId) to true
+            } else {
+                throw err
+            }
+        }
+    }
+
+    private suspend fun fetchSinkingFundsSafe(userId: String): Pair<List<SinkingFund>, Boolean> {
+        return try {
+            supabase.getSinkingFunds(userId) to false
+        } catch (err: Throwable) {
+            if (SupabaseClient.isSchemaMissingException(err)) {
+                emptyList<SinkingFund>() to true
+            } else {
+                throw err
+            }
+        }
+    }
+
+    private suspend fun fetchVariableBillMonthsSafe(
+        userId: String,
+        year: Int,
+        month: Int
+    ): Pair<List<VariableBillMonth>, Boolean> {
+        return try {
+            supabase.getVariableBillMonths(userId, year, month) to false
+        } catch (err: Throwable) {
+            if (SupabaseClient.isSchemaMissingException(err)) {
+                emptyList<VariableBillMonth>() to true
+            } else {
+                throw err
+            }
+        }
+    }
+
+    suspend fun getBudgetSettingsSafe(): Pair<BudgetSettings, Boolean> =
+        fetchBudgetSettingsSafe(requireUserId())
+
+    suspend fun saveBudgetSettings(
+        emergencyMode: String,
+        emergencyValue: Double,
+        emergencyCurrentBalance: Double,
+        emergencyTarget: Double,
+        defaultSpilloverWantsPct: Double
+    ): BudgetSettings {
+        val userId = requireUserId()
+        val normalizedMode = if (emergencyMode.equals("fixed", ignoreCase = true)) "fixed" else "percent"
+        val saved = supabase.upsertBudgetSettings(
+            BudgetSettingsUpsert(
+                userId = userId,
+                emergencyMode = normalizedMode,
+                emergencyValue = emergencyValue.coerceAtLeast(0.0),
+                emergencyCurrentBalance = emergencyCurrentBalance.coerceAtLeast(0.0),
+                emergencyTarget = emergencyTarget.coerceAtLeast(0.0),
+                defaultSpilloverWantsPct = defaultSpilloverWantsPct.coerceIn(0.0, 100.0),
+                updatedAt = Instant.now().toString()
+            )
+        )
+        bumpVersion()
+        return saved
+    }
+
+    suspend fun getSinkingFundsSafe(): Pair<List<SinkingFund>, Boolean> =
+        fetchSinkingFundsSafe(requireUserId())
+
+    suspend fun addSinkingFund(
+        name: String,
+        targetAmount: Double,
+        savedAmount: Double = 0.0,
+        targetDate: String,
+        cadence: String = "one_time",
+        monthlyOverride: Double? = null,
+        isActive: Boolean = true
+    ): SinkingFund {
+        val userId = requireUserId()
+        val normalizedCadence = when (cadence.lowercase(Locale.US)) {
+            "semi_annual" -> "semi_annual"
+            "annual" -> "annual"
+            else -> "one_time"
+        }
+        val created = supabase.insertSinkingFund(
+            SinkingFundInsert(
+                userId = userId,
+                name = name.trim(),
+                targetAmount = targetAmount,
+                savedAmount = savedAmount.coerceAtLeast(0.0),
+                targetDate = targetDate,
+                cadence = normalizedCadence,
+                monthlyOverride = monthlyOverride?.coerceAtLeast(0.0),
+                isActive = isActive
+            )
+        )
+        bumpVersion()
+        return created
+    }
+
+    suspend fun updateSinkingFund(
+        id: String,
+        name: String,
+        targetAmount: Double,
+        savedAmount: Double = 0.0,
+        targetDate: String,
+        cadence: String = "one_time",
+        monthlyOverride: Double? = null,
+        isActive: Boolean = true
+    ): SinkingFund {
+        val userId = requireUserId()
+        val normalizedCadence = when (cadence.lowercase(Locale.US)) {
+            "semi_annual" -> "semi_annual"
+            "annual" -> "annual"
+            else -> "one_time"
+        }
+        val updated = supabase.updateSinkingFund(
+            id = id,
+            userId = userId,
+            payload = SinkingFundUpdate(
+                name = name.trim(),
+                targetAmount = targetAmount,
+                savedAmount = savedAmount.coerceAtLeast(0.0),
+                targetDate = targetDate,
+                cadence = normalizedCadence,
+                monthlyOverride = monthlyOverride?.coerceAtLeast(0.0),
+                isActive = isActive
+            )
+        )
+        bumpVersion()
+        return updated
+    }
+
+    suspend fun deleteSinkingFund(id: String) {
+        supabase.deleteSinkingFund(id, requireUserId())
+        bumpVersion()
+    }
+
+    suspend fun getVariableBillMonthsSafe(year: Int, month: Int): Pair<List<VariableBillMonth>, Boolean> =
+        fetchVariableBillMonthsSafe(requireUserId(), year, month)
+
+    suspend fun setVariableBillSettled(
+        recurringId: String,
+        year: Int,
+        month: Int,
+        isSettled: Boolean
+    ): VariableBillMonth {
+        val userId = requireUserId()
+        val saved = supabase.upsertVariableBillMonth(
+            VariableBillMonthUpsert(
+                userId = userId,
+                recurringId = recurringId,
+                year = year,
+                month = month.coerceIn(1, 12),
+                isSettled = isSettled,
+                settledAt = if (isSettled) Instant.now().toString() else null
+            )
+        )
+        bumpVersion()
+        return saved
+    }
+
+    suspend fun logFlexibleRecurring(
+        rule: RecurringTransaction,
+        amount: Double = rule.amount,
+        dateStr: String = LocalDate.now().format(FinanceMath.ISO_DATE),
+        paymentMethodId: String? = rule.paymentMethodId
+    ) {
+        val userId = requireUserId()
+        val safeDate = dateStr.ifBlank { LocalDate.now().format(FinanceMath.ISO_DATE) }
+        if (rule.type.equals("income", ignoreCase = true)) {
+            supabase.insertIncome(
+                payload = IncomeInsert(
+                    userId = userId,
+                    walletId = rule.walletId,
+                    amount = amount,
+                    description = rule.description?.takeIf { it.isNotBlank() } ?: "Recurring Income",
+                    incomeDate = safeDate,
+                    recurringId = rule.id
+                ),
+                allowLegacyFallback = true
+            )
+        } else {
+            supabase.insertExpenses(
+                listOf(
+                    ExpenseInsert(
+                        userId = userId,
+                        walletId = rule.walletId,
+                        categoryId = rule.categoryId,
+                        paymentMethodId = paymentMethodId?.takeIf { it.isNotBlank() },
+                        amount = amount,
+                        description = rule.description?.takeIf { it.isNotBlank() } ?: "Recurring Expense",
+                        expenseDate = safeDate,
+                        isRecurring = true,
+                        recurringId = rule.id,
+                        expenseClass = FinanceMath.resolveRecurringExpenseClass(rule),
+                        variableBillId = if (rule.isVariableBill) rule.id else null
+                    )
+                )
+            )
+        }
+        runCatching { supabase.updateRecurringLastPosted(rule.id, userId, safeDate) }
+        afterMutation()
     }
 
     // --- Wallets ---
@@ -435,7 +720,11 @@ class MoneyRepository(
         amount: Double,
         description: String?,
         expenseDate: String,
-        installmentMonths: Int = 1
+        installmentMonths: Int = 1,
+        expenseClass: String? = null,
+        variableBillId: String? = null,
+        recurringId: String? = null,
+        isRecurring: Boolean? = null
     ): List<Expense> {
         val userId = requireUserId()
         val base = ExpenseInsert(
@@ -445,7 +734,11 @@ class MoneyRepository(
             paymentMethodId = paymentMethodId?.takeIf { it.isNotBlank() },
             amount = amount,
             description = description?.trim()?.takeIf { it.isNotEmpty() },
-            expenseDate = expenseDate.ifBlank { LocalDate.now().format(FinanceMath.ISO_DATE) }
+            expenseDate = expenseDate.ifBlank { LocalDate.now().format(FinanceMath.ISO_DATE) },
+            isRecurring = isRecurring,
+            recurringId = recurringId?.takeIf { it.isNotBlank() },
+            expenseClass = expenseClass?.takeIf { it.isNotBlank() },
+            variableBillId = variableBillId?.takeIf { it.isNotBlank() }
         )
         val batch = FinanceMath.buildInstallmentBatch(base, installmentMonths)
         val created = supabase.insertExpenses(batch)
@@ -460,7 +753,9 @@ class MoneyRepository(
         paymentMethodId: String?,
         amount: Double,
         description: String?,
-        expenseDate: String
+        expenseDate: String,
+        expenseClass: String? = null,
+        variableBillId: String? = null
     ): Expense {
         val userId = requireUserId()
         val updated = supabase.updateExpense(
@@ -472,7 +767,9 @@ class MoneyRepository(
                 paymentMethodId = paymentMethodId?.takeIf { it.isNotBlank() },
                 amount = amount,
                 description = description?.trim()?.takeIf { it.isNotEmpty() },
-                expenseDate = expenseDate
+                expenseDate = expenseDate,
+                expenseClass = expenseClass?.takeIf { it.isNotBlank() },
+                variableBillId = variableBillId?.takeIf { it.isNotBlank() }
             )
         )
         afterMutation()
@@ -500,7 +797,8 @@ class MoneyRepository(
         walletId: String,
         amount: Double,
         description: String?,
-        incomeDate: String
+        incomeDate: String,
+        recurringId: String? = null
     ): Income {
         val userId = requireUserId()
         val created = supabase.insertIncome(
@@ -509,7 +807,8 @@ class MoneyRepository(
                 walletId = walletId,
                 amount = amount,
                 description = description?.trim()?.takeIf { it.isNotEmpty() },
-                incomeDate = incomeDate.ifBlank { LocalDate.now().format(FinanceMath.ISO_DATE) }
+                incomeDate = incomeDate.ifBlank { LocalDate.now().format(FinanceMath.ISO_DATE) },
+                recurringId = recurringId?.takeIf { it.isNotBlank() }
             )
         )
         afterMutation()
@@ -521,7 +820,8 @@ class MoneyRepository(
         walletId: String,
         amount: Double,
         description: String?,
-        incomeDate: String
+        incomeDate: String,
+        recurringId: String? = null
     ): Income {
         val userId = requireUserId()
         val updated = supabase.updateIncome(
@@ -531,7 +831,8 @@ class MoneyRepository(
                 walletId = walletId,
                 amount = amount,
                 description = description?.trim()?.takeIf { it.isNotEmpty() },
-                incomeDate = incomeDate
+                incomeDate = incomeDate,
+                recurringId = recurringId?.takeIf { it.isNotBlank() }
             )
         )
         afterMutation()
@@ -547,6 +848,16 @@ class MoneyRepository(
 
     suspend fun getRecurring(): List<RecurringTransaction> = supabase.getRecurring(requireUserId())
 
+    private fun normalizeFrequencyType(frequencyType: String): String {
+        return when (frequencyType.trim().lowercase(Locale.US)) {
+            "interval" -> "interval"
+            "flexible_monthly" -> "flexible_monthly"
+            "semi_annual" -> "semi_annual"
+            "annual" -> "annual"
+            else -> "monthly"
+        }
+    }
+
     suspend fun addRecurring(
         type: String,
         amount: Double,
@@ -558,11 +869,33 @@ class MoneyRepository(
         dayOfMonth: Int?,
         startDate: String?,
         intervalDays: Int?,
-        isActive: Boolean
+        isActive: Boolean,
+        expenseClass: String = FinanceMath.EXPENSE_CLASS_ESSENTIAL,
+        endOfMonth: Boolean = false,
+        isVariableBill: Boolean = false,
+        spilloverWantsPct: Double = 50.0
     ): RecurringTransaction {
         val userId = requireUserId()
         val isIncome = type.equals("income", ignoreCase = true)
-        val isMonthly = !frequencyType.equals("interval", ignoreCase = true)
+        val freq = normalizeFrequencyType(frequencyType)
+        val normalizedClass = if (expenseClass.equals("non_essential", ignoreCase = true)) {
+            FinanceMath.EXPENSE_CLASS_NON_ESSENTIAL
+        } else {
+            FinanceMath.EXPENSE_CLASS_ESSENTIAL
+        }
+
+        val resolvedDom = when (freq) {
+            "monthly" -> (dayOfMonth ?: 1).coerceIn(1, 31)
+            "semi_annual", "annual" -> dayOfMonth?.coerceIn(1, 31)
+            else -> null
+        }
+        val resolvedStart = when (freq) {
+            "interval", "semi_annual", "annual" -> startDate?.takeIf { it.isNotBlank() }
+            else -> null
+        }
+        val resolvedInterval = if (freq == "interval") (intervalDays ?: 30).coerceAtLeast(1) else null
+        val resolvedEndOfMonth = if (freq in setOf("monthly", "semi_annual", "annual")) endOfMonth else false
+
         val created = supabase.insertRecurring(
             RecurringInsert(
                 userId = userId,
@@ -572,11 +905,15 @@ class MoneyRepository(
                 walletId = walletId,
                 categoryId = if (isIncome) null else categoryId?.takeIf { it.isNotBlank() },
                 paymentMethodId = if (isIncome) null else paymentMethodId?.takeIf { it.isNotBlank() },
-                frequencyType = if (isMonthly) "monthly" else "interval",
-                dayOfMonth = if (isMonthly) (dayOfMonth ?: 1).coerceIn(1, 31) else null,
-                startDate = if (!isMonthly) startDate else null,
-                intervalDays = if (!isMonthly) (intervalDays ?: 30).coerceAtLeast(1) else null,
-                isActive = isActive
+                frequencyType = freq,
+                dayOfMonth = resolvedDom,
+                startDate = resolvedStart,
+                intervalDays = resolvedInterval,
+                isActive = isActive,
+                expenseClass = normalizedClass,
+                endOfMonth = resolvedEndOfMonth,
+                isVariableBill = if (isIncome) false else isVariableBill,
+                spilloverWantsPct = spilloverWantsPct.coerceIn(0.0, 100.0)
             )
         )
         bumpVersion()
@@ -595,11 +932,33 @@ class MoneyRepository(
         dayOfMonth: Int?,
         startDate: String?,
         intervalDays: Int?,
-        isActive: Boolean
+        isActive: Boolean,
+        expenseClass: String = FinanceMath.EXPENSE_CLASS_ESSENTIAL,
+        endOfMonth: Boolean = false,
+        isVariableBill: Boolean = false,
+        spilloverWantsPct: Double = 50.0
     ): RecurringTransaction {
         val userId = requireUserId()
         val isIncome = type.equals("income", ignoreCase = true)
-        val isMonthly = !frequencyType.equals("interval", ignoreCase = true)
+        val freq = normalizeFrequencyType(frequencyType)
+        val normalizedClass = if (expenseClass.equals("non_essential", ignoreCase = true)) {
+            FinanceMath.EXPENSE_CLASS_NON_ESSENTIAL
+        } else {
+            FinanceMath.EXPENSE_CLASS_ESSENTIAL
+        }
+
+        val resolvedDom = when (freq) {
+            "monthly" -> (dayOfMonth ?: 1).coerceIn(1, 31)
+            "semi_annual", "annual" -> dayOfMonth?.coerceIn(1, 31)
+            else -> null
+        }
+        val resolvedStart = when (freq) {
+            "interval", "semi_annual", "annual" -> startDate?.takeIf { it.isNotBlank() }
+            else -> null
+        }
+        val resolvedInterval = if (freq == "interval") (intervalDays ?: 30).coerceAtLeast(1) else null
+        val resolvedEndOfMonth = if (freq in setOf("monthly", "semi_annual", "annual")) endOfMonth else false
+
         val updated = supabase.updateRecurring(
             id = id,
             userId = userId,
@@ -610,11 +969,15 @@ class MoneyRepository(
                 walletId = walletId,
                 categoryId = if (isIncome) null else categoryId?.takeIf { it.isNotBlank() },
                 paymentMethodId = if (isIncome) null else paymentMethodId?.takeIf { it.isNotBlank() },
-                frequencyType = if (isMonthly) "monthly" else "interval",
-                dayOfMonth = if (isMonthly) (dayOfMonth ?: 1).coerceIn(1, 31) else null,
-                startDate = if (!isMonthly) startDate else null,
-                intervalDays = if (!isMonthly) (intervalDays ?: 30).coerceAtLeast(1) else null,
-                isActive = isActive
+                frequencyType = freq,
+                dayOfMonth = resolvedDom,
+                startDate = resolvedStart,
+                intervalDays = resolvedInterval,
+                isActive = isActive,
+                expenseClass = normalizedClass,
+                endOfMonth = resolvedEndOfMonth,
+                isVariableBill = if (isIncome) false else isVariableBill,
+                spilloverWantsPct = spilloverWantsPct.coerceIn(0.0, 100.0)
             )
         )
         bumpVersion()
@@ -692,6 +1055,11 @@ class MoneyRepository(
                 }
             }
         }
+        val todaySpent = FinanceMath.computeTodaySpent(
+            expenses = allExpenses,
+            visibleWalletIds = visibleIds,
+            today = today
+        )
 
         val walletBalances = visibleWallets.map { w ->
             WidgetWalletBalance(
@@ -715,6 +1083,7 @@ class MoneyRepository(
             totalIncome = totalInc,
             totalExpenses = totalExp,
             thisMonthSpent = thisMonthSpent,
+            todaySpent = todaySpent,
             updatedAtEpochMs = System.currentTimeMillis(),
             userEmail = session?.user?.email
         )

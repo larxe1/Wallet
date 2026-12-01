@@ -50,7 +50,7 @@ import com.moneytracker.app.domain.FinanceMath
 
 private val WIDGET_BG = Color(0xFF101715)
 private val WIDGET_ELEVATED = Color(0xFF18221F)
-private val WIDGET_EXPENSE_BG = Color(0xFF281A1D)
+private val WIDGET_BORDER = Color(0xFF25342F)
 private val WIDGET_EMERALD = Color(0xFF26B883)
 private val WIDGET_DANGER = Color(0xFFE36475)
 private val WIDGET_TEXT_PRIMARY = Color(0xFFF0F4F2)
@@ -112,7 +112,7 @@ private fun WalletWidgetContent(snapshot: WidgetSnapshot) {
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Header Row: Balance title + Privacy toggle + Refresh
+        // Header Row: "Spent Today" pill + Privacy toggle + Refresh
         Row(
             modifier = GlanceModifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
@@ -126,17 +126,17 @@ private fun WalletWidgetContent(snapshot: WidgetSnapshot) {
             ) {
                 Box(
                     modifier = GlanceModifier
-                        .size(8.dp)
-                        .background(WIDGET_EMERALD)
+                        .size(7.dp)
+                        .background(WIDGET_DANGER)
                         .cornerRadius(4.dp)
                 ) {}
                 Spacer(modifier = GlanceModifier.width(6.dp))
                 Text(
-                    text = "My Balance",
+                    text = "Spent Today",
                     style = TextStyle(
                         color = ColorProvider(WIDGET_TEXT_PRIMARY),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
                     ),
                     maxLines = 1
                 )
@@ -160,7 +160,7 @@ private fun WalletWidgetContent(snapshot: WidgetSnapshot) {
                             R.drawable.ic_widget_visibility_off
                         }
                     ),
-                    contentDescription = if (snapshot.isPrivacyMasked) "Show balance" else "Hide balance",
+                    contentDescription = if (snapshot.isPrivacyMasked) "Show spending" else "Hide spending",
                     modifier = GlanceModifier.size(16.dp),
                     contentScale = ContentScale.Fit,
                     colorFilter = ColorFilter.tint(ColorProvider(WIDGET_TEXT_SECONDARY))
@@ -179,7 +179,7 @@ private fun WalletWidgetContent(snapshot: WidgetSnapshot) {
             ) {
                 Image(
                     provider = ImageProvider(R.drawable.ic_widget_refresh),
-                    contentDescription = "Refresh balance",
+                    contentDescription = "Refresh spending",
                     modifier = GlanceModifier.size(16.dp),
                     contentScale = ContentScale.Fit,
                     colorFilter = ColorFilter.tint(ColorProvider(WIDGET_EMERALD))
@@ -189,7 +189,7 @@ private fun WalletWidgetContent(snapshot: WidgetSnapshot) {
 
         Spacer(modifier = GlanceModifier.height(if (isCompactHeight) 6.dp else 10.dp))
 
-        // Balance readout + Month spend caption (tapping opens MainActivity)
+        // Today spent readout + This month caption (tapping opens MainActivity)
         Column(
             modifier = GlanceModifier
                 .fillMaxWidth()
@@ -197,7 +197,7 @@ private fun WalletWidgetContent(snapshot: WidgetSnapshot) {
         ) {
             Text(
                 text = FinanceMath.formatPhpCurrency(
-                    amount = snapshot.totalNetBalance,
+                    amount = snapshot.todaySpent,
                     masked = snapshot.isPrivacyMasked
                 ),
                 style = TextStyle(
@@ -209,7 +209,7 @@ private fun WalletWidgetContent(snapshot: WidgetSnapshot) {
             )
             Spacer(modifier = GlanceModifier.height(2.dp))
             Text(
-                text = "Month spend: ${
+                text = "This month: ${
                     FinanceMath.formatPhpCurrency(
                         amount = snapshot.thisMonthSpent,
                         compact = true,
@@ -226,52 +226,75 @@ private fun WalletWidgetContent(snapshot: WidgetSnapshot) {
 
         Spacer(modifier = GlanceModifier.height(if (isCompactHeight) 8.dp else 12.dp))
 
-        // 1-Tap Quick-Log Action Pills
+        // Neutral dark-jade bordered ledger quick-log actions
         Row(
             modifier = GlanceModifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                modifier = GlanceModifier
-                    .defaultWeight()
-                    .background(WIDGET_EXPENSE_BG)
-                    .cornerRadius(14.dp)
-                    .clickable(actionStartActivity(expenseIntent))
-                    .padding(vertical = 10.dp, horizontal = 8.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "+ Expense",
-                    style = TextStyle(
-                        color = ColorProvider(WIDGET_DANGER),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
-                    ),
-                    maxLines = 1
-                )
-            }
+            WidgetQuickLogButton(
+                symbol = "↗",
+                symbolColor = WIDGET_DANGER,
+                label = "Expense",
+                intent = expenseIntent,
+                modifier = GlanceModifier.defaultWeight()
+            )
 
             Spacer(modifier = GlanceModifier.width(8.dp))
 
-            Box(
-                modifier = GlanceModifier
-                    .defaultWeight()
-                    .background(WIDGET_EMERALD)
-                    .cornerRadius(14.dp)
-                    .clickable(actionStartActivity(incomeIntent))
-                    .padding(vertical = 10.dp, horizontal = 8.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "+ Income",
-                    style = TextStyle(
-                        color = ColorProvider(WIDGET_TEXT_ON_ACCENT),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
-                    ),
-                    maxLines = 1
-                )
-            }
+            WidgetQuickLogButton(
+                symbol = "↙",
+                symbolColor = WIDGET_EMERALD,
+                label = "Income",
+                intent = incomeIntent,
+                modifier = GlanceModifier.defaultWeight()
+            )
+        }
+    }
+}
+
+@Composable
+private fun WidgetQuickLogButton(
+    symbol: String,
+    symbolColor: Color,
+    label: String,
+    intent: Intent,
+    modifier: GlanceModifier = GlanceModifier
+) {
+    Box(
+        modifier = modifier
+            .background(WIDGET_BORDER)
+            .cornerRadius(14.dp)
+            .padding(1.dp)
+    ) {
+        Row(
+            modifier = GlanceModifier
+                .fillMaxWidth()
+                .background(WIDGET_ELEVATED)
+                .cornerRadius(13.dp)
+                .clickable(actionStartActivity(intent))
+                .padding(vertical = 10.dp, horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = symbol,
+                style = TextStyle(
+                    color = ColorProvider(symbolColor),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                ),
+                maxLines = 1
+            )
+            Spacer(modifier = GlanceModifier.width(5.dp))
+            Text(
+                text = label,
+                style = TextStyle(
+                    color = ColorProvider(WIDGET_TEXT_PRIMARY),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium
+                ),
+                maxLines = 1
+            )
         }
     }
 }
@@ -304,7 +327,7 @@ private fun SignedOutWidgetContent(context: Context) {
         )
         Spacer(modifier = GlanceModifier.height(4.dp))
         Text(
-            text = "Sign in to sync balances",
+            text = "Sign in to track spending",
             style = TextStyle(
                 color = ColorProvider(WIDGET_TEXT_SECONDARY),
                 fontSize = 12.sp

@@ -6,9 +6,10 @@ import {
   Trash2,
   Repeat,
   TrendingUp,
-  Receipt,
+  ShieldCheck,
+  Sparkles,
   CalendarClock,
-  Clock
+  Clock,
 } from 'lucide-react';
 import { useRecurring } from '../hooks/useRecurring';
 import { useWallets } from '../hooks/useWallets';
@@ -16,6 +17,7 @@ import { useCategories } from '../hooks/useCategories';
 import { usePaymentMethods } from '../hooks/usePaymentMethods';
 import { useFeedback } from '../context/FeedbackContext';
 import { formatCurrency, formatDate } from '../utils/format';
+import { parseYmd, resolveRecurringExpenseClass } from '../utils/budgetMath';
 import RecurringForm from '../components/RecurringForm';
 import './Recurring.css';
 
@@ -35,6 +37,51 @@ const getOrdinal = (day) => {
   }
 };
 
+function normalizeToMonthlyAmount(item) {
+  const amt = Number(item.amount) || 0;
+  const freq = String(item.frequency_type || 'monthly').toLowerCase();
+  if (freq === 'interval' && Number(item.interval_days) > 0) {
+    return amt * (30 / Number(item.interval_days));
+  }
+  if (freq === 'semi_annual') return amt / 6;
+  if (freq === 'annual') return amt / 12;
+  return amt;
+}
+
+function describeSchedule(item) {
+  const freq = String(item.frequency_type || 'monthly').toLowerCase();
+  if (freq === 'flexible_monthly') {
+    return 'Flexible monthly — 1-tap checklist anytime each month';
+  }
+  if (freq === 'interval') {
+    const intervalDays = Number(item.interval_days) || 30;
+    const base = `Every ${intervalDays} ${intervalDays === 1 ? 'day' : 'days'}`;
+    return item.start_date ? `${base} • from ${formatDate(item.start_date, 'MMM d, yyyy')}` : base;
+  }
+  if (freq === 'semi_annual') {
+    const anchor = parseYmd(item.start_date);
+    const dayLabel = item.end_of_month
+      ? 'last day'
+      : getOrdinal(item.day_of_month || anchor?.day || 1);
+    return item.start_date
+      ? `Every 6 months (${dayLabel}) • from ${formatDate(item.start_date, 'MMM d, yyyy')}`
+      : `Every 6 months on the ${dayLabel}`;
+  }
+  if (freq === 'annual') {
+    if (item.end_of_month && item.start_date) {
+      return `Yearly on the last day of ${formatDate(item.start_date, 'MMMM')}`;
+    }
+    return item.start_date
+      ? `Yearly on ${formatDate(item.start_date, 'MMMM d')}`
+      : `Yearly on the ${getOrdinal(item.day_of_month || 1)}`;
+  }
+  if (item.end_of_month) {
+    return 'Last day of every month';
+  }
+  const dom = Number(item.day_of_month || parseYmd(item.start_date)?.day || 1);
+  return `Posts on the ${getOrdinal(dom)} of every month`;
+}
+
 const Recurring = () => {
   const {
     recurring,
@@ -42,7 +89,7 @@ const Recurring = () => {
     addRecurring,
     updateRecurring,
     deleteRecurring,
-    toggleRecurringStatus
+    toggleRecurringStatus,
   } = useRecurring();
   const { wallets } = useWallets();
   const { categories } = useCategories();
@@ -64,7 +111,7 @@ const Recurring = () => {
       message: `Remove "${label}" (${formatCurrency(item.amount)})? Future automatic postings will stop.`,
       confirmText: 'Delete',
       cancelText: 'Cancel',
-      variant: 'danger'
+      variant: 'danger',
     });
     if (!confirmed) return;
 
@@ -84,7 +131,7 @@ const Recurring = () => {
     } else {
       showToast(
         nextActive ? 'Automation resumed' : 'Automation paused',
-        nextActive ? 'success' : 'info'
+        nextActive ? 'success' : 'info',
       );
     }
   };
@@ -96,32 +143,26 @@ const Recurring = () => {
 
   const summary = useMemo(() => {
     let monthlyIncome = 0;
-    let monthlyExpenses = 0;
-    let activeCount = 0;
-    let hasInterval = false;
+    let essentialCommitments = 0;
+    let nonEssentialWants = 0;
 
     recurring.forEach((item) => {
       if (item.is_active === false) return;
-      activeCount += 1;
-
-      const amt = Number(item.amount) || 0;
-      const isInterval = item.frequency_type === 'interval' && Number(item.interval_days) > 0;
-      if (isInterval) hasInterval = true;
-      const monthlyNormalized = isInterval ? amt * (30 / Number(item.interval_days)) : amt;
+      const monthlyVal = normalizeToMonthlyAmount(item);
 
       if (item.type === 'income') {
-        monthlyIncome += monthlyNormalized;
+        monthlyIncome += monthlyVal;
+      } else if (resolveRecurringExpenseClass(item) === 'essential') {
+        essentialCommitments += monthlyVal;
       } else {
-        monthlyExpenses += monthlyNormalized;
+        nonEssentialWants += monthlyVal;
       }
     });
 
     return {
       monthlyIncome,
-      monthlyExpenses,
-      activeCount,
-      totalCount: recurring.length,
-      hasInterval
+      essentialCommitments,
+      nonEssentialWants,
     };
   }, [recurring]);
 
@@ -145,7 +186,7 @@ const Recurring = () => {
       <section className="rec-kpi-strip" aria-label="Recurring summary">
         <div className="rec-kpi-card">
           <div className="rec-kpi-top">
-            <span className="rec-kpi-label">Monthly Recurring Income</span>
+            <span className="rec-kpi-label">Monthly Income</span>
             <span className="rec-kpi-icon rec-kpi-icon--emerald" aria-hidden="true">
               <TrendingUp size={16} />
             </span>
@@ -153,38 +194,31 @@ const Recurring = () => {
           <div className="rec-kpi-value rec-kpi-value--emerald">
             {formatCurrency(summary.monthlyIncome)}
           </div>
-          <span className="rec-kpi-note">
-            {summary.hasInterval ? 'Est. 30-day cycle' : 'Active monthly rules'}
-          </span>
+          <span className="rec-kpi-note">Expected recurring inflow / mo</span>
         </div>
 
         <div className="rec-kpi-card">
           <div className="rec-kpi-top">
-            <span className="rec-kpi-label">Monthly Recurring Expenses</span>
+            <span className="rec-kpi-label">Essential Commitments</span>
             <span className="rec-kpi-icon rec-kpi-icon--violet" aria-hidden="true">
-              <Receipt size={16} />
+              <ShieldCheck size={16} />
             </span>
           </div>
           <div className="rec-kpi-value rec-kpi-value--danger">
-            {formatCurrency(summary.monthlyExpenses)}
+            {formatCurrency(summary.essentialCommitments)}
           </div>
-          <span className="rec-kpi-note">
-            {summary.hasInterval ? 'Est. 30-day cycle' : 'Active monthly rules'}
-          </span>
+          <span className="rec-kpi-note">Bills, loans & variable caps / mo</span>
         </div>
 
         <div className="rec-kpi-card">
           <div className="rec-kpi-top">
-            <span className="rec-kpi-label">Active Automations</span>
+            <span className="rec-kpi-label">Non-Essential (Wants)</span>
             <span className="rec-kpi-icon rec-kpi-icon--emerald" aria-hidden="true">
-              <Repeat size={16} />
+              <Sparkles size={16} />
             </span>
           </div>
-          <div className="rec-kpi-value">
-            {summary.activeCount}
-            <span className="rec-kpi-sub"> of {summary.totalCount}</span>
-          </div>
-          <span className="rec-kpi-note">Auto-posted on visit when due</span>
+          <div className="rec-kpi-value">{formatCurrency(summary.nonEssentialWants)}</div>
+          <span className="rec-kpi-note">Deducted from Wants allowance</span>
         </div>
       </section>
 
@@ -201,14 +235,10 @@ const Recurring = () => {
           </div>
           <h2>No recurring rules yet</h2>
           <p>
-            Automate rent, salaries, and subscriptions so Money Tracker logs and projects them
-            automatically.
+            Automate rent, salaries, variable utility caps, and flexible monthly items so Money
+            Tracker plans your cashflow accurately.
           </p>
-          <button
-            type="button"
-            className="rec-add-btn"
-            onClick={() => setIsFormOpen(true)}
-          >
+          <button type="button" className="rec-add-btn" onClick={() => setIsFormOpen(true)}>
             <Plus size={16} strokeWidth={2.4} aria-hidden="true" />
             <span>Create first automation</span>
           </button>
@@ -217,9 +247,10 @@ const Recurring = () => {
         <div className="rec-grid">
           {recurring.map((item, idx) => {
             const isIncome = item.type === 'income';
-            const isInterval = item.frequency_type === 'interval';
             const isActive = item.is_active !== false;
-            const intervalDays = Number(item.interval_days) || 30;
+            const expClass = resolveRecurringExpenseClass(item);
+            const wantsPct =
+              item.spillover_wants_pct != null ? Number(item.spillover_wants_pct) : 50;
 
             return (
               <motion.article
@@ -230,7 +261,7 @@ const Recurring = () => {
                 transition={{
                   duration: 0.22,
                   delay: Math.min(idx * 0.03, 0.24),
-                  ease: [0.16, 1, 0.3, 1]
+                  ease: [0.16, 1, 0.3, 1],
                 }}
               >
                 <div className="rec-card-header">
@@ -240,6 +271,22 @@ const Recurring = () => {
                       <span className={`rec-type-pill ${isIncome ? 'is-income' : 'is-expense'}`}>
                         {isIncome ? 'Income' : 'Expense'}
                       </span>
+
+                      {!isIncome && (
+                        <span
+                          className={`rec-class-pill ${
+                            expClass === 'essential' ? 'is-essential' : 'is-wants'
+                          }`}
+                        >
+                          {expClass === 'essential' ? 'Essential' : 'Wants'}
+                        </span>
+                      )}
+
+                      {!isIncome && item.is_variable_bill && (
+                        <span className="rec-variable-pill">
+                          Variable Cap ({wantsPct}/{100 - wantsPct})
+                        </span>
+                      )}
 
                       {item.categories && (
                         <span className="rec-category-pill">
@@ -259,18 +306,7 @@ const Recurring = () => {
                 <div className="rec-schedule-box">
                   <div className="rec-schedule-row">
                     <CalendarClock size={14} className="rec-schedule-icon" aria-hidden="true" />
-                    {isInterval ? (
-                      <span>
-                        Every <strong>{intervalDays}</strong> {intervalDays === 1 ? 'day' : 'days'}
-                        {item.start_date
-                          ? ` • from ${formatDate(item.start_date, 'MMM d, yyyy')}`
-                          : ''}
-                      </span>
-                    ) : (
-                      <span>
-                        Posts on the <strong>{getOrdinal(item.day_of_month)}</strong> of every month
-                      </span>
-                    )}
+                    <span>{describeSchedule(item)}</span>
                   </div>
                   <div className="rec-schedule-sub">
                     <Clock size={13} aria-hidden="true" />
@@ -348,7 +384,7 @@ const Recurring = () => {
           } else {
             showToast(
               editingItem ? 'Recurring rule updated' : 'Recurring rule created',
-              'success'
+              'success',
             );
             handleCloseForm();
           }

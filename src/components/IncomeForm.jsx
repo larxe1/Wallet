@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useId } from 'react';
 import { format } from 'date-fns';
 import { motion, AnimatePresence } from 'motion/react';
-import { X, Calculator } from 'lucide-react';
+import { X, Calculator, AlertTriangle } from 'lucide-react';
 import { parseLocalDate } from '../utils/format';
 import { getPrimaryWalletId } from '../utils/ledgerStart';
 import InlineCalculator from './InlineCalculator';
@@ -87,6 +87,8 @@ const IncomeForm = ({
       onClose();
     }
   };
+
+  const isArchivedDate = Boolean(date && date < '2026-12-01');
 
   return (
     <AnimatePresence>
@@ -187,6 +189,16 @@ const IncomeForm = ({
                   required
                 />
               </div>
+
+              {isArchivedDate && (
+                <div className="ww-inc-date-warning" role="status">
+                  <AlertTriangle size={15} aria-hidden="true" />
+                  <span>
+                    Dates before December 1, 2026 are in the archived period and won&apos;t show in
+                    current month ledgers.
+                  </span>
+                </div>
+              )}
 
               {walletError && (
                 <p className="ww-inc-error" role="alert">

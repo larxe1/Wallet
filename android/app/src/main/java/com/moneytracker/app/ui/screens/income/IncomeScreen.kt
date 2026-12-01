@@ -24,7 +24,6 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SwapVert
@@ -126,51 +125,40 @@ fun IncomeScreen(
                     )
                 }
 
-            // 3 KPI Tiles (1 full-width primary + 2-column secondary for clean phone legibility)
+            // Peso-only KPI layout (no deposit counts or averages)
             item(key = "kpis") {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    KpiStatTile(
-                        label = "Filtered Income",
-                        value = FinanceMath.formatPhpCurrency(uiState.totalAmount),
-                        valueColor = ObsidianColors.EmeraldPrimary,
-                        icon = Icons.Rounded.TrendingUp,
-                        iconTint = ObsidianColors.EmeraldPrimary,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                val monthTotal = remember(uiState.rawIncome) { uiState.rawIncome.sumOf { it.amount } }
+                if (uiState.hasActiveFilters) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         KpiStatTile(
-                            label = "Deposits",
-                            value = uiState.filteredIncome.size.toString(),
-                            valueColor = ObsidianColors.TextPrimary,
-                            badge = if (uiState.hasActiveFilters &&
-                                uiState.rawIncome.size != uiState.filteredIncome.size
-                            ) {
-                                "of ${uiState.rawIncome.size}"
-                            } else {
-                                null
-                            },
-                            icon = Icons.Rounded.Layers,
-                            iconTint = ObsidianColors.ElectricViolet,
+                            label = "Matching Total",
+                            value = FinanceMath.formatPhpCurrency(uiState.totalAmount),
+                            valueColor = ObsidianColors.EmeraldPrimary,
+                            icon = Icons.Rounded.TrendingUp,
+                            iconTint = ObsidianColors.EmeraldPrimary,
                             modifier = Modifier.weight(1f)
                         )
                         KpiStatTile(
-                            label = "Avg Deposit",
-                            value = FinanceMath.formatPhpCurrency(
-                                amount = uiState.averageAmount,
-                                compact = uiState.averageAmount >= 1_000_000.0
-                            ),
+                            label = "Month Total",
+                            value = FinanceMath.formatPhpCurrency(monthTotal),
                             valueColor = ObsidianColors.TextPrimary,
                             icon = Icons.Rounded.AccountBalanceWallet,
                             iconTint = ObsidianColors.EmeraldBright,
                             modifier = Modifier.weight(1f)
                         )
                     }
+                } else {
+                    KpiStatTile(
+                        label = "Total Income",
+                        value = FinanceMath.formatPhpCurrency(uiState.totalAmount),
+                        valueColor = ObsidianColors.EmeraldPrimary,
+                        icon = Icons.Rounded.TrendingUp,
+                        iconTint = ObsidianColors.EmeraldPrimary,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
 
@@ -376,9 +364,8 @@ fun IncomeScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            val count = uiState.filteredIncome.size
                             Text(
-                                text = "Total ($count ${if (count == 1) "deposit" else "deposits"})",
+                                text = "Total",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = ObsidianColors.TextSecondary,
                                 maxLines = 1,

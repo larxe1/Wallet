@@ -7,9 +7,11 @@ import {
   Repeat,
   TrendingUp,
   Receipt,
-  CalendarDays
+  CalendarDays,
+  CalendarCheck2,
+  Check,
 } from 'lucide-react';
-import { format, addDays, addMonths, isBefore, isSameMonth } from 'date-fns';
+import { format, addMonths } from 'date-fns';
 import { useExpenses } from '../hooks/useExpenses';
 import { useIncome } from '../hooks/useIncome';
 import { useWallets } from '../hooks/useWallets';
@@ -19,9 +21,17 @@ import { useRecurring } from '../hooks/useRecurring';
 import { useFeedback } from '../context/FeedbackContext';
 import { formatCurrency, parseLocalDate, formatDate } from '../utils/format';
 import {
+  formatYmd,
+  projectRecurringForMonth,
+  resolveExpenseClass,
+  resolveRecurringExpenseClass,
+  todayLocalYmd,
+} from '../utils/budgetMath';
+import {
   LEDGER_START_MONTH,
   LEDGER_START_YEAR,
   clampToLedgerStart,
+  getPrimaryWalletId,
 } from '../utils/ledgerStart';
 import CalendarView from '../components/CalendarView';
 import ExpenseForm from '../components/ExpenseForm';
@@ -33,7 +43,7 @@ const Calendar = () => {
   const currentDate = new Date();
   const initialPeriod = clampToLedgerStart(
     currentDate.getMonth(),
-    currentDate.getFullYear()
+    currentDate.getFullYear(),
   );
   const [selectedMonth, setSelectedMonth] = useState(initialPeriod.month);
   const [selectedYear, setSelectedYear] = useState(initialPeriod.year);
@@ -41,13 +51,16 @@ const Calendar = () => {
 
   const [showExpenseForm, setShowExpenseForm] = useState(false);
   const [showIncomeForm, setShowIncomeForm] = useState(false);
+  const [confirmFlexId, setConfirmFlexId] = useState(null);
+  const [flexAmount, setFlexAmount] = useState('');
+  const [flexDate, setFlexDate] = useState(todayLocalYmd());
 
   const { expenses, addExpense, addMultipleExpenses, deleteExpense } = useExpenses(
     selectedMonth,
-    selectedYear
+    selectedYear,
   );
   const { income, addIncome, deleteIncome } = useIncome(selectedMonth, selectedYear);
-  const { recurring } = useRecurring();
+  const { recurring, updateRecurring } = useRecurring();
   const { wallets } = useWallets();
   const { categories } = useCategories();
   const { paymentMethods } = usePaymentMethods();
@@ -63,91 +76,59 @@ const Calendar = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [selectedDate, showExpenseForm, showIncomeForm]);
 
-  const { projectedExpenses, projectedIncome } = useMemo(() => {
-    const daysInMonth = new Date(selectedYear, selectedMonth + 1, 0).getDate();
-    const monthStart = new Date(selectedYear, selectedMonth, 1);
-    const projExp = [];
-    const projInc = [];
+  const { projectedExpenses, projectedIncome, flexibleItems } = useMemo(
+    () =>
+      projectRecurringForMonth(
+        recurring,
+        selectedYear,
+        selectedMonth + 1,
+        expenses,
+        income,
+      ),
+    [recurring, selectedYear, selectedMonth, expenses, income],
+  );
 
-    recurring
-      .filter((r) => r.is_active)
-      .forEach((r) => {
-        const type = r.frequency_type || 'monthly';
-        const occurrences = [];
-
-        if (type === 'monthly') {
-          const day = Math.min(Number(r.day_of_month) || 1, daysInMonth);
-          occurrences.push(new Date(selectedYear, selectedMonth, day));
-        } else if (type === 'interval' && r.start_date && r.interval_days) {
-          const step = Math.max(1, Number(r.interval_days) || 1);
-          let current = parseLocalDate(r.start_date);
-
-          if (current && !Number.isNaN(current.getTime())) {
-            while (isBefore(current, monthStart)) {
-              current = addDays(current, step);
-            }
-
-            while (isSameMonth(current, monthStart)) {
-              occurrences.push(current);
-              current = addDays(current, step);
-            }
-          }
-        }
-
-        occurrences.forEach((occDate, idx) => {
-          const dateStr = format(occDate, 'yyyy-MM-dd');
-          const proj = {
-            ...r,
-            id: `proj-${r.id}-${idx}`,
-            isProjected: true
-          };
-
-          if (r.type === 'income') {
-            proj.income_date = dateStr;
-            projInc.push(proj);
-          } else {
-            proj.expense_date = dateStr;
-            projExp.push(proj);
-          }
-        });
-      });
-
-    return { projectedExpenses: projExp, projectedIncome: projInc };
-  }, [recurring, selectedMonth, selectedYear]);
+  const variableBills = useMemo(
+    () =>
+      (recurring || []).filter(
+        (r) => r.is_active !== false && r.type === 'expense' && r.is_variable_bill,
+      ),
+    [recurring],
+  );
 
   const allExpenses = useMemo(
     () => [...expenses, ...projectedExpenses],
-    [expenses, projectedExpenses]
+    [expenses, projectedExpenses],
   );
 
   const allIncome = useMemo(
     () => [...income, ...projectedIncome],
-    [income, projectedIncome]
+    [income, projectedIncome],
   );
 
   const selectedDateObj = useMemo(
     () => (selectedDate ? parseLocalDate(selectedDate) : null),
-    [selectedDate]
+    [selectedDate],
   );
 
   const dayExpenses = useMemo(
     () =>
       selectedDate
         ? allExpenses.filter(
-            (e) => String(e.expense_date || '').substring(0, 10) === selectedDate
+            (e) => String(e.expense_date || '').substring(0, 10) === selectedDate,
           )
         : [],
-    [allExpenses, selectedDate]
+    [allExpenses, selectedDate],
   );
 
   const dayIncome = useMemo(
     () =>
       selectedDate
         ? allIncome.filter(
-            (i) => String(i.income_date || '').substring(0, 10) === selectedDate
+            (i) => String(i.income_date || '').substring(0, 10) === selectedDate,
           )
         : [],
-    [allIncome, selectedDate]
+    [allIncome, selectedDate],
   );
 
   const totalDayExpense = dayExpenses.reduce((sum, e) => sum + Number(e.amount || 0), 0);
@@ -160,7 +141,7 @@ const Calendar = () => {
       message: `Remove "${inc.description || 'Income'}" (${formatCurrency(inc.amount)})?`,
       confirmText: 'Delete',
       cancelText: 'Cancel',
-      variant: 'danger'
+      variant: 'danger',
     });
     if (!confirmed) return;
 
@@ -179,7 +160,7 @@ const Calendar = () => {
       message: `Remove "${label}" (${formatCurrency(exp.amount)})?`,
       confirmText: 'Delete',
       cancelText: 'Cancel',
-      variant: 'danger'
+      variant: 'danger',
     });
     if (!confirmed) return;
 
@@ -189,6 +170,75 @@ const Calendar = () => {
     } else {
       showToast('Expense deleted', 'success');
     }
+  };
+
+  const getDefaultFlexDate = () => {
+    const now = new Date();
+    if (selectedYear === now.getFullYear() && selectedMonth === now.getMonth()) {
+      return todayLocalYmd(now);
+    }
+    return formatYmd(selectedYear, selectedMonth + 1, 1);
+  };
+
+  const handleOpenFlexConfirm = (item) => {
+    setConfirmFlexId(item.rule.id);
+    setFlexAmount(String(item.rule.amount ?? ''));
+    setFlexDate(getDefaultFlexDate());
+  };
+
+  const handleConfirmFlex = async (item) => {
+    const amt = Number(flexAmount);
+    if (!amt || amt <= 0) return;
+    const rule = item.rule;
+    const walletId = rule.wallet_id || getPrimaryWalletId(wallets);
+    if (!walletId) {
+      showToast('No active wallet available', 'error');
+      return;
+    }
+
+    const isIncome = String(rule.type || 'expense').toLowerCase() === 'income';
+    const targetDate = flexDate || getDefaultFlexDate();
+
+    if (isIncome) {
+      const res = await addIncome({
+        amount: amt,
+        description: rule.description || 'Flexible Income',
+        wallet_id: walletId,
+        income_date: targetDate,
+        recurring_id: rule.id,
+      });
+      if (res?.error) {
+        showToast(res.error, 'error');
+        return;
+      }
+      if (!rule.last_posted_date || targetDate >= rule.last_posted_date) {
+        await updateRecurring(rule.id, { last_posted_date: targetDate });
+      }
+      showToast('Income logged', 'success');
+    } else {
+      const res = await addExpense({
+        amount: amt,
+        description: rule.description || rule.categories?.name || 'Flexible Expense',
+        wallet_id: walletId,
+        category_id: rule.category_id || categories[0]?.id || null,
+        payment_method_id: rule.payment_method_id || paymentMethods[0]?.id || null,
+        expense_date: targetDate,
+        is_recurring: true,
+        recurring_id: rule.id,
+        expense_class: resolveRecurringExpenseClass(rule),
+        variable_bill_id: rule.is_variable_bill ? rule.id : null,
+      });
+      if (res?.error) {
+        showToast(res.error, 'error');
+        return;
+      }
+      if (!rule.last_posted_date || targetDate >= rule.last_posted_date) {
+        await updateRecurring(rule.id, { last_posted_date: targetDate });
+      }
+      showToast('Expense logged', 'success');
+    }
+    setConfirmFlexId(null);
+    setFlexAmount('');
   };
 
   return (
@@ -227,6 +277,96 @@ const Calendar = () => {
           </div>
         </div>
       </header>
+
+      {flexibleItems.length > 0 && (
+        <section className="cal-flexible-strip" aria-label="Anytime this month checklist">
+          <div className="cal-flex-header">
+            <CalendarCheck2 size={16} className="cal-flex-icon" aria-hidden="true" />
+            <div>
+              <h2>Anytime This Month</h2>
+              <p>Flexible monthly items with no fixed calendar date</p>
+            </div>
+          </div>
+
+          <div className="cal-flex-list">
+            {flexibleItems.map((item) => {
+              const isIncome = String(item.rule.type || 'expense').toLowerCase() === 'income';
+              const isConfirming = confirmFlexId === item.rule.id;
+
+              return (
+                <div key={item.rule.id} className="cal-flex-item">
+                  <div className="cal-flex-item-top">
+                    <div className="cal-flex-item-meta">
+                      <span className="cal-flex-item-title">
+                        {item.rule.description ||
+                          item.rule.categories?.name ||
+                          (isIncome ? 'Flexible Income' : 'Flexible Expense')}
+                      </span>
+                      <span className="cal-flex-item-sub tabular-nums">
+                        {item.isSettledThisMonth
+                          ? `Logged ${formatCurrency(item.postedThisMonth)}`
+                          : `Expected ${formatCurrency(item.rule.amount)}`}
+                      </span>
+                    </div>
+
+                    {item.isSettledThisMonth ? (
+                      <span className="cal-flex-done-pill">
+                        {isIncome ? 'Received' : 'Paid'}
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="cal-flex-action-btn"
+                        onClick={() =>
+                          isConfirming
+                            ? setConfirmFlexId(null)
+                            : handleOpenFlexConfirm(item)
+                        }
+                      >
+                        {isIncome ? 'Mark Received' : 'Mark Paid'}
+                      </button>
+                    )}
+                  </div>
+
+                  {isConfirming && (
+                    <div className="cal-flex-confirm">
+                      <input
+                        type="number"
+                        min="0.01"
+                        step="0.01"
+                        aria-label="Amount"
+                        value={flexAmount}
+                        onChange={(e) => setFlexAmount(e.target.value)}
+                      />
+                      <input
+                        type="date"
+                        aria-label="Date"
+                        value={flexDate}
+                        onChange={(e) => setFlexDate(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="cal-flex-save-btn"
+                        onClick={() => handleConfirmFlex(item)}
+                      >
+                        <Check size={14} aria-hidden="true" />
+                        <span>Confirm</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="cal-flex-cancel-btn"
+                        onClick={() => setConfirmFlexId(null)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       <div className="calendar-page-layout">
         <div className="calendar-page-main">
@@ -329,7 +469,7 @@ const Calendar = () => {
                               <div className="cal-tx-sub">
                                 <span className="cal-projected-pill">
                                   <Repeat size={10} aria-hidden="true" />
-                                  Recurring
+                                  Scheduled
                                 </span>
                               </div>
                             )}
@@ -355,59 +495,72 @@ const Calendar = () => {
                       </div>
                     ))}
 
-                    {dayExpenses.map((exp) => (
-                      <div
-                        key={exp.id}
-                        className={`cal-drawer-tx cal-drawer-tx--expense ${
-                          exp.isProjected ? 'is-projected' : ''
-                        }`}
-                      >
-                        <div className="cal-tx-left">
-                          <span className="cal-tx-badge cal-tx-badge--expense" aria-hidden="true">
-                            {exp.isProjected ? (
-                              <Repeat size={14} />
-                            ) : exp.categories?.icon ? (
-                              <span className="cal-tx-cat-emoji">{exp.categories.icon}</span>
-                            ) : (
-                              <Receipt size={14} />
-                            )}
-                          </span>
-                          <div className="cal-tx-text">
-                            <span className="cal-tx-desc">
-                              {exp.description || exp.categories?.name || 'Expense'}
-                            </span>
-                            <div className="cal-tx-sub">
-                              {exp.categories?.name && <span>{exp.categories.name}</span>}
-                              {exp.isProjected && (
-                                <span className="cal-projected-pill">
-                                  <Repeat size={10} aria-hidden="true" />
-                                  Recurring
-                                </span>
+                    {dayExpenses.map((exp) => {
+                      const expClass = resolveExpenseClass(
+                        exp.expense_class,
+                        exp.categories?.name,
+                      );
+                      return (
+                        <div
+                          key={exp.id}
+                          className={`cal-drawer-tx cal-drawer-tx--expense ${
+                            exp.isProjected ? 'is-projected' : ''
+                          }`}
+                        >
+                          <div className="cal-tx-left">
+                            <span className="cal-tx-badge cal-tx-badge--expense" aria-hidden="true">
+                              {exp.isProjected ? (
+                                <Repeat size={14} />
+                              ) : exp.categories?.icon ? (
+                                <span className="cal-tx-cat-emoji">{exp.categories.icon}</span>
+                              ) : (
+                                <Receipt size={14} />
                               )}
+                            </span>
+                            <div className="cal-tx-text">
+                              <span className="cal-tx-desc">
+                                {exp.description || exp.categories?.name || 'Expense'}
+                              </span>
+                              <div className="cal-tx-sub">
+                                {exp.categories?.name && <span>{exp.categories.name}</span>}
+                                <span
+                                  className={`cal-class-pill ${
+                                    expClass === 'essential' ? 'is-essential' : 'is-wants'
+                                  }`}
+                                >
+                                  {expClass === 'essential' ? 'Essential' : 'Wants'}
+                                </span>
+                                {exp.isProjected && (
+                                  <span className="cal-projected-pill">
+                                    <Repeat size={10} aria-hidden="true" />
+                                    Scheduled
+                                  </span>
+                                )}
+                              </div>
                             </div>
                           </div>
-                        </div>
 
-                        <div className="cal-tx-right">
-                          <span className="cal-tx-amount cal-val-expense">
-                            -{formatCurrency(exp.amount)}
-                          </span>
-                          {!exp.isProjected && (
-                            <button
-                              type="button"
-                              className="cal-tx-delete"
-                              onClick={() => handleDeleteExpense(exp)}
-                              aria-label={`Delete ${
-                                exp.description || exp.categories?.name || 'expense'
-                              }`}
-                              title="Delete expense"
-                            >
-                              <Trash2 size={14} />
-                            </button>
-                          )}
+                          <div className="cal-tx-right">
+                            <span className="cal-tx-amount cal-val-expense">
+                              -{formatCurrency(exp.amount)}
+                            </span>
+                            {!exp.isProjected && (
+                              <button
+                                type="button"
+                                className="cal-tx-delete"
+                                onClick={() => handleDeleteExpense(exp)}
+                                aria-label={`Delete ${
+                                  exp.description || exp.categories?.name || 'expense'
+                                }`}
+                                title="Delete expense"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            )}
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -431,7 +584,7 @@ const Calendar = () => {
               expensesToCreate.push({
                 ...expenseData,
                 description: `${expenseData.description} (Installment ${i + 1}/${installment_months})`,
-                expense_date: installmentDate
+                expense_date: installmentDate,
               });
             }
 
@@ -455,6 +608,7 @@ const Calendar = () => {
         wallets={wallets}
         categories={categories}
         paymentMethods={paymentMethods}
+        variableBills={variableBills}
       />
 
       <IncomeForm

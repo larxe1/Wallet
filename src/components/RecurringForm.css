@@ -326,47 +326,143 @@
   color: var(--accent-emerald, #28C991);
 }
 
-.day-picker {
-  display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 6px;
+.ww-rec-preview {
+  margin: 0;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(40, 201, 145, 0.08);
+  border: 1px solid rgba(40, 201, 145, 0.22);
+  color: #b7ebd6;
+  font-size: 0.78rem;
+  line-height: 1.4;
+}
+
+.ww-freq-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.ww-freq-chip {
+  padding: 7px 12px;
+  border-radius: 999px;
   background: var(--bg-surface-elevated, #172622);
-  padding: 12px;
-  border-radius: 14px;
   border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
-}
-
-.day-btn {
-  background: transparent;
-  border: 1px solid transparent;
   color: var(--text-secondary, #98B3AA);
-  border-radius: 8px;
-  padding: 7px 0;
-  cursor: pointer;
-  font-family: var(--font-mono, 'JetBrains Mono', monospace);
-  font-size: 0.8125rem;
+  font-size: 0.8rem;
   font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
 }
 
-.day-btn:hover {
-  background: var(--bg-surface-muted, #1D2E2A);
-  border-color: var(--border-glass, rgba(255, 255, 255, 0.14));
+.ww-freq-chip:hover {
+  border-color: rgba(40, 201, 145, 0.35);
   color: var(--text-primary, #EEF6F1);
 }
 
-.day-btn:focus-visible {
-  outline: 2px solid var(--accent-emerald, #28C991);
-  outline-offset: 1px;
+.ww-freq-chip.is-selected {
+  background: var(--grad-emerald, linear-gradient(135deg, #35D49A 0%, #17A376 100%));
+  border-color: transparent;
+  color: var(--text-on-accent, #03130D);
+  font-weight: 700;
 }
 
-.day-btn.selected {
-  background: var(--grad-emerald, linear-gradient(135deg, #35D49A 0%, #17A376 100%));
-  color: var(--text-on-accent, #03130D);
-  border-color: transparent;
+.ww-freq-chip:focus-visible {
+  outline: 2px solid var(--accent-emerald, #28C991);
+  outline-offset: 2px;
+}
+
+.ww-rec-schedule-panel {
+  background: var(--bg-surface-elevated, #172622);
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  border-radius: 14px;
+  padding: 12px;
+}
+
+.ww-inline-icon {
+  display: inline;
+  vertical-align: -2px;
+}
+
+.ww-rec-checkbox-box {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 42px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: var(--bg-canvas, #09110F);
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  color: var(--text-primary, #EEF6F1);
+  font-size: 0.82rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.ww-rec-checkbox-box input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: #28C991;
+}
+
+.ww-rec-variable-card {
+  background: var(--bg-surface-elevated, #172622);
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  border-radius: 14px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ww-rec-variable-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ww-rec-variable-title {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  color: #F0B44A;
+}
+
+.ww-rec-variable-title label {
+  display: block;
+  color: var(--text-primary, #EEF6F1);
+  font-size: 0.86rem;
   font-weight: 700;
-  box-shadow: 0 4px 10px rgba(40, 201, 145, 0.24);
+  cursor: pointer;
+}
+
+.ww-rec-variable-sub {
+  margin: 2px 0 0;
+  font-size: 0.74rem;
+  color: var(--text-secondary, #98B3AA);
+}
+
+.ww-rec-spillover {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.ww-rec-spillover-labels {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.76rem;
+  color: var(--text-secondary, #98B3AA);
+}
+
+.ww-rec-spillover input[type="range"] {
+  width: 100%;
+  accent-color: #28C991;
 }
 
 .ww-rec-actions {

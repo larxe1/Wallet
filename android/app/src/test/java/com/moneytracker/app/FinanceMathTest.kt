@@ -1,5 +1,6 @@
 package com.moneytracker.app
 
+import com.moneytracker.app.data.model.BudgetSettings
 import com.moneytracker.app.data.model.CategorySummaryRef
 import com.moneytracker.app.data.model.DashboardTimeframe
 import com.moneytracker.app.data.model.Expense
@@ -7,10 +8,14 @@ import com.moneytracker.app.data.model.ExpenseInsert
 import com.moneytracker.app.data.model.Income
 import com.moneytracker.app.data.model.PaceDeltaTone
 import com.moneytracker.app.data.model.RecurringTransaction
+import com.moneytracker.app.data.model.SinkingFund
 import com.moneytracker.app.data.model.TrendPoint
+import com.moneytracker.app.data.model.VariableBillMonth
 import com.moneytracker.app.data.model.Wallet
 import com.moneytracker.app.data.model.WidgetSnapshot
 import com.moneytracker.app.data.model.WidgetWalletBalance
+import com.moneytracker.app.data.remote.SupabaseClient
+import com.moneytracker.app.data.remote.SupabaseException
 import com.moneytracker.app.domain.FinanceMath
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -21,6 +26,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
+import java.time.YearMonth
 
 class FinanceMathTest {
 
@@ -51,7 +57,6 @@ class FinanceMathTest {
         assertEquals(220.0, FinanceMath.evaluateCalcExpression("200 + 10%")!!, 1e-6)
         assertEquals(85.0, FinanceMath.evaluateCalcExpression("100 - 15%")!!, 1e-6)
 
-        // Error cases
         assertNull(FinanceMath.evaluateCalcExpression(""))
         assertNull(FinanceMath.evaluateCalcExpression("   "))
         assertNull(FinanceMath.evaluateCalcExpression("10 / 0"))
@@ -85,14 +90,13 @@ class FinanceMathTest {
         assertEquals("Laptop (Installment 3/3)", batch[2].description)
         assertEquals("2026-10-31", batch[2].expenseDate)
 
-        // Blank description falls back to "Expense"
         val blankBatch = FinanceMath.buildInstallmentBatch(base.copy(description = "  "), 2)
         assertEquals("Expense (Installment 1/2)", blankBatch[0].description)
         assertEquals("Expense (Installment 2/2)", blankBatch[1].description)
     }
 
     @Test
-    fun dashboardAggregation_usesPrimaryWalletSortedByOrderAndComputesTrends() {
+    fun dashboardAggregation_usesPrimaryWalletSortedByOrderAndComputesPeriodAndCumulative() {
         val wallets = listOf(
             Wallet(id = "w-secondary", name = "Secondary", color = "#F06478", sortOrder = 2),
             Wallet(id = "w-main", name = "Main", color = "#28C991", sortOrder = 1)
@@ -150,12 +154,32 @@ class FinanceMathTest {
             timeframe = DashboardTimeframe.MONTHLY
         )
 
-        // Single primary wallet (lowest sortOrder) is aggregated
+        // Cumulative Cash on Hand metrics preserved
         assertEquals(1, summary.walletsData.size)
         assertEquals("w-main", summary.walletsData.first().wallet.id)
         assertEquals(12000.0, summary.totalIncome, 1e-6)
         assertEquals(2100.0, summary.totalExpenses, 1e-6)
         assertEquals(9900.0, summary.netBalance, 1e-6)
+
+        // Period-scoped metrics for Jan 2027
+        assertEquals(10000.0, summary.periodIncome, 1e-6)
+        assertEquals(1500.0, summary.periodExpenses, 1e-6)
+        assertEquals(8500.0, summary.periodNet, 1e-6)
+        assertEquals(10000.0, summary.walletsData.first().periodIncome, 1e-6)
+        assertEquals(1500.0, summary.walletsData.first().periodExpenses, 1e-6)
+
+        // Annual mode period metrics for 2027
+        val annualSummary = FinanceMath.computeDashboardByWallet(
+            wallets = wallets,
+            allExpenses = expenses,
+            allIncome = income,
+            year = 2027,
+            month = 1,
+            timeframe = DashboardTimeframe.ANNUAL
+        )
+        assertEquals(12000.0, annualSummary.totalIncome, 1e-6)
+        assertEquals(10000.0, annualSummary.periodIncome, 1e-6)
+        assertEquals(1500.0, annualSummary.periodExpenses, 1e-6)
 
         // 6-month trend ending Jan 2027
         assertEquals(6, summary.trendData.size)
@@ -206,17 +230,350 @@ class FinanceMathTest {
             )
         )
 
-        // September 2026 has 30 days -> dayOfMonth 31 clamps to 2026-09-30
         val (projExp, projInc) = FinanceMath.projectRecurringForMonth(rules, year = 2026, month = 9)
         assertEquals(1, projExp.size)
         assertEquals("2026-09-30", projExp[0].expenseDate)
         assertTrue(projExp[0].isProjected)
 
-        // Aug 1 + 14 = Aug 15, +14 = Aug 29, +14 = Sep 12, +14 = Sep 26
         assertEquals(2, projInc.size)
         assertEquals("2026-09-12", projInc[0].incomeDate)
         assertEquals("2026-09-26", projInc[1].incomeDate)
         assertTrue(projInc[0].isProjected)
+    }
+
+    @Test
+    fun calendarProjection_leapYearEndOfMonthSemiAnnualAnnualFlexibleAndSuppression() {
+        val day31 = RecurringTransaction(
+            id = "r-31",
+            type = "expense",
+            amount = 10000.0,
+            walletId = "w1",
+            frequencyType = "monthly",
+            dayOfMonth = 31
+        )
+        val eom = RecurringTransaction(
+            id = "r-eom",
+            type = "income",
+            amount = 25000.0,
+            walletId = "w1",
+            frequencyType = "monthly",
+            dayOfMonth = 15,
+            endOfMonth = true
+        )
+        val semiAnnual = RecurringTransaction(
+            id = "r-semi",
+            type = "expense",
+            amount = 6000.0,
+            walletId = "w1",
+            frequencyType = "semi_annual",
+            startDate = "2026-08-31",
+            dayOfMonth = 31
+        )
+        val annualLeap = RecurringTransaction(
+            id = "r-annual",
+            type = "expense",
+            amount = 12000.0,
+            walletId = "w1",
+            frequencyType = "annual",
+            startDate = "2028-02-29"
+        )
+        val flexible = RecurringTransaction(
+            id = "r-flex",
+            type = "expense",
+            amount = 1500.0,
+            description = "Water",
+            walletId = "w1",
+            frequencyType = "flexible_monthly"
+        )
+
+        // Non-leap Feb 2027 vs leap Feb 2028
+        assertEquals(listOf(LocalDate.of(2027, 2, 28)), FinanceMath.getRecurringOccurrencesInMonth(day31, 2027, 2))
+        assertEquals(listOf(LocalDate.of(2028, 2, 29)), FinanceMath.getRecurringOccurrencesInMonth(day31, 2028, 2))
+        assertEquals(listOf(LocalDate.of(2027, 2, 28)), FinanceMath.getRecurringOccurrencesInMonth(eom, 2027, 2))
+        assertEquals(listOf(LocalDate.of(2028, 2, 29)), FinanceMath.getRecurringOccurrencesInMonth(eom, 2028, 2))
+        assertEquals(listOf(LocalDate.of(2027, 4, 30)), FinanceMath.getRecurringOccurrencesInMonth(eom, 2027, 4))
+
+        // Semi-annual & annual
+        assertEquals(listOf(LocalDate.of(2027, 2, 28)), FinanceMath.getRecurringOccurrencesInMonth(semiAnnual, 2027, 2))
+        assertEquals(emptyList<LocalDate>(), FinanceMath.getRecurringOccurrencesInMonth(semiAnnual, 2027, 3))
+        assertEquals(listOf(LocalDate.of(2028, 2, 29)), FinanceMath.getRecurringOccurrencesInMonth(semiAnnual, 2028, 2))
+        assertEquals(listOf(LocalDate.of(2028, 2, 29)), FinanceMath.getRecurringOccurrencesInMonth(annualLeap, 2028, 2))
+        assertEquals(listOf(LocalDate.of(2029, 2, 28)), FinanceMath.getRecurringOccurrencesInMonth(annualLeap, 2029, 2))
+        assertEquals(listOf(LocalDate.of(2032, 2, 29)), FinanceMath.getRecurringOccurrencesInMonth(annualLeap, 2032, 2))
+
+        // Double-count suppression + flexible strip
+        val postedExp = listOf(
+            Expense(id = "e-31", walletId = "w1", amount = 10000.0, expenseDate = "2028-02-29", recurringId = "r-31"),
+            Expense(id = "e-flex", walletId = "w1", amount = 1400.0, expenseDate = "2028-02-10", recurringId = "r-flex")
+        )
+        val postedInc = listOf(
+            Income(id = "i-eom", walletId = "w1", amount = 25000.0, incomeDate = "2028-02-29", recurringId = "r-eom")
+        )
+
+        val projection = FinanceMath.projectCalendarMonth(
+            recurring = listOf(day31, eom, semiAnnual, annualLeap, flexible),
+            year = 2028,
+            month = 2,
+            postedExpenses = postedExp,
+            postedIncome = postedInc
+        )
+        // day31 & eom suppressed; semiAnnual & annualLeap still projected; flexible in flexibleItems (settled)
+        assertEquals(2, projection.projectedExpenses.size)
+        assertEquals(0, projection.projectedIncome.size)
+        assertEquals(1, projection.flexibleItems.size)
+        assertTrue(projection.flexibleItems[0].isSettledThisMonth)
+        assertEquals(1400.0, projection.flexibleItems[0].postedThisMonth, 1e-6)
+    }
+
+    @Test
+    fun computeBudgetPlan_essentialVsNonEssentialSinkingFundsEmergencyAndPacing() {
+        val recurring = listOf(
+            RecurringTransaction(
+                id = "r-inc",
+                type = "income",
+                amount = 50000.0,
+                description = "Salary",
+                walletId = "w1",
+                frequencyType = "monthly",
+                dayOfMonth = 25
+            ),
+            RecurringTransaction(
+                id = "r-rent",
+                type = "expense",
+                amount = 12000.0,
+                description = "Rent",
+                walletId = "w1",
+                frequencyType = "monthly",
+                dayOfMonth = 5,
+                expenseClass = "essential"
+            ),
+            RecurringTransaction(
+                id = "r-netflix",
+                type = "expense",
+                amount = 550.0,
+                description = "Netflix",
+                walletId = "w1",
+                frequencyType = "monthly",
+                dayOfMonth = 15,
+                expenseClass = "non_essential"
+            )
+        )
+
+        val expenses = listOf(
+            Expense(
+                id = "e-rent",
+                walletId = "w1",
+                amount = 12000.0,
+                expenseDate = "2027-01-05",
+                recurringId = "r-rent",
+                expenseClass = "essential"
+            ),
+            Expense(
+                id = "e-groc",
+                walletId = "w1",
+                amount = 3000.0,
+                expenseDate = "2027-01-08",
+                expenseClass = null, // inferred essential from category
+                categories = CategorySummaryRef("Grocery", "grocery")
+            ),
+            Expense(
+                id = "e-dine",
+                walletId = "w1",
+                amount = 1450.0,
+                expenseDate = "2027-01-10",
+                expenseClass = "non_essential",
+                categories = CategorySummaryRef("Restaurant", "restaurant")
+            )
+        )
+
+        val sinkingFunds = listOf(
+            SinkingFund(
+                id = "sf1",
+                name = "Car Reg",
+                targetAmount = 12000.0,
+                savedAmount = 3000.0,
+                targetDate = "2027-03-20"
+            ),
+            SinkingFund(
+                id = "sf2",
+                name = "Travel",
+                targetAmount = 20000.0,
+                savedAmount = 0.0,
+                targetDate = "2027-12-01",
+                monthlyOverride = 2000.0
+            ),
+            SinkingFund(
+                id = "sf3",
+                name = "Inactive",
+                targetAmount = 5000.0,
+                savedAmount = 0.0,
+                targetDate = "2027-02-01",
+                isActive = false
+            )
+        )
+
+        assertEquals(3, FinanceMath.monthsInclusive(YearMonth.of(2027, 1), YearMonth.of(2027, 3)))
+
+        val planPct = FinanceMath.computeBudgetPlan(
+            year = 2027,
+            month = 1,
+            monthExpenses = expenses,
+            monthIncome = emptyList(),
+            recurring = recurring,
+            budgetSettings = BudgetSettings(emergencyMode = "percent", emergencyValue = 20.0),
+            sinkingFunds = sinkingFunds,
+            today = LocalDate.of(2027, 1, 12)
+        )
+
+        assertEquals(50000.0, planPct.plannedIncome, 1e-6)
+        assertEquals(15000.0, planPct.committedEssentials, 1e-6)
+        assertEquals(5000.0, planPct.sinkingFundMonthly, 1e-6)
+        assertEquals(30000.0, planPct.moneyLeftToAllocate, 1e-6)
+        assertEquals(6000.0, planPct.emergencyAllocation, 1e-6)
+        assertEquals(24000.0, planPct.wantsAllowance, 1e-6)
+        assertEquals(550.0, planPct.nonEssentialRecurringCommitted, 1e-6)
+        assertEquals(1450.0, planPct.postedNonEssentialExpenses, 1e-6)
+        assertEquals(22000.0, planPct.wantsLeftMonth, 1e-6)
+        assertEquals(20, planPct.remainingDaysInMonth)
+        assertEquals(1100.0, planPct.wantsPerDay, 1e-6)
+        assertEquals(22000.0 / (20.0 / 7.0), planPct.wantsPerWeek, 1e-6)
+
+        // Fixed emergency mode + future month full-month pacing
+        val planFixed = FinanceMath.computeBudgetPlan(
+            year = 2027,
+            month = 2,
+            monthExpenses = emptyList(),
+            monthIncome = emptyList(),
+            recurring = recurring,
+            budgetSettings = BudgetSettings(emergencyMode = "fixed", emergencyValue = 8000.0),
+            today = LocalDate.of(2027, 1, 12)
+        )
+        assertEquals(8000.0, planFixed.emergencyAllocation, 1e-6)
+        assertEquals(30000.0, planFixed.wantsAllowance, 1e-6)
+        assertEquals(29450.0, planFixed.wantsLeftMonth, 1e-6)
+        assertEquals(28, planFixed.remainingDaysInMonth)
+        assertEquals(29450.0 / 28.0, planFixed.wantsPerDay, 1e-6)
+        assertEquals(29450.0 / 4.0, planFixed.wantsPerWeek, 1e-6)
+    }
+
+    @Test
+    fun computeBudgetPlan_variableBillOpenSettledSpilloverAndOverage() {
+        val meralco = RecurringTransaction(
+            id = "r-meralco",
+            type = "expense",
+            amount = 5000.0,
+            description = "Meralco",
+            walletId = "w1",
+            frequencyType = "monthly",
+            dayOfMonth = 20,
+            expenseClass = "essential",
+            isVariableBill = true,
+            spilloverWantsPct = 50.0
+        )
+        val income = listOf(Income(id = "i1", walletId = "w1", amount = 20000.0, incomeDate = "2027-01-01"))
+        val settings = BudgetSettings(emergencyMode = "percent", emergencyValue = 20.0)
+
+        // 1. Open under cap: actual 3800, cap 5000 -> reserves 5000, no spillover yet
+        val openPlan = FinanceMath.computeBudgetPlan(
+            year = 2027,
+            month = 1,
+            monthExpenses = listOf(
+                Expense(id = "e1", walletId = "w1", amount = 3800.0, expenseDate = "2027-01-15", variableBillId = "r-meralco", expenseClass = "essential")
+            ),
+            monthIncome = income,
+            recurring = listOf(meralco),
+            budgetSettings = settings,
+            today = LocalDate.of(2027, 1, 20)
+        )
+        assertEquals(5000.0, openPlan.committedEssentials, 1e-6)
+        assertEquals(3000.0, openPlan.emergencyAllocation, 1e-6)
+        assertEquals(12000.0, openPlan.wantsAllowance, 1e-6)
+
+        // 2. Settled under cap: leftover 1200 splits 50/50 (+600 Wants, +600 EF)
+        val settledPlan = FinanceMath.computeBudgetPlan(
+            year = 2027,
+            month = 1,
+            monthExpenses = listOf(
+                Expense(id = "e1", walletId = "w1", amount = 3800.0, expenseDate = "2027-01-15", variableBillId = "r-meralco", expenseClass = "essential")
+            ),
+            monthIncome = income,
+            recurring = listOf(meralco),
+            budgetSettings = settings,
+            variableBillMonths = listOf(VariableBillMonth(recurringId = "r-meralco", year = 2027, month = 1, isSettled = true)),
+            today = LocalDate.of(2027, 1, 20)
+        )
+        assertEquals(3800.0, settledPlan.committedEssentials, 1e-6)
+        assertEquals(600.0, settledPlan.totalSpilloverToWants, 1e-6)
+        assertEquals(600.0, settledPlan.totalSpilloverToEmergency, 1e-6)
+        assertEquals(3600.0, settledPlan.emergencyAllocation, 1e-6)
+        assertEquals(12600.0, settledPlan.wantsAllowance, 1e-6)
+        assertEquals(
+            20000.0,
+            settledPlan.committedEssentials + settledPlan.emergencyAllocation + settledPlan.wantsAllowance,
+            1e-6
+        )
+
+        // 3. Overage while OPEN: actual 6200, cap 5000 -> overage 1200 cuts Wants immediately
+        val overagePlan = FinanceMath.computeBudgetPlan(
+            year = 2027,
+            month = 1,
+            monthExpenses = listOf(
+                Expense(id = "e1", walletId = "w1", amount = 6200.0, expenseDate = "2027-01-15", variableBillId = "r-meralco", expenseClass = "essential")
+            ),
+            monthIncome = income,
+            recurring = listOf(meralco),
+            budgetSettings = settings,
+            today = LocalDate.of(2027, 1, 20)
+        )
+        assertEquals(5000.0, overagePlan.committedEssentials, 1e-6)
+        assertEquals(1200.0, overagePlan.totalVariableBillOverages, 1e-6)
+        assertEquals(3000.0, overagePlan.emergencyAllocation, 1e-6)
+        assertEquals(10800.0, overagePlan.wantsAllowance, 1e-6)
+
+        // 4. Non-essential variable bill settled under cap preserves exact zero-based conservation
+        val gamingCap = RecurringTransaction(
+            id = "r-gaming",
+            type = "expense",
+            amount = 5000.0,
+            description = "Gaming Cap",
+            walletId = "w1",
+            frequencyType = "monthly",
+            dayOfMonth = 20,
+            expenseClass = "non_essential",
+            isVariableBill = true,
+            spilloverWantsPct = 50.0
+        )
+        val nonEssSettled = FinanceMath.computeBudgetPlan(
+            year = 2027,
+            month = 1,
+            monthExpenses = listOf(
+                Expense(id = "e-g1", walletId = "w1", amount = 3000.0, expenseDate = "2027-01-15", variableBillId = "r-gaming", expenseClass = "non_essential")
+            ),
+            monthIncome = listOf(Income(id = "i-g", walletId = "w1", amount = 50000.0, incomeDate = "2027-01-01")),
+            recurring = listOf(gamingCap),
+            budgetSettings = BudgetSettings(emergencyMode = "percent", emergencyValue = 20.0),
+            variableBillMonths = listOf(VariableBillMonth(recurringId = "r-gaming", year = 2027, month = 1, isSettled = true)),
+            today = LocalDate.of(2027, 1, 20)
+        )
+        assertEquals(11000.0, nonEssSettled.emergencyAllocation, 1e-6)
+        assertEquals(39000.0, nonEssSettled.wantsAllowance, 1e-6)
+        assertEquals(3000.0, nonEssSettled.wantsCommittedAndSpent, 1e-6)
+        assertEquals(36000.0, nonEssSettled.wantsLeftMonth, 1e-6)
+        assertEquals(
+            50000.0,
+            nonEssSettled.emergencyAllocation + nonEssSettled.wantsCommittedAndSpent + nonEssSettled.wantsLeftMonth,
+            1e-6
+        )
+
+        // Empty wallet dashboard summary uses "Cash on Hand" fallback
+        val emptyDash = FinanceMath.computeDashboardByWallet(
+            wallets = emptyList(),
+            allExpenses = emptyList(),
+            allIncome = emptyList(),
+            year = 2027,
+            month = 1
+        )
+        assertEquals("Cash on Hand", emptyDash.activeWalletName)
     }
 
     @Test
@@ -247,7 +604,6 @@ class FinanceMathTest {
             intervalDays = 7,
             lastPostedDate = "2026-09-15"
         )
-        // Sep 1 -> Sep 8 -> Sep 15 (already posted today) -> Sep 22
         assertEquals(LocalDate.of(2026, 9, 22), FinanceMath.computeNextRecurringDate(intervalRule, today))
     }
 
@@ -288,10 +644,24 @@ class FinanceMathTest {
     }
 
     @Test
-    fun widgetSnapshot_jsonRoundtripAndDefaultPrivacyMasked() {
+    fun widgetSnapshot_todaySpentJsonRoundtripAndDefaultPrivacyMasked() {
         val defaultSnap = WidgetSnapshot()
         assertTrue(defaultSnap.isPrivacyMasked)
         assertEquals("All Wallets", defaultSnap.displayedWalletName)
+        assertEquals(0.0, defaultSnap.todaySpent, 1e-6)
+
+        val today = LocalDate.of(2027, 1, 15)
+        val todaySpent = FinanceMath.computeTodaySpent(
+            expenses = listOf(
+                Expense(id = "e1", walletId = "w1", amount = 250.0, expenseDate = "2027-01-15"),
+                Expense(id = "e2", walletId = "w1", amount = 150.0, expenseDate = "2027-01-15"),
+                Expense(id = "e3", walletId = "w2", amount = 999.0, expenseDate = "2027-01-15"),
+                Expense(id = "e4", walletId = "w1", amount = 500.0, expenseDate = "2027-01-14")
+            ),
+            visibleWalletIds = setOf("w1"),
+            today = today
+        )
+        assertEquals(400.0, todaySpent, 1e-6)
 
         val snapshot = WidgetSnapshot(
             isAuthenticated = true,
@@ -305,6 +675,7 @@ class FinanceMathTest {
             totalIncome = 28000.0,
             totalExpenses = 6000.0,
             thisMonthSpent = 4200.0,
+            todaySpent = todaySpent,
             updatedAtEpochMs = 1760000000000L,
             userEmail = "user@example.com"
         )
@@ -314,10 +685,19 @@ class FinanceMathTest {
         val decoded = json.decodeFromString<WidgetSnapshot>(encoded)
 
         assertEquals(snapshot, decoded)
+        assertEquals(400.0, decoded.todaySpent, 1e-6)
         assertNotNull(decoded.activeWallet)
         assertEquals("BPI", decoded.displayedWalletName)
         assertEquals(20000.0, decoded.displayedBalance, 1e-6)
         assertEquals(3, decoded.cycleCount)
+    }
+
+    @Test
+    fun schemaMissingDetection_identifiesUnmigratedErrors() {
+        assertTrue(SupabaseClient.isSchemaMissingException(SupabaseException("Not found", 404)))
+        assertTrue(SupabaseClient.isSchemaMissingException(SupabaseException("Missing table", 400, "PGRST205")))
+        assertTrue(SupabaseClient.isSchemaMissingException(SupabaseException("relation does not exist", 400, "42P01")))
+        assertFalse(SupabaseClient.isSchemaMissingException(SupabaseException("duplicate key value", 409, "23505")))
     }
 
     @Test

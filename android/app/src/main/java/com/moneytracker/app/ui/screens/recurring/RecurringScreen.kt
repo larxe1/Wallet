@@ -5,6 +5,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,9 +23,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.ShoppingBag
 import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -59,6 +62,8 @@ import com.moneytracker.app.ui.components.RecurringFormSheet
 import com.moneytracker.app.ui.theme.MonoStyle
 import com.moneytracker.app.ui.theme.ObsidianColors
 import com.moneytracker.app.viewmodel.RecurringViewModel
+import java.util.Locale
+import kotlin.math.roundToInt
 
 @Composable
 fun RecurringScreen(
@@ -103,42 +108,70 @@ fun RecurringScreen(
         }
 
         item {
+            val essentialCommitments = remember(state.items) {
+                state.items.filter {
+                    it.isActive &&
+                        !it.type.equals("income", ignoreCase = true) &&
+                        FinanceMath.resolveRecurringExpenseClass(it) == FinanceMath.EXPENSE_CLASS_ESSENTIAL
+                }.sumOf { item ->
+                    val freq = item.frequencyType.lowercase(Locale.US)
+                    when {
+                        freq == "interval" && (item.intervalDays ?: 0) > 0 ->
+                            item.amount * (30.0 / (item.intervalDays ?: 30))
+                        freq == "semi_annual" -> item.amount / 6.0
+                        freq == "annual" -> item.amount / 12.0
+                        else -> item.amount
+                    }
+                }
+            }
+            val wantsCommitments = remember(state.items) {
+                state.items.filter {
+                    it.isActive &&
+                        !it.type.equals("income", ignoreCase = true) &&
+                        FinanceMath.resolveRecurringExpenseClass(it) != FinanceMath.EXPENSE_CLASS_ESSENTIAL
+                }.sumOf { item ->
+                    val freq = item.frequencyType.lowercase(Locale.US)
+                    when {
+                        freq == "interval" && (item.intervalDays ?: 0) > 0 ->
+                            item.amount * (30.0 / (item.intervalDays ?: 30))
+                        freq == "semi_annual" -> item.amount / 6.0
+                        freq == "annual" -> item.amount / 12.0
+                        else -> item.amount
+                    }
+                }
+            }
+
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                KpiStatTile(
+                    label = "Monthly Income",
+                    value = FinanceMath.formatPhpCurrency(state.summary.monthlyIncome),
+                    valueColor = ObsidianColors.EmeraldPrimary,
+                    badge = if (state.summary.hasInterval) "Est. 30d" else null,
+                    icon = Icons.Rounded.TrendingUp,
+                    iconTint = ObsidianColors.EmeraldPrimary,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     KpiStatTile(
-                        label = "Monthly Income",
-                        value = FinanceMath.formatPhpCurrency(state.summary.monthlyIncome),
-                        valueColor = ObsidianColors.EmeraldPrimary,
-                        badge = if (state.summary.hasInterval) "Est. 30d" else null,
-                        icon = Icons.Rounded.TrendingUp,
+                        label = "Essential Commitments",
+                        value = FinanceMath.formatPhpCurrency(essentialCommitments),
+                        valueColor = ObsidianColors.Danger,
+                        icon = Icons.Rounded.Shield,
                         iconTint = ObsidianColors.EmeraldPrimary,
                         modifier = Modifier.weight(1f)
                     )
                     KpiStatTile(
-                        label = "Monthly Expenses",
-                        value = FinanceMath.formatPhpCurrency(state.summary.monthlyExpenses),
-                        valueColor = ObsidianColors.Danger,
-                        badge = if (state.summary.hasInterval) "Est. 30d" else null,
-                        icon = Icons.Rounded.ReceiptLong,
+                        label = "Non-Essential (Wants)",
+                        value = FinanceMath.formatPhpCurrency(wantsCommitments),
+                        valueColor = ObsidianColors.ElectricViolet,
+                        icon = Icons.Rounded.ShoppingBag,
                         iconTint = ObsidianColors.ElectricViolet,
                         modifier = Modifier.weight(1f)
                     )
                 }
-
-                KpiStatTile(
-                    label = "Active Rules",
-                    value = "${state.summary.activeCount} / ${state.summary.totalCount}",
-                    valueColor = ObsidianColors.TextPrimary,
-                    badge = state.summary.nextDueDate?.let {
-                        "Next ${FinanceMath.formatDateDisplay(it, "MMM d")}"
-                    },
-                    icon = Icons.Rounded.Repeat,
-                    iconTint = ObsidianColors.EmeraldPrimary,
-                    modifier = Modifier.fillMaxWidth()
-                )
             }
         }
 
@@ -202,7 +235,7 @@ fun RecurringScreen(
                 showFormSheet = false
                 editingItem = null
             },
-            onSave = { type, amount, description, walletId, categoryId, paymentMethodId, frequencyType, dayOfMonth, startDate, intervalDays, isActive ->
+            onSave = { type, amount, description, walletId, categoryId, paymentMethodId, frequencyType, dayOfMonth, startDate, intervalDays, isActive, expenseClass, endOfMonth, isVariableBill, spilloverWantsPct ->
                 viewModel.saveRecurring(
                     editingId = editingItem?.id,
                     type = type,
@@ -215,7 +248,11 @@ fun RecurringScreen(
                     dayOfMonth = dayOfMonth,
                     startDate = startDate,
                     intervalDays = intervalDays,
-                    isActive = isActive
+                    isActive = isActive,
+                    expenseClass = expenseClass,
+                    endOfMonth = endOfMonth,
+                    isVariableBill = isVariableBill,
+                    spilloverWantsPct = spilloverWantsPct
                 ) { success ->
                     if (success) {
                         showFormSheet = false
@@ -242,6 +279,7 @@ fun RecurringScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RecurringRuleCard(
     item: RecurringTransaction,
@@ -250,9 +288,11 @@ private fun RecurringRuleCard(
     onDelete: () -> Unit
 ) {
     val isIncome = item.type.equals("income", ignoreCase = true)
-    val isInterval = item.frequencyType.equals("interval", ignoreCase = true)
+    val freq = item.frequencyType.lowercase(Locale.US)
     val intervalDays = (item.intervalDays ?: 30).coerceAtLeast(1)
     val accentColor = if (isIncome) ObsidianColors.EmeraldPrimary else ObsidianColors.Danger
+    val resolvedClass = FinanceMath.resolveRecurringExpenseClass(item)
+    val isEssential = resolvedClass == FinanceMath.EXPENSE_CLASS_ESSENTIAL
 
     ObsidianSurfaceCard(
         modifier = Modifier
@@ -279,9 +319,9 @@ private fun RecurringRuleCard(
                     overflow = TextOverflow.Ellipsis
                 )
 
-                Row(
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Surface(
                         color = accentColor.copy(alpha = 0.16f),
@@ -294,6 +334,41 @@ private fun RecurringRuleCard(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                             maxLines = 1
                         )
+                    }
+
+                    if (!isIncome) {
+                        Surface(
+                            color = if (isEssential) {
+                                ObsidianColors.EmeraldPrimary.copy(alpha = 0.14f)
+                            } else {
+                                ObsidianColors.Warning.copy(alpha = 0.14f)
+                            },
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = if (isEssential) "Essential" else "Non-Essential",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isEssential) ObsidianColors.EmeraldBright else ObsidianColors.Warning,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    if (!isIncome && item.isVariableBill) {
+                        val wantsPct = item.spilloverWantsPct.roundToInt().coerceIn(0, 100)
+                        Surface(
+                            color = ObsidianColors.ElectricViolet.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = "Variable Bill • $wantsPct/${100 - wantsPct}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ObsidianColors.ElectricViolet,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                maxLines = 1
+                            )
+                        }
                     }
 
                     item.categories?.let { cat ->
@@ -356,18 +431,54 @@ private fun RecurringRuleCard(
                     tint = ObsidianColors.ElectricViolet,
                     modifier = Modifier.size(15.dp)
                 )
-                val scheduleText = if (isInterval) {
-                    val unit = if (intervalDays == 1) "day" else "days"
-                    val startLabel = item.startDate?.let {
-                        FinanceMath.formatDateDisplay(it, "MMM d, yyyy").takeIf { s -> s.isNotEmpty() }
+                val scheduleText = when (freq) {
+                    "flexible_monthly" -> "Flexible Monthly • Anytime this month"
+                    "interval" -> {
+                        val unit = if (intervalDays == 1) "day" else "days"
+                        val startLabel = item.startDate?.let {
+                            FinanceMath.formatDateDisplay(it, "MMM d, yyyy").takeIf { s -> s.isNotEmpty() }
+                        }
+                        if (startLabel != null) {
+                            "Every $intervalDays $unit • from $startLabel"
+                        } else {
+                            "Every $intervalDays $unit"
+                        }
                     }
-                    if (startLabel != null) {
-                        "Every $intervalDays $unit • from $startLabel"
-                    } else {
-                        "Every $intervalDays $unit"
+                    "semi_annual" -> {
+                        val anchorMonth = item.startDate?.let {
+                            FinanceMath.formatDateDisplay(it, "MMM").takeIf { s -> s.isNotEmpty() }
+                        }
+                        val dayPart = if (item.endOfMonth) {
+                            "last day"
+                        } else {
+                            FinanceMath.getOrdinalDay(item.dayOfMonth ?: 1)
+                        }
+                        if (anchorMonth != null) {
+                            "Semi-Annual • $dayPart (from $anchorMonth)"
+                        } else {
+                            "Semi-Annual • $dayPart"
+                        }
                     }
-                } else {
-                    "Every month on the ${FinanceMath.getOrdinalDay(item.dayOfMonth ?: 1)}"
+                    "annual" -> {
+                        val anchorLabel = item.startDate?.let {
+                            FinanceMath.formatDateDisplay(it, "MMM d").takeIf { s -> s.isNotEmpty() }
+                        }
+                        val monthLabel = item.startDate?.let {
+                            FinanceMath.formatDateDisplay(it, "MMM").takeIf { s -> s.isNotEmpty() }
+                        }
+                        when {
+                            item.endOfMonth && monthLabel != null -> "Annual • Last day of $monthLabel"
+                            anchorLabel != null -> "Annual • Every $anchorLabel"
+                            else -> "Annual • ${FinanceMath.getOrdinalDay(item.dayOfMonth ?: 1)}"
+                        }
+                    }
+                    else -> {
+                        if (item.endOfMonth) {
+                            "Monthly • Last day of every month"
+                        } else {
+                            "Every month on the ${FinanceMath.getOrdinalDay(item.dayOfMonth ?: 1)}"
+                        }
+                    }
                 }
                 Text(
                     text = scheduleText,

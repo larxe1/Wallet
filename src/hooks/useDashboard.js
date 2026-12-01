@@ -2,6 +2,7 @@ import { useState, useCallback } from 'react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import { format, subMonths } from 'date-fns';
+import { daysInMonth, formatYmd, parseYmd, todayLocalYmd } from '../utils/budgetMath';
 
 export const useDashboard = () => {
   const { user } = useAuth();
@@ -9,232 +10,234 @@ export const useDashboard = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
-  const fetchDashboardData = useCallback(async (month, year, timeframe = 'monthly') => {
-    if (!user) return;
-    setLoading(true);
-    setError(null);
-    try {
-      // 1. Calculate dates based on timeframe
-      let startDate, endDate;
-      if (timeframe === 'monthly') {
-        startDate = new Date(year, month, 1);
-        endDate = new Date(year, month + 1, 0);
-      } else if (timeframe === 'annual') {
-        startDate = new Date(year, 0, 1);
-        endDate = new Date(year, 11, 31);
-      }
+  const fetchDashboardData = useCallback(
+    async (month, year, timeframe = 'monthly') => {
+      if (!user) return;
+      setLoading(true);
+      setError(null);
+      try {
+        const month1Based = Math.min(12, Math.max(1, Number(month) + 1));
+        const safeYear = Number(year);
 
-      // 2. Fetch wallets FIRST and initialize our byWallet structure
-      const { data: rawWallets, error: walError } = await supabase
-        .from('wallets')
-        .select('id, name, color, sort_order')
-        .eq('user_id', user.id)
-        .order('sort_order', { ascending: true });
-        
-      if (walError) throw walError;
-      
-      const byWallet = {};
-      (rawWallets || []).forEach(w => {
-        byWallet[w.id] = {
-          wallet: w,
-          expenses: [],
-          trendData: [],
-          averages: [],
-          totalIncome: 0,
-          totalExpenses: 0
-        };
-      });
-
-      // 3. Fetch expenses for the timeframe
-      let expQuery = supabase
-        .from('expenses')
-        .select(`
-          amount,
-          category_id,
-          wallet_id,
-          categories(name, icon),
-          wallets(name)
-        `)
-        .eq('user_id', user.id)
-        .gte('expense_date', format(startDate, 'yyyy-MM-dd'))
-        .lte('expense_date', format(endDate, 'yyyy-MM-dd'));
-      
-      const { data: rawExpenses, error: expError } = await expQuery;
-
-      if (expError) throw expError;
-
-      // Aggregate expenses by category for each wallet
-      const expAggByWallet = {};
-      (rawExpenses || []).forEach(exp => {
-        if (!byWallet[exp.wallet_id]) return;
-        const key = `${exp.wallet_id}-${exp.category_id}`;
-        if (!expAggByWallet[key]) {
-          expAggByWallet[key] = {
-            category_id: exp.category_id,
-            categoryName: exp.categories?.name || 'Unknown',
-            name: exp.categories?.name || 'Unknown',
-            categoryIcon: exp.categories?.icon || '❓',
-            icon: exp.categories?.icon || '❓',
-            totalAmount: 0,
-            value: 0
-          };
+        let periodStartYmd;
+        let periodEndYmd;
+        let anchorDate;
+        if (timeframe === 'annual') {
+          periodStartYmd = formatYmd(safeYear, 1, 1);
+          periodEndYmd = formatYmd(safeYear, 12, 31);
+          anchorDate = new Date(safeYear, 0, 1);
+        } else {
+          periodStartYmd = formatYmd(safeYear, month1Based, 1);
+          periodEndYmd = formatYmd(safeYear, month1Based, daysInMonth(safeYear, month1Based));
+          anchorDate = new Date(safeYear, month1Based - 1, 1);
         }
-        expAggByWallet[key].totalAmount += exp.amount;
-        expAggByWallet[key].value += exp.amount;
-      });
 
-      Object.keys(byWallet).forEach(wId => {
-          byWallet[wId].expenses = Object.keys(expAggByWallet)
-             .filter(k => k.startsWith(`${wId}-`))
-             .map(k => expAggByWallet[k])
-             .sort((a, b) => b.value - a.value); // Sort biggest expenses first
-      });
+        // Parallel fetch: 3 requests total instead of 16 sequential month-by-month loops
+        const [walletsRes, expensesRes, incomeRes] = await Promise.all([
+          supabase
+            .from('wallets')
+            .select('id, name, color, sort_order')
+            .eq('user_id', user.id)
+            .order('sort_order', { ascending: true }),
+          supabase
+            .from('expenses')
+            .select(`
+              id,
+              amount,
+              category_id,
+              wallet_id,
+              expense_date,
+              categories(name, icon),
+              wallets(name)
+            `)
+            .eq('user_id', user.id),
+          supabase
+            .from('income')
+            .select('id, amount, wallet_id, income_date')
+            .eq('user_id', user.id),
+        ]);
 
-      // 4. Calculate total balance for wallets
-      const { data: allIncome } = await supabase.from('income').select('amount, wallet_id').eq('user_id', user.id);
-      const { data: allExpenses } = await supabase.from('expenses').select('amount, wallet_id').eq('user_id', user.id);
-      
-      (allIncome || []).forEach(inc => { 
-        if (byWallet[inc.wallet_id]) {
-            byWallet[inc.wallet_id].totalIncome += inc.amount;
-        }
-      });
-      (allExpenses || []).forEach(exp => { 
-        if (byWallet[exp.wallet_id]) {
-            byWallet[exp.wallet_id].totalExpenses += exp.amount;
-        }
-      });
+        if (walletsRes.error) throw walletsRes.error;
+        if (expensesRes.error) throw expensesRes.error;
+        if (incomeRes.error) throw incomeRes.error;
 
-      // 5. Trend Data per wallet
-      if (timeframe === 'monthly') {
+        const rawWallets = walletsRes.data || [];
+        const allExpenses = expensesRes.data || [];
+        const allIncome = incomeRes.data || [];
+
+        // Build trend windows
+        const trendWindows = [];
+        if (timeframe === 'annual') {
+          for (let m = 0; m < 12; m++) {
+            const d = new Date(safeYear, m, 1);
+            trendWindows.push({
+              label: format(d, 'MMM'),
+              year: safeYear,
+              month: m + 1,
+            });
+          }
+        } else {
           for (let i = 5; i >= 0; i--) {
-            const d = subMonths(startDate, i);
-            const mStart = new Date(d.getFullYear(), d.getMonth(), 1);
-            const mEnd = new Date(d.getFullYear(), d.getMonth() + 1, 0);
-            
-            const { data: mExp } = await supabase
-              .from('expenses')
-              .select('amount, wallet_id')
-              .eq('user_id', user.id)
-              .gte('expense_date', format(mStart, 'yyyy-MM-dd'))
-              .lte('expense_date', format(mEnd, 'yyyy-MM-dd'));
-              
-            const mTotalByWallet = {};
-            (mExp || []).forEach(e => {
-                if (byWallet[e.wallet_id]) {
-                    mTotalByWallet[e.wallet_id] = (mTotalByWallet[e.wallet_id] || 0) + e.amount;
-                }
-            });
-
-            Object.keys(byWallet).forEach(wId => {
-                byWallet[wId].trendData.push({
-                    label: format(d, 'MMM'),
-                    total: mTotalByWallet[wId] || 0
-                });
+            const d = subMonths(anchorDate, i);
+            trendWindows.push({
+              label: format(d, 'MMM'),
+              year: d.getFullYear(),
+              month: d.getMonth() + 1,
             });
           }
-      } else if (timeframe === 'annual') {
-          for (let i = 0; i < 12; i++) {
-            const mStart = new Date(year, i, 1);
-            const mEnd = new Date(year, i + 1, 0);
-            
-            const { data: mExp } = await supabase
-              .from('expenses')
-              .select('amount, wallet_id')
-              .eq('user_id', user.id)
-              .gte('expense_date', format(mStart, 'yyyy-MM-dd'))
-              .lte('expense_date', format(mEnd, 'yyyy-MM-dd'));
-              
-            const mTotalByWallet = {};
-            (mExp || []).forEach(e => {
-                if (byWallet[e.wallet_id]) {
-                    mTotalByWallet[e.wallet_id] = (mTotalByWallet[e.wallet_id] || 0) + e.amount;
-                }
-            });
+        }
 
-            Object.keys(byWallet).forEach(wId => {
-                byWallet[wId].trendData.push({
-                    label: format(mStart, 'MMM'),
-                    total: mTotalByWallet[wId] || 0
-                });
-            });
+        // Build averages window
+        let avgStartYmd;
+        let avgEndExclusiveYmd;
+        let avgDivisor;
+        if (timeframe === 'annual') {
+          avgStartYmd = periodStartYmd;
+          avgEndExclusiveYmd = formatYmd(safeYear + 1, 1, 1);
+          avgDivisor = 12;
+        } else {
+          const threeMonthsAgo = subMonths(anchorDate, 3);
+          avgStartYmd = formatYmd(threeMonthsAgo.getFullYear(), threeMonthsAgo.getMonth() + 1, 1);
+          avgEndExclusiveYmd = periodStartYmd;
+          avgDivisor = 3;
+        }
+
+        const todayYmd = todayLocalYmd();
+
+        const byWallet = {};
+        rawWallets.forEach((w) => {
+          byWallet[w.id] = {
+            wallet: w,
+            expenses: [],
+            trendData: trendWindows.map((tw) => ({ label: tw.label, total: 0 })),
+            averages: [],
+            totalIncome: 0,
+            totalExpenses: 0,
+            periodIncome: 0,
+            periodExpenses: 0,
+            periodNet: 0,
+            todaySpent: 0,
+            _catMap: {},
+            _avgMap: {},
+          };
+        });
+
+        // Aggregate income (all-time + period)
+        for (const inc of allIncome) {
+          const bucket = byWallet[inc.wallet_id];
+          if (!bucket) continue;
+          const amt = Number(inc.amount) || 0;
+          bucket.totalIncome += amt;
+          const dStr = String(inc.income_date || '').slice(0, 10);
+          if (dStr >= periodStartYmd && dStr <= periodEndYmd) {
+            bucket.periodIncome += amt;
           }
-      }
+        }
 
-      // 6. Averages per wallet
-      if (timeframe === 'monthly') {
-          const threeMonthsAgo = subMonths(startDate, 3);
-          const { data: avgExp } = await supabase
-            .from('expenses')
-            .select('amount, category_id, wallet_id, categories(name)')
-            .eq('user_id', user.id)
-            .gte('expense_date', format(threeMonthsAgo, 'yyyy-MM-dd'))
-            .lt('expense_date', format(startDate, 'yyyy-MM-dd'));
-            
-          const avgAggByWallet = {};
-          (avgExp || []).forEach(exp => {
-            if (!byWallet[exp.wallet_id]) return;
-            const key = `${exp.wallet_id}-${exp.category_id}`;
-            if (!avgAggByWallet[key]) {
-                avgAggByWallet[key] = {
-                    category_id: exp.category_id,
-                    category_name: exp.categories?.name || 'Unknown',
-                    amount: 0
-                };
+        // Aggregate expenses (all-time, period, category breakdown, trend, averages, today)
+        for (const exp of allExpenses) {
+          const bucket = byWallet[exp.wallet_id];
+          if (!bucket) continue;
+          const amt = Number(exp.amount) || 0;
+          const dStr = String(exp.expense_date || '').slice(0, 10);
+          const parsed = parseYmd(dStr);
+
+          bucket.totalExpenses += amt;
+
+          if (dStr === todayYmd) {
+            bucket.todaySpent += amt;
+          }
+
+          if (dStr >= periodStartYmd && dStr <= periodEndYmd) {
+            bucket.periodExpenses += amt;
+            const catKey = exp.category_id || '__unknown__';
+            if (!bucket._catMap[catKey]) {
+              bucket._catMap[catKey] = {
+                category_id: exp.category_id,
+                categoryName: exp.categories?.name || 'Unknown',
+                name: exp.categories?.name || 'Unknown',
+                categoryIcon: exp.categories?.icon || 'tag',
+                icon: exp.categories?.icon || 'tag',
+                totalAmount: 0,
+                value: 0,
+              };
             }
-            avgAggByWallet[key].amount += (exp.amount / 3);
-          });
-          
-          Object.keys(byWallet).forEach(wId => {
-              byWallet[wId].averages = Object.keys(avgAggByWallet)
-                  .filter(k => k.startsWith(`${wId}-`))
-                  .map(k => avgAggByWallet[k])
-                  .sort((a, b) => b.amount - a.amount)
-                  .slice(0, 5); // top 5
-          });
-      } else if (timeframe === 'annual') {
-          const { data: avgExp } = await supabase
-            .from('expenses')
-            .select('amount, category_id, wallet_id, categories(name)')
-            .eq('user_id', user.id)
-            .gte('expense_date', format(startDate, 'yyyy-MM-dd'))
-            .lte('expense_date', format(endDate, 'yyyy-MM-dd'));
-            
-          const avgAggByWallet = {};
-          (avgExp || []).forEach(exp => {
-            if (!byWallet[exp.wallet_id]) return;
-            const key = `${exp.wallet_id}-${exp.category_id}`;
-            if (!avgAggByWallet[key]) {
-                avgAggByWallet[key] = {
-                    category_id: exp.category_id,
-                    category_name: exp.categories?.name || 'Unknown',
-                    amount: 0
-                };
+            bucket._catMap[catKey].totalAmount += amt;
+            bucket._catMap[catKey].value += amt;
+          }
+
+          if (parsed) {
+            for (let idx = 0; idx < trendWindows.length; idx++) {
+              const tw = trendWindows[idx];
+              if (parsed.year === tw.year && parsed.month === tw.month) {
+                bucket.trendData[idx].total += amt;
+                break;
+              }
             }
-            avgAggByWallet[key].amount += (exp.amount / 12); // Average across 12 months
-          });
-          
-          Object.keys(byWallet).forEach(wId => {
-              byWallet[wId].averages = Object.keys(avgAggByWallet)
-                  .filter(k => k.startsWith(`${wId}-`))
-                  .map(k => avgAggByWallet[k])
-                  .sort((a, b) => b.amount - a.amount)
-                  .slice(0, 5); // top 5
-          });
+          }
+
+          if (dStr >= avgStartYmd && dStr < avgEndExclusiveYmd) {
+            const catKey = exp.category_id || '__unknown__';
+            if (!bucket._avgMap[catKey]) {
+              bucket._avgMap[catKey] = {
+                category_id: exp.category_id,
+                category_name: exp.categories?.name || 'Unknown',
+                amount: 0,
+              };
+            }
+            bucket._avgMap[catKey].amount += amt / avgDivisor;
+          }
+        }
+
+        const walletsData = Object.values(byWallet)
+          .map((bucket) => {
+            const expenses = Object.values(bucket._catMap).sort((a, b) => b.value - a.value);
+            const averages = Object.values(bucket._avgMap)
+              .sort((a, b) => b.amount - a.amount)
+              .slice(0, 5);
+            return {
+              wallet: bucket.wallet,
+              expenses,
+              trendData: bucket.trendData,
+              averages,
+              totalIncome: bucket.totalIncome,
+              totalExpenses: bucket.totalExpenses,
+              periodIncome: bucket.periodIncome,
+              periodExpenses: bucket.periodExpenses,
+              periodNet: bucket.periodIncome - bucket.periodExpenses,
+              todaySpent: bucket.todaySpent,
+            };
+          })
+          .sort(
+            (a, b) =>
+              (a.wallet.sort_order ?? 0) - (b.wallet.sort_order ?? 0) ||
+              a.wallet.name.localeCompare(b.wallet.name),
+          );
+
+        const allTotalIncome = walletsData.reduce((s, w) => s + w.totalIncome, 0);
+        const allTotalExpenses = walletsData.reduce((s, w) => s + w.totalExpenses, 0);
+        const periodIncome = walletsData.reduce((s, w) => s + w.periodIncome, 0);
+        const periodExpenses = walletsData.reduce((s, w) => s + w.periodExpenses, 0);
+        const todaySpent = walletsData.reduce((s, w) => s + w.todaySpent, 0);
+
+        setData({
+          walletsData,
+          allTotalIncome,
+          allTotalExpenses,
+          netBalance: allTotalIncome - allTotalExpenses,
+          periodIncome,
+          periodExpenses,
+          periodNet: periodIncome - periodExpenses,
+          todaySpent,
+        });
+      } catch (err) {
+        setError(err.message);
+      } finally {
+        setLoading(false);
       }
-
-      setData({
-        walletsData: Object.values(byWallet).sort(
-          (a, b) => (a.wallet.sort_order ?? 0) - (b.wallet.sort_order ?? 0) || a.wallet.name.localeCompare(b.wallet.name)
-        )
-      });
-
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  }, [user]);
+    },
+    [user],
+  );
 
   return { fetchDashboardData, data, loading, error };
 };

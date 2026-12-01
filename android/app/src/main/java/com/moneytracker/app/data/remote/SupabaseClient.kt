@@ -4,6 +4,8 @@ import com.moneytracker.app.BuildConfig
 import com.moneytracker.app.data.local.SessionStore
 import com.moneytracker.app.data.model.AuthSession
 import com.moneytracker.app.data.model.AuthUser
+import com.moneytracker.app.data.model.BudgetSettings
+import com.moneytracker.app.data.model.BudgetSettingsUpsert
 import com.moneytracker.app.data.model.Category
 import com.moneytracker.app.data.model.CategoryInsert
 import com.moneytracker.app.data.model.Expense
@@ -18,6 +20,11 @@ import com.moneytracker.app.data.model.RecurringInsert
 import com.moneytracker.app.data.model.RecurringTransaction
 import com.moneytracker.app.data.model.RecurringUpdate
 import com.moneytracker.app.data.model.SignUpResult
+import com.moneytracker.app.data.model.SinkingFund
+import com.moneytracker.app.data.model.SinkingFundInsert
+import com.moneytracker.app.data.model.SinkingFundUpdate
+import com.moneytracker.app.data.model.VariableBillMonth
+import com.moneytracker.app.data.model.VariableBillMonthUpsert
 import com.moneytracker.app.data.model.Wallet
 import com.moneytracker.app.data.model.WalletInsert
 import io.ktor.client.HttpClient
@@ -52,7 +59,11 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 
-class SupabaseException(message: String, val statusCode: Int? = null) : Exception(message)
+class SupabaseException(
+    message: String,
+    val statusCode: Int? = null,
+    val errorCode: String? = null
+) : Exception(message)
 
 class UnauthorizedException(message: String = "Session expired. Please sign in again.") :
     Exception(message)
@@ -99,6 +110,71 @@ class SupabaseClient(
             anonKey.isNotBlank() &&
             anonKey != "placeholder-key"
 
+    // --- Internal legacy payloads for pre-migration write resilience ---
+
+    @Serializable
+    private data class LegacyExpenseInsert(
+        @SerialName("user_id") val userId: String,
+        @SerialName("wallet_id") val walletId: String,
+        @SerialName("category_id") val categoryId: String? = null,
+        @SerialName("payment_method_id") val paymentMethodId: String? = null,
+        val amount: Double,
+        val description: String? = null,
+        @SerialName("expense_date") val expenseDate: String,
+        @SerialName("is_recurring") val isRecurring: Boolean? = null,
+        @SerialName("recurring_id") val recurringId: String? = null
+    )
+
+    @Serializable
+    private data class LegacyExpenseUpdate(
+        @SerialName("wallet_id") val walletId: String,
+        @SerialName("category_id") val categoryId: String? = null,
+        @SerialName("payment_method_id") val paymentMethodId: String? = null,
+        val amount: Double,
+        val description: String? = null,
+        @SerialName("expense_date") val expenseDate: String
+    )
+
+    @Serializable
+    private data class LegacyIncomeInsert(
+        @SerialName("user_id") val userId: String,
+        @SerialName("wallet_id") val walletId: String,
+        val amount: Double,
+        val description: String? = null,
+        @SerialName("income_date") val incomeDate: String
+    )
+
+    @Serializable
+    private data class LegacyRecurringInsert(
+        @SerialName("user_id") val userId: String,
+        val type: String,
+        val amount: Double,
+        val description: String? = null,
+        @SerialName("wallet_id") val walletId: String,
+        @SerialName("category_id") val categoryId: String? = null,
+        @SerialName("payment_method_id") val paymentMethodId: String? = null,
+        @SerialName("frequency_type") val frequencyType: String,
+        @SerialName("day_of_month") val dayOfMonth: Int? = null,
+        @SerialName("start_date") val startDate: String? = null,
+        @SerialName("interval_days") val intervalDays: Int? = null,
+        @SerialName("is_active") val isActive: Boolean = true
+    )
+
+    @Serializable
+    private data class LegacyRecurringUpdate(
+        val type: String,
+        val amount: Double,
+        val description: String? = null,
+        @SerialName("wallet_id") val walletId: String,
+        @SerialName("category_id") val categoryId: String? = null,
+        @SerialName("payment_method_id") val paymentMethodId: String? = null,
+        @SerialName("frequency_type") val frequencyType: String,
+        @SerialName("day_of_month") val dayOfMonth: Int? = null,
+        @SerialName("start_date") val startDate: String? = null,
+        @SerialName("interval_days") val intervalDays: Int? = null,
+        @SerialName("is_active") val isActive: Boolean = true
+    )
+
     // --- Auth (GoTrue) ---
 
     @Serializable
@@ -135,7 +211,11 @@ class SupabaseClient(
         }
         val bodyText = response.bodyAsText()
         if (!response.status.isSuccess()) {
-            throw SupabaseException(extractErrorMessage(bodyText, "Sign in failed"), response.status.value)
+            throw SupabaseException(
+                extractErrorMessage(bodyText, "Sign in failed"),
+                response.status.value,
+                extractErrorCode(bodyText)
+            )
         }
         val parsed = json.decodeFromString<AuthSession>(bodyText)
         val normalized = normalizeExpiry(parsed)
@@ -151,7 +231,11 @@ class SupabaseClient(
         }
         val bodyText = response.bodyAsText()
         if (!response.status.isSuccess()) {
-            throw SupabaseException(extractErrorMessage(bodyText, "Sign up failed"), response.status.value)
+            throw SupabaseException(
+                extractErrorMessage(bodyText, "Sign up failed"),
+                response.status.value,
+                extractErrorCode(bodyText)
+            )
         }
         val raw = json.decodeFromString<SignUpRawResponse>(bodyText)
         if (!raw.accessToken.isNullOrBlank() && !raw.refreshToken.isNullOrBlank() && raw.user != null) {
@@ -187,7 +271,8 @@ class SupabaseClient(
             }
             throw SupabaseException(
                 extractErrorMessage(bodyText, "Temporary session refresh error"),
-                response.status.value
+                response.status.value,
+                extractErrorCode(bodyText)
             )
         }
         val parsed = json.decodeFromString<AuthSession>(bodyText)
@@ -247,7 +332,6 @@ class SupabaseClient(
         if (firstResp.status != HttpStatusCode.Unauthorized) {
             return firstResp to firstResp.bodyAsText()
         }
-        // Retry once after token refresh
         val refreshed = refreshWithLock(initialSession.refreshToken, initialSession.accessToken)
         val retryResp = block(refreshed)
         return retryResp to retryResp.bodyAsText()
@@ -267,14 +351,22 @@ class SupabaseClient(
         fallbackError: String
     ): T {
         if (!response.status.isSuccess()) {
-            throw SupabaseException(extractErrorMessage(bodyText, fallbackError), response.status.value)
+            throw SupabaseException(
+                extractErrorMessage(bodyText, fallbackError),
+                response.status.value,
+                extractErrorCode(bodyText)
+            )
         }
         return json.decodeFromString(bodyText)
     }
 
     private fun verifySuccess(response: HttpResponse, bodyText: String, fallbackError: String) {
         if (!response.status.isSuccess()) {
-            throw SupabaseException(extractErrorMessage(bodyText, fallbackError), response.status.value)
+            throw SupabaseException(
+                extractErrorMessage(bodyText, fallbackError),
+                response.status.value,
+                extractErrorCode(bodyText)
+            )
         }
     }
 
@@ -285,6 +377,12 @@ class SupabaseClient(
             ?: (parsed?.get("message") as? JsonPrimitive)?.contentOrNull
             ?: (parsed?.get("error") as? JsonPrimitive)?.contentOrNull
         return msg?.takeIf { it.isNotBlank() } ?: fallback
+    }
+
+    private fun extractErrorCode(bodyText: String): String? {
+        val parsed = runCatching { json.decodeFromString<JsonObject>(bodyText) }.getOrNull()
+        return (parsed?.get("code") as? JsonPrimitive)?.contentOrNull
+            ?: (parsed?.get("error_code") as? JsonPrimitive)?.contentOrNull
     }
 
     // --- Wallets ---
@@ -444,7 +542,42 @@ class SupabaseClient(
                 setBody(json.encodeToString(payloads))
             }
         }
-        return decodeOrThrow(resp, text, "Failed to add expense")
+        if (!resp.status.isSuccess()) {
+            val err = SupabaseException(
+                extractErrorMessage(text, "Failed to add expense"),
+                resp.status.value,
+                extractErrorCode(text)
+            )
+            if (isSchemaMissingException(err)) {
+                if (payloads.any { !it.variableBillId.isNullOrBlank() }) {
+                    throw SupabaseException(MIGRATION_REQUIRED_ERROR, err.statusCode, err.errorCode)
+                }
+                val legacy = payloads.map {
+                    LegacyExpenseInsert(
+                        userId = it.userId,
+                        walletId = it.walletId,
+                        categoryId = it.categoryId,
+                        paymentMethodId = it.paymentMethodId,
+                        amount = it.amount,
+                        description = it.description,
+                        expenseDate = it.expenseDate,
+                        isRecurring = it.isRecurring,
+                        recurringId = it.recurringId
+                    )
+                }
+                val (retryResp, retryText) = executeAuthenticated { session ->
+                    httpClient.post("$baseUrl/rest/v1/expenses") {
+                        applySupabaseAuth(session, prefer = "return=representation")
+                        parameter("select", EXPENSE_SELECT)
+                        contentType(ContentType.Application.Json)
+                        setBody(json.encodeToString(legacy))
+                    }
+                }
+                return decodeOrThrow(retryResp, retryText, "Failed to add expense")
+            }
+            throw err
+        }
+        return json.decodeFromString(text)
     }
 
     suspend fun updateExpense(id: String, userId: String, payload: ExpenseUpdate): Expense {
@@ -458,7 +591,40 @@ class SupabaseClient(
                 setBody(explicitNullJson.encodeToString(payload))
             }
         }
-        val list: List<Expense> = decodeOrThrow(resp, text, "Failed to update expense")
+        if (!resp.status.isSuccess()) {
+            val err = SupabaseException(
+                extractErrorMessage(text, "Failed to update expense"),
+                resp.status.value,
+                extractErrorCode(text)
+            )
+            if (isSchemaMissingException(err)) {
+                if (!payload.variableBillId.isNullOrBlank()) {
+                    throw SupabaseException(MIGRATION_REQUIRED_ERROR, err.statusCode, err.errorCode)
+                }
+                val legacy = LegacyExpenseUpdate(
+                    walletId = payload.walletId,
+                    categoryId = payload.categoryId,
+                    paymentMethodId = payload.paymentMethodId,
+                    amount = payload.amount,
+                    description = payload.description,
+                    expenseDate = payload.expenseDate
+                )
+                val (retryResp, retryText) = executeAuthenticated { session ->
+                    httpClient.patch("$baseUrl/rest/v1/expenses") {
+                        applySupabaseAuth(session, prefer = "return=representation")
+                        parameter("select", EXPENSE_SELECT)
+                        parameter("id", "eq.$id")
+                        parameter("user_id", "eq.$userId")
+                        contentType(ContentType.Application.Json)
+                        setBody(explicitNullJson.encodeToString(legacy))
+                    }
+                }
+                val retryList: List<Expense> = decodeOrThrow(retryResp, retryText, "Failed to update expense")
+                return retryList.firstOrNull() ?: throw SupabaseException("Expense update returned empty response")
+            }
+            throw err
+        }
+        val list: List<Expense> = json.decodeFromString(text)
         return list.firstOrNull() ?: throw SupabaseException("Expense update returned empty response")
     }
 
@@ -471,19 +637,6 @@ class SupabaseClient(
             }
         }
         verifySuccess(resp, text, "Failed to delete expense")
-    }
-
-    suspend fun deleteExpensesByIds(ids: List<String>, userId: String) {
-        if (ids.isEmpty()) return
-        val inFilter = "in.(${ids.joinToString(",")})"
-        val (resp, text) = executeAuthenticated { session ->
-            httpClient.delete("$baseUrl/rest/v1/expenses") {
-                applySupabaseAuth(session)
-                parameter("id", inFilter)
-                parameter("user_id", "eq.$userId")
-            }
-        }
-        verifySuccess(resp, text, "Failed to delete duplicate expenses")
     }
 
     // --- Income ---
@@ -510,7 +663,7 @@ class SupabaseClient(
         return decodeOrThrow(resp, text, "Failed to load income")
     }
 
-    suspend fun insertIncome(payload: IncomeInsert): Income {
+    suspend fun insertIncome(payload: IncomeInsert, allowLegacyFallback: Boolean = false): Income {
         val (resp, text) = executeAuthenticated { session ->
             httpClient.post("$baseUrl/rest/v1/income") {
                 applySupabaseAuth(session, prefer = "return=representation")
@@ -519,11 +672,46 @@ class SupabaseClient(
                 setBody(json.encodeToString(listOf(payload)))
             }
         }
-        val list: List<Income> = decodeOrThrow(resp, text, "Failed to add income")
+        if (!resp.status.isSuccess()) {
+            val err = SupabaseException(
+                extractErrorMessage(text, "Failed to add income"),
+                resp.status.value,
+                extractErrorCode(text)
+            )
+            if (isSchemaMissingException(err)) {
+                if (allowLegacyFallback) {
+                    val legacy = LegacyIncomeInsert(
+                        userId = payload.userId,
+                        walletId = payload.walletId,
+                        amount = payload.amount,
+                        description = payload.description,
+                        incomeDate = payload.incomeDate
+                    )
+                    val (retryResp, retryText) = executeAuthenticated { session ->
+                        httpClient.post("$baseUrl/rest/v1/income") {
+                            applySupabaseAuth(session, prefer = "return=representation")
+                            parameter("select", INCOME_SELECT)
+                            contentType(ContentType.Application.Json)
+                            setBody(json.encodeToString(listOf(legacy)))
+                        }
+                    }
+                    val retryList: List<Income> = decodeOrThrow(retryResp, retryText, "Failed to add income")
+                    return retryList.firstOrNull() ?: throw SupabaseException("Income insert returned empty response")
+                }
+                throw SupabaseException(MIGRATION_REQUIRED_ERROR, err.statusCode, err.errorCode)
+            }
+            throw err
+        }
+        val list: List<Income> = json.decodeFromString(text)
         return list.firstOrNull() ?: throw SupabaseException("Income insert returned empty response")
     }
 
     suspend fun updateIncome(id: String, userId: String, payload: IncomeUpdate): Income {
+        val bodyJson = if (payload.recurringId != null) {
+            explicitNullJson.encodeToString(payload)
+        } else {
+            json.encodeToString(payload)
+        }
         val (resp, text) = executeAuthenticated { session ->
             httpClient.patch("$baseUrl/rest/v1/income") {
                 applySupabaseAuth(session, prefer = "return=representation")
@@ -531,10 +719,21 @@ class SupabaseClient(
                 parameter("id", "eq.$id")
                 parameter("user_id", "eq.$userId")
                 contentType(ContentType.Application.Json)
-                setBody(explicitNullJson.encodeToString(payload))
+                setBody(bodyJson)
             }
         }
-        val list: List<Income> = decodeOrThrow(resp, text, "Failed to update income")
+        if (!resp.status.isSuccess()) {
+            val err = SupabaseException(
+                extractErrorMessage(text, "Failed to update income"),
+                resp.status.value,
+                extractErrorCode(text)
+            )
+            if (isSchemaMissingException(err)) {
+                throw SupabaseException(MIGRATION_REQUIRED_ERROR, err.statusCode, err.errorCode)
+            }
+            throw err
+        }
+        val list: List<Income> = json.decodeFromString(text)
         return list.firstOrNull() ?: throw SupabaseException("Income update returned empty response")
     }
 
@@ -547,19 +746,6 @@ class SupabaseClient(
             }
         }
         verifySuccess(resp, text, "Failed to delete income")
-    }
-
-    suspend fun deleteIncomeByIds(ids: List<String>, userId: String) {
-        if (ids.isEmpty()) return
-        val inFilter = "in.(${ids.joinToString(",")})"
-        val (resp, text) = executeAuthenticated { session ->
-            httpClient.delete("$baseUrl/rest/v1/income") {
-                applySupabaseAuth(session)
-                parameter("id", inFilter)
-                parameter("user_id", "eq.$userId")
-            }
-        }
-        verifySuccess(resp, text, "Failed to delete duplicate income")
     }
 
     // --- Recurring Transactions ---
@@ -579,6 +765,19 @@ class SupabaseClient(
         return decodeOrThrow(resp, text, "Failed to load recurring rules")
     }
 
+    private fun usesV2RecurringFeature(
+        frequencyType: String,
+        endOfMonth: Boolean,
+        isVariableBill: Boolean,
+        spilloverWantsPct: Double
+    ): Boolean {
+        val freq = frequencyType.lowercase()
+        return freq in setOf("flexible_monthly", "semi_annual", "annual") ||
+            endOfMonth ||
+            isVariableBill ||
+            spilloverWantsPct != 50.0
+    }
+
     suspend fun insertRecurring(payload: RecurringInsert): RecurringTransaction {
         val (resp, text) = executeAuthenticated { session ->
             httpClient.post("$baseUrl/rest/v1/recurring_transactions") {
@@ -588,7 +787,52 @@ class SupabaseClient(
                 setBody(explicitNullJson.encodeToString(listOf(payload)))
             }
         }
-        val list: List<RecurringTransaction> = decodeOrThrow(resp, text, "Failed to create recurring rule")
+        if (!resp.status.isSuccess()) {
+            val err = SupabaseException(
+                extractErrorMessage(text, "Failed to create recurring rule"),
+                resp.status.value,
+                extractErrorCode(text)
+            )
+            if (isSchemaMissingException(err)) {
+                if (usesV2RecurringFeature(
+                        payload.frequencyType,
+                        payload.endOfMonth,
+                        payload.isVariableBill,
+                        payload.spilloverWantsPct
+                    )
+                ) {
+                    throw SupabaseException(MIGRATION_REQUIRED_ERROR, err.statusCode, err.errorCode)
+                }
+                val legacy = LegacyRecurringInsert(
+                    userId = payload.userId,
+                    type = payload.type,
+                    amount = payload.amount,
+                    description = payload.description,
+                    walletId = payload.walletId,
+                    categoryId = payload.categoryId,
+                    paymentMethodId = payload.paymentMethodId,
+                    frequencyType = payload.frequencyType,
+                    dayOfMonth = payload.dayOfMonth,
+                    startDate = payload.startDate,
+                    intervalDays = payload.intervalDays,
+                    isActive = payload.isActive
+                )
+                val (retryResp, retryText) = executeAuthenticated { session ->
+                    httpClient.post("$baseUrl/rest/v1/recurring_transactions") {
+                        applySupabaseAuth(session, prefer = "return=representation")
+                        parameter("select", RECURRING_SELECT)
+                        contentType(ContentType.Application.Json)
+                        setBody(explicitNullJson.encodeToString(listOf(legacy)))
+                    }
+                }
+                val retryList: List<RecurringTransaction> =
+                    decodeOrThrow(retryResp, retryText, "Failed to create recurring rule")
+                return retryList.firstOrNull()
+                    ?: throw SupabaseException("Recurring insert returned empty response")
+            }
+            throw err
+        }
+        val list: List<RecurringTransaction> = json.decodeFromString(text)
         return list.firstOrNull() ?: throw SupabaseException("Recurring insert returned empty response")
     }
 
@@ -607,7 +851,53 @@ class SupabaseClient(
                 setBody(explicitNullJson.encodeToString(payload))
             }
         }
-        val list: List<RecurringTransaction> = decodeOrThrow(resp, text, "Failed to update recurring rule")
+        if (!resp.status.isSuccess()) {
+            val err = SupabaseException(
+                extractErrorMessage(text, "Failed to update recurring rule"),
+                resp.status.value,
+                extractErrorCode(text)
+            )
+            if (isSchemaMissingException(err)) {
+                if (usesV2RecurringFeature(
+                        payload.frequencyType,
+                        payload.endOfMonth,
+                        payload.isVariableBill,
+                        payload.spilloverWantsPct
+                    )
+                ) {
+                    throw SupabaseException(MIGRATION_REQUIRED_ERROR, err.statusCode, err.errorCode)
+                }
+                val legacy = LegacyRecurringUpdate(
+                    type = payload.type,
+                    amount = payload.amount,
+                    description = payload.description,
+                    walletId = payload.walletId,
+                    categoryId = payload.categoryId,
+                    paymentMethodId = payload.paymentMethodId,
+                    frequencyType = payload.frequencyType,
+                    dayOfMonth = payload.dayOfMonth,
+                    startDate = payload.startDate,
+                    intervalDays = payload.intervalDays,
+                    isActive = payload.isActive
+                )
+                val (retryResp, retryText) = executeAuthenticated { session ->
+                    httpClient.patch("$baseUrl/rest/v1/recurring_transactions") {
+                        applySupabaseAuth(session, prefer = "return=representation")
+                        parameter("select", RECURRING_SELECT)
+                        parameter("id", "eq.$id")
+                        parameter("user_id", "eq.$userId")
+                        contentType(ContentType.Application.Json)
+                        setBody(explicitNullJson.encodeToString(legacy))
+                    }
+                }
+                val retryList: List<RecurringTransaction> =
+                    decodeOrThrow(retryResp, retryText, "Failed to update recurring rule")
+                return retryList.firstOrNull()
+                    ?: throw SupabaseException("Recurring update returned empty response")
+            }
+            throw err
+        }
+        val list: List<RecurringTransaction> = json.decodeFromString(text)
         return list.firstOrNull() ?: throw SupabaseException("Recurring update returned empty response")
     }
 
@@ -654,8 +944,170 @@ class SupabaseClient(
         verifySuccess(resp, text, "Failed to delete recurring rule")
     }
 
+    // --- Budget Settings (v1.4.0) ---
+
+    suspend fun getBudgetSettings(userId: String): BudgetSettings? {
+        val (resp, text) = executeAuthenticated { session ->
+            httpClient.get("$baseUrl/rest/v1/budget_settings") {
+                applySupabaseAuth(session)
+                parameter("select", "*")
+                parameter("user_id", "eq.$userId")
+            }
+        }
+        val list: List<BudgetSettings> = decodeOrThrow(resp, text, "Failed to load budget settings")
+        return list.firstOrNull()
+    }
+
+    suspend fun upsertBudgetSettings(payload: BudgetSettingsUpsert): BudgetSettings {
+        val (resp, text) = executeAuthenticated { session ->
+            httpClient.post("$baseUrl/rest/v1/budget_settings") {
+                applySupabaseAuth(session, prefer = "resolution=merge-duplicates,return=representation")
+                parameter("on_conflict", "user_id")
+                contentType(ContentType.Application.Json)
+                setBody(json.encodeToString(listOf(payload)))
+            }
+        }
+        if (!resp.status.isSuccess()) {
+            val err = SupabaseException(
+                extractErrorMessage(text, "Failed to save budget settings"),
+                resp.status.value,
+                extractErrorCode(text)
+            )
+            if (isSchemaMissingException(err)) {
+                throw SupabaseException(MIGRATION_REQUIRED_ERROR, err.statusCode, err.errorCode)
+            }
+            throw err
+        }
+        val list: List<BudgetSettings> = json.decodeFromString(text)
+        return list.firstOrNull() ?: throw SupabaseException("Budget settings save returned empty response")
+    }
+
+    // --- Sinking Funds (v1.4.0) ---
+
+    suspend fun getSinkingFunds(userId: String): List<SinkingFund> {
+        val (resp, text) = executeAuthenticated { session ->
+            httpClient.get("$baseUrl/rest/v1/sinking_funds") {
+                applySupabaseAuth(session)
+                parameter("select", "*")
+                parameter("user_id", "eq.$userId")
+                parameter("order", "target_date.asc")
+            }
+        }
+        return decodeOrThrow(resp, text, "Failed to load sinking funds")
+    }
+
+    suspend fun insertSinkingFund(payload: SinkingFundInsert): SinkingFund {
+        val (resp, text) = executeAuthenticated { session ->
+            httpClient.post("$baseUrl/rest/v1/sinking_funds") {
+                applySupabaseAuth(session, prefer = "return=representation")
+                contentType(ContentType.Application.Json)
+                setBody(explicitNullJson.encodeToString(listOf(payload)))
+            }
+        }
+        if (!resp.status.isSuccess()) {
+            val err = SupabaseException(
+                extractErrorMessage(text, "Failed to add sinking fund"),
+                resp.status.value,
+                extractErrorCode(text)
+            )
+            if (isSchemaMissingException(err)) {
+                throw SupabaseException(MIGRATION_REQUIRED_ERROR, err.statusCode, err.errorCode)
+            }
+            throw err
+        }
+        val list: List<SinkingFund> = json.decodeFromString(text)
+        return list.firstOrNull() ?: throw SupabaseException("Sinking fund insert returned empty response")
+    }
+
+    suspend fun updateSinkingFund(id: String, userId: String, payload: SinkingFundUpdate): SinkingFund {
+        val (resp, text) = executeAuthenticated { session ->
+            httpClient.patch("$baseUrl/rest/v1/sinking_funds") {
+                applySupabaseAuth(session, prefer = "return=representation")
+                parameter("id", "eq.$id")
+                parameter("user_id", "eq.$userId")
+                contentType(ContentType.Application.Json)
+                setBody(explicitNullJson.encodeToString(payload))
+            }
+        }
+        if (!resp.status.isSuccess()) {
+            val err = SupabaseException(
+                extractErrorMessage(text, "Failed to update sinking fund"),
+                resp.status.value,
+                extractErrorCode(text)
+            )
+            if (isSchemaMissingException(err)) {
+                throw SupabaseException(MIGRATION_REQUIRED_ERROR, err.statusCode, err.errorCode)
+            }
+            throw err
+        }
+        val list: List<SinkingFund> = json.decodeFromString(text)
+        return list.firstOrNull() ?: throw SupabaseException("Sinking fund update returned empty response")
+    }
+
+    suspend fun deleteSinkingFund(id: String, userId: String) {
+        val (resp, text) = executeAuthenticated { session ->
+            httpClient.delete("$baseUrl/rest/v1/sinking_funds") {
+                applySupabaseAuth(session)
+                parameter("id", "eq.$id")
+                parameter("user_id", "eq.$userId")
+            }
+        }
+        if (!resp.status.isSuccess()) {
+            val err = SupabaseException(
+                extractErrorMessage(text, "Failed to delete sinking fund"),
+                resp.status.value,
+                extractErrorCode(text)
+            )
+            if (isSchemaMissingException(err)) {
+                throw SupabaseException(MIGRATION_REQUIRED_ERROR, err.statusCode, err.errorCode)
+            }
+            throw err
+        }
+    }
+
+    // --- Variable Bill Months (v1.4.0) ---
+
+    suspend fun getVariableBillMonths(userId: String, year: Int, month: Int): List<VariableBillMonth> {
+        val (resp, text) = executeAuthenticated { session ->
+            httpClient.get("$baseUrl/rest/v1/variable_bill_months") {
+                applySupabaseAuth(session)
+                parameter("select", "*")
+                parameter("user_id", "eq.$userId")
+                parameter("year", "eq.$year")
+                parameter("month", "eq.$month")
+            }
+        }
+        return decodeOrThrow(resp, text, "Failed to load variable bill statuses")
+    }
+
+    suspend fun upsertVariableBillMonth(payload: VariableBillMonthUpsert): VariableBillMonth {
+        val (resp, text) = executeAuthenticated { session ->
+            httpClient.post("$baseUrl/rest/v1/variable_bill_months") {
+                applySupabaseAuth(session, prefer = "resolution=merge-duplicates,return=representation")
+                parameter("on_conflict", "user_id,recurring_id,year,month")
+                contentType(ContentType.Application.Json)
+                setBody(explicitNullJson.encodeToString(listOf(payload)))
+            }
+        }
+        if (!resp.status.isSuccess()) {
+            val err = SupabaseException(
+                extractErrorMessage(text, "Failed to update variable bill status"),
+                resp.status.value,
+                extractErrorCode(text)
+            )
+            if (isSchemaMissingException(err)) {
+                throw SupabaseException(MIGRATION_REQUIRED_ERROR, err.statusCode, err.errorCode)
+            }
+            throw err
+        }
+        val list: List<VariableBillMonth> = json.decodeFromString(text)
+        return list.firstOrNull() ?: throw SupabaseException("Variable bill status save returned empty response")
+    }
+
     companion object {
         const val OWNER_EMAIL = "ec.mataac@gmail.com"
+        const val MIGRATION_REQUIRED_ERROR =
+            "Run the v1.4.0 SQL migration in Supabase SQL Editor first."
 
         private const val EXPENSE_SELECT =
             "*,wallets(name,color),categories(name,icon),payment_methods(label,type)"
@@ -663,6 +1115,25 @@ class SupabaseClient(
             "*,wallets(name,color)"
         private const val RECURRING_SELECT =
             "*,wallets(name,color),categories(name,icon),payment_methods(label,type)"
+
+        private val SCHEMA_MISSING_CODES = setOf("PGRST205", "PGRST204", "42P01", "42703")
+
+        fun isSchemaMissingException(err: Throwable): Boolean {
+            if (err is SupabaseException) {
+                if (err.statusCode == 404) return true
+                if (err.errorCode?.uppercase() in SCHEMA_MISSING_CODES) return true
+            }
+            val msg = err.message?.lowercase().orEmpty()
+            return msg.contains("pgrst205") ||
+                msg.contains("pgrst204") ||
+                msg.contains("42p01") ||
+                msg.contains("42703") ||
+                msg.contains("schema cache") ||
+                msg.contains("does not exist") ||
+                msg.contains("could not find the table") ||
+                msg.contains("could not find the ") ||
+                (msg.contains("frequency_type") && msg.contains("check constraint"))
+        }
 
         private val policyJson = Json {
             ignoreUnknownKeys = true

@@ -215,9 +215,31 @@
   text-overflow: ellipsis;
 }
 
+.cal-mobile-dots {
+  display: none;
+}
+
+.cal-m-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.cal-m-dot--income {
+  background: var(--accent-emerald, #28C991);
+}
+
+.cal-m-dot--expense {
+  background: var(--accent-danger, #F06478);
+}
+
+.cal-m-dot--projected {
+  background: var(--accent-violet, #8E7CF8);
+}
+
 @media (max-width: 768px) {
   .cal-grid-card {
-    padding: 14px;
+    padding: 12px;
   }
 
   .cal-grid-weekdays,
@@ -226,18 +248,33 @@
   }
 
   .cal-grid-day {
-    min-height: 68px;
-    padding: 6px;
+    min-height: 50px;
+    padding: 6px 4px;
     border-radius: 10px;
+    align-items: center;
   }
 
-  .cal-indicator {
-    padding: 2px 4px;
-    font-size: 0.6rem;
-    gap: 3px;
+  .cal-day-top {
+    justify-content: center;
   }
 
-  .cal-indicator-dot {
+  .cal-day-projected-badge {
     display: none;
+  }
+
+  .cal-day-number {
+    font-size: 0.9rem;
+  }
+
+  .cal-day-indicators {
+    display: none;
+  }
+
+  .cal-mobile-dots {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    min-height: 8px;
   }
 }

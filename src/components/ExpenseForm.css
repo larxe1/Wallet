@@ -329,6 +329,63 @@
   font-weight: 600;
 }
 
+.ww-class-toggle {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.ww-class-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 9px 12px;
+  border-radius: 11px;
+  background: var(--bg-surface-elevated, #172622);
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  color: var(--text-secondary, #98B3AA);
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+
+.ww-class-btn.is-essential {
+  background: rgba(40, 201, 145, 0.16);
+  border-color: rgba(40, 201, 145, 0.42);
+  color: #35D49A;
+}
+
+.ww-class-btn.is-wants {
+  background: rgba(200, 248, 101, 0.14);
+  border-color: rgba(200, 248, 101, 0.38);
+  color: #C8F865;
+}
+
+.ww-class-btn:focus-visible {
+  outline: 2px solid var(--accent-emerald, #28C991);
+  outline-offset: 2px;
+}
+
+.ww-inline-icon {
+  display: inline;
+  vertical-align: -2px;
+}
+
+.ww-date-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: rgba(240, 180, 74, 0.12);
+  border: 1px solid rgba(240, 180, 74, 0.34);
+  color: #f8d48b;
+  font-size: 0.78rem;
+  line-height: 1.4;
+}
+
 @media (max-width: 560px) {
   .ww-modal-panel {
     padding: 20px;

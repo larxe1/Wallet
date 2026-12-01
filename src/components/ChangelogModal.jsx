@@ -5,6 +5,18 @@ import './ChangelogModal.css';
 
 const CHANGELOG = [
   {
+    version: 'v1.4.0',
+    date: '2026-12-01',
+    changes: [
+      'Added zero-based Monthly Money Left waterfall and Wants budget pacing (monthly, weekly, daily)',
+      'Added Sinking Funds with target dates, cadences, monthly overrides, and quick top-ups',
+      'Added Variable / Capped Bills with instant overage tracking and one-tap settlement spillover',
+      'Replaced the 1-31 recurring day grid with calendar anchor dates, End of Month clamping, Flexible Monthly, Semi-Annual, and Annual schedules',
+      'Prevented duplicate recurring projections on Calendar and added an Anytime This Month checklist',
+      'Set Web Dashboard to Visible by default, clarified Cash on Hand vs Monthly Income and Spent, and removed entry count labels',
+    ],
+  },
+  {
     version: 'v1.3.0',
     date: '2026-11-29',
     changes: [

@@ -190,6 +190,14 @@ export default function CalendarView({
                   </div>
                 )}
               </div>
+
+              {(dayData.income > 0 || dayData.expenses > 0 || dayData.hasProjected) && (
+                <div className="cal-mobile-dots" aria-hidden="true">
+                  {dayData.income > 0 && <span className="cal-m-dot cal-m-dot--income" />}
+                  {dayData.expenses > 0 && <span className="cal-m-dot cal-m-dot--expense" />}
+                  {dayData.hasProjected && <span className="cal-m-dot cal-m-dot--projected" />}
+                </div>
+              )}
             </motion.button>
           );
         })}

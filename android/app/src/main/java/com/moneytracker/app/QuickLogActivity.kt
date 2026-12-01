@@ -35,6 +35,7 @@ import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.rounded.Calculate
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDefaults
@@ -78,6 +79,7 @@ import com.moneytracker.app.ui.theme.MoneyTrackerTheme
 import com.moneytracker.app.ui.theme.ObsidianColors
 import com.moneytracker.app.viewmodel.QuickLogViewModel
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneOffset
 
 class QuickLogActivity : ComponentActivity() {
@@ -488,6 +490,18 @@ private fun QuickLogOverlaySheet(
                                 }
                             }
                         }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        ChipSectionLabel("Budget Type")
+                        ObsidianSegmentedPill(
+                            options = listOf(
+                                FinanceMath.EXPENSE_CLASS_ESSENTIAL to "Essential",
+                                FinanceMath.EXPENSE_CLASS_NON_ESSENTIAL to "Non-Essential"
+                            ),
+                            selected = state.expenseClass,
+                            onSelect = { viewModel.setExpenseClass(it) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 }
 
@@ -548,6 +562,37 @@ private fun QuickLogOverlaySheet(
                                     uncheckedThumbColor = ObsidianColors.TextSecondary,
                                     uncheckedTrackColor = ObsidianColors.JadeMuted
                                 )
+                            )
+                        }
+                    }
+                }
+
+                val parsedQuickDate = remember(state.dateStr) { FinanceMath.parseLocalDate(state.dateStr) }
+                val isBeforeDec2026 = parsedQuickDate != null &&
+                    parsedQuickDate.isBefore(LocalDate.of(FinanceMath.MIN_YEAR, FinanceMath.MIN_MONTH, 1))
+                if (isBeforeDec2026) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = ObsidianColors.Warning.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, ObsidianColors.Warning.copy(alpha = 0.4f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.WarningAmber,
+                                contentDescription = null,
+                                tint = ObsidianColors.Warning,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "This date is before Dec 2026. It will still be saved, but monthly views start at Dec 2026.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ObsidianColors.Warning
                             )
                         }
                     }

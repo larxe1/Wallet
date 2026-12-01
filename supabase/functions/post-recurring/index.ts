@@ -1,8 +1,104 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 
-Deno.serve(async (req) => {
+function getManilaTodayYmd(): { year: number; month: number; day: number; ymd: string } {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Manila',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date())
+
+  const year = Number(parts.find((p) => p.type === 'year')?.value)
+  const month = Number(parts.find((p) => p.type === 'month')?.value)
+  const day = Number(parts.find((p) => p.type === 'day')?.value)
+  const ymd = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+  return { year, month, day, ymd }
+}
+
+function daysInMonth(year: number, month: number): number {
+  return new Date(Date.UTC(year, month, 0)).getUTCDate()
+}
+
+function formatYmd(year: number, month: number, day: number): string {
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+}
+
+function parseYmd(dateStr: string | null | undefined): { year: number; month: number; day: number } | null {
+  if (!dateStr) return null
+  const m = String(dateStr).trim().match(/^(\d{4})-(\d{2})-(\d{2})/)
+  if (!m) return null
+  return { year: Number(m[1]), month: Number(m[2]), day: Number(m[3]) }
+}
+
+function addDaysYmd(ymd: string, days: number): string {
+  const p = parseYmd(ymd)
+  if (!p) return ymd
+  const dt = new Date(Date.UTC(p.year, p.month - 1, p.day + days))
+  return formatYmd(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate())
+}
+
+function computeDueDatesForRule(
+  rule: Record<string, unknown>,
+  today: { year: number; month: number; day: number; ymd: string },
+): string[] {
+  const freq = String(rule.frequency_type || 'monthly').toLowerCase()
+  if (freq === 'flexible_monthly' || rule.is_variable_bill === true) {
+    return []
+  }
+
+  const maxDay = daysInMonth(today.year, today.month)
+  const endOfMonth = rule.end_of_month === true
+
+  if (freq === 'monthly') {
+    const dom = Math.max(1, Number(rule.day_of_month || 1))
+    const clampedDay = endOfMonth ? maxDay : Math.min(dom, maxDay)
+    const dueYmd = formatYmd(today.year, today.month, clampedDay)
+    if (dueYmd <= today.ymd) {
+      return [dueYmd]
+    }
+    return []
+  }
+
+  if (freq === 'semi_annual' || freq === 'annual') {
+    const stepMonths = freq === 'semi_annual' ? 6 : 12
+    const anchor = parseYmd(rule.start_date as string | null)
+    if (!anchor) return []
+    const monthsDiff = (today.year - anchor.year) * 12 + (today.month - anchor.month)
+    if (monthsDiff < 0 || monthsDiff % stepMonths !== 0) return []
+    const desiredDay = Math.max(1, Number(rule.day_of_month || anchor.day))
+    const clampedDay = endOfMonth ? maxDay : Math.min(desiredDay, maxDay)
+    const dueYmd = formatYmd(today.year, today.month, clampedDay)
+    if (dueYmd <= today.ymd) {
+      return [dueYmd]
+    }
+    return []
+  }
+
+  if (freq === 'interval') {
+    const start = parseYmd(rule.start_date as string | null)
+    const intervalDays = Number(rule.interval_days || 0)
+    if (!start || intervalDays <= 0) return []
+
+    const lastPosted = parseYmd(rule.last_posted_date as string | null)
+    let cursor = lastPosted
+      ? addDaysYmd(formatYmd(lastPosted.year, lastPosted.month, lastPosted.day), intervalDays)
+      : formatYmd(start.year, start.month, start.day)
+
+    const dueDates: string[] = []
+    let safety = 0
+    while (cursor <= today.ymd && safety < 500) {
+      dueDates.push(cursor)
+      cursor = addDaysYmd(cursor, intervalDays)
+      safety++
+    }
+    return dueDates
+  }
+
+  return []
+}
+
+Deno.serve(async (_req) => {
   try {
-    // 1. Create a Supabase client using the service role key
     const supabaseUrl = Deno.env.get('SUPABASE_URL')
     const supabaseServiceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')
 
@@ -11,24 +107,14 @@ Deno.serve(async (req) => {
     }
 
     const supabase = createClient(supabaseUrl, supabaseServiceRoleKey)
+    const today = getManilaTodayYmd()
+    const monthStart = formatYmd(today.year, today.month, 1)
+    const monthEnd = formatYmd(today.year, today.month, daysInMonth(today.year, today.month))
 
-    // 2. Get today's date information
-    const today = new Date()
-    const todayDayOfMonth = today.getDate()
-    
-    // Formatting today's date for 'YYYY-MM-DD' comparison and insertion
-    const currentYear = today.getFullYear()
-    const currentMonth = today.getMonth() // 0-11
-    
-    // YYYY-MM-DD format based on local UTC execution time
-    const todayDateString = today.toISOString().split('T')[0]
-
-    // 3. Query all active recurring expenses where day_of_month = today's day
-    const { data: recurringExpenses, error: fetchError } = await supabase
-      .from('recurring_expenses')
+    const { data: recurringRules, error: fetchError } = await supabase
+      .from('recurring_transactions')
       .select('*')
       .eq('is_active', true)
-      .eq('day_of_month', todayDayOfMonth)
 
     if (fetchError) {
       throw fetchError
@@ -38,82 +124,176 @@ Deno.serve(async (req) => {
     let skippedCount = 0
     let errorCount = 0
 
-    // 4. Process each matched recurring expense
-    for (const expense of recurringExpenses || []) {
-      // Check if last_posted is already in the current month
-      let shouldPost = true
-      
-      if (expense.last_posted) {
-        const lastPostedDate = new Date(expense.last_posted)
-        if (
-          lastPostedDate.getFullYear() === currentYear &&
-          lastPostedDate.getMonth() === currentMonth
-        ) {
-          shouldPost = false
-        }
+    for (const rule of recurringRules || []) {
+      const freq = String(rule.frequency_type || 'monthly').toLowerCase()
+      if (freq === 'flexible_monthly' || rule.is_variable_bill === true) {
+        skippedCount++
+        continue
       }
 
-      if (shouldPost) {
-        // 5. Insert a new expense with is_recurring = true and recurring_id set
-        const { error: insertError } = await supabase
-          .from('expenses')
-          .insert({
-            user_id: expense.user_id,
-            wallet_id: expense.wallet_id,
-            category_id: expense.category_id,
-            payment_method_id: expense.payment_method_id,
-            amount: expense.amount,
-            description: expense.description || 'Recurring Expense',
-            expense_date: todayDateString,
-            is_recurring: true,
-            recurring_id: expense.id
-          })
+      const dueDates = computeDueDatesForRule(rule, today)
+      if (dueDates.length === 0) {
+        skippedCount++
+        continue
+      }
 
-        if (insertError) {
-          console.error(`Error inserting expense for recurring_id ${expense.id}:`, insertError)
+      const isIncome = String(rule.type || 'expense').toLowerCase() === 'income'
+      let lastPostedToRecord: string | null = null
+
+      if (freq === 'monthly' || freq === 'semi_annual' || freq === 'annual') {
+        const dueDate = dueDates[0]
+        const lastPosted = parseYmd(rule.last_posted_date)
+        const alreadyMarkedThisMonth =
+          lastPosted !== null &&
+          lastPosted.year === today.year &&
+          lastPosted.month === today.month
+
+        if (alreadyMarkedThisMonth) {
+          skippedCount++
+          continue
+        }
+
+        // Strict deduplication by recurring_id in the target month
+        const table = isIncome ? 'income' : 'expenses'
+        const dateCol = isIncome ? 'income_date' : 'expense_date'
+        const { data: existingRows, error: dedupErr } = await supabase
+          .from(table)
+          .select('id')
+          .eq('user_id', rule.user_id)
+          .eq('recurring_id', rule.id)
+          .gte(dateCol, monthStart)
+          .lte(dateCol, monthEnd)
+          .limit(1)
+
+        if (dedupErr) {
+          console.error(`Error checking duplicates for recurring_id ${rule.id}:`, dedupErr)
           errorCount++
           continue
         }
 
-        // 6. Update last_posted to today
-        const { error: updateError } = await supabase
-          .from('recurring_expenses')
-          .update({ last_posted: todayDateString })
-          .eq('id', expense.id)
+        if (existingRows && existingRows.length > 0) {
+          skippedCount++
+          continue
+        }
 
-        if (updateError) {
-          console.error(`Error updating last_posted for recurring_id ${expense.id}:`, updateError)
+        const insertError = await insertRecurringRow(supabase, rule, dueDate, isIncome)
+        if (insertError) {
+          console.error(`Error inserting ${table} for recurring_id ${rule.id}:`, insertError)
           errorCount++
-        } else {
+          continue
+        }
+
+        lastPostedToRecord = dueDate
+        postedCount++
+      } else if (freq === 'interval') {
+        const table = isIncome ? 'income' : 'expenses'
+        const dateCol = isIncome ? 'income_date' : 'expense_date'
+        const minDue = dueDates[0]
+        const maxDue = dueDates[dueDates.length - 1]
+
+        const { data: existingRows, error: dedupErr } = await supabase
+          .from(table)
+          .select(dateCol)
+          .eq('user_id', rule.user_id)
+          .eq('recurring_id', rule.id)
+          .gte(dateCol, minDue)
+          .lte(dateCol, maxDue)
+
+        if (dedupErr) {
+          console.error(`Error checking interval duplicates for recurring_id ${rule.id}:`, dedupErr)
+          errorCount++
+          continue
+        }
+
+        const existingDateSet = new Set(
+          (existingRows || []).map((r: Record<string, unknown>) => String(r[dateCol] || '').slice(0, 10)),
+        )
+
+        for (const dueDate of dueDates) {
+          if (existingDateSet.has(dueDate)) {
+            skippedCount++
+            lastPostedToRecord = dueDate
+            continue
+          }
+
+          const insertError = await insertRecurringRow(supabase, rule, dueDate, isIncome)
+          if (insertError) {
+            console.error(`Error inserting interval ${table} for recurring_id ${rule.id}:`, insertError)
+            errorCount++
+            continue
+          }
+          existingDateSet.add(dueDate)
+          lastPostedToRecord = dueDate
           postedCount++
         }
-      } else {
-        skippedCount++
+      }
+
+      if (lastPostedToRecord) {
+        const { error: updateError } = await supabase
+          .from('recurring_transactions')
+          .update({ last_posted_date: lastPostedToRecord })
+          .eq('id', rule.id)
+
+        if (updateError) {
+          console.error(`Error updating last_posted_date for recurring_id ${rule.id}:`, updateError)
+          errorCount++
+        }
       }
     }
 
-    // 7. Return a summary of what was posted
     const summary = {
-      message: 'Recurring expenses processing completed',
-      date: todayDateString,
-      day_of_month_processed: todayDayOfMonth,
+      message: 'Recurring transactions processing completed',
+      timezone: 'Asia/Manila',
+      date: today.ymd,
       stats: {
-        total_found: (recurringExpenses || []).length,
+        total_active_rules: (recurringRules || []).length,
         posted: postedCount,
-        skipped_already_posted: skippedCount,
-        errors: errorCount
-      }
+        skipped: skippedCount,
+        errors: errorCount,
+      },
     }
 
-    return new Response(
-      JSON.stringify(summary),
-      { headers: { 'Content-Type': 'application/json' } }
-    )
+    return new Response(JSON.stringify(summary), {
+      headers: { 'Content-Type': 'application/json' },
+    })
   } catch (error) {
     console.error('Edge Function Error:', error)
-    return new Response(
-      JSON.stringify({ error: error.message }),
-      { status: 500, headers: { 'Content-Type': 'application/json' } }
-    )
+    return new Response(JSON.stringify({ error: (error as Error).message }), {
+      status: 500,
+      headers: { 'Content-Type': 'application/json' },
+    })
   }
 })
+
+async function insertRecurringRow(
+  supabase: ReturnType<typeof createClient>,
+  rule: Record<string, unknown>,
+  postDateStr: string,
+  isIncome: boolean,
+) {
+  if (isIncome) {
+    const { error } = await supabase.from('income').insert({
+      user_id: rule.user_id,
+      wallet_id: rule.wallet_id,
+      amount: rule.amount,
+      description: rule.description || 'Recurring Income',
+      income_date: postDateStr,
+      recurring_id: rule.id,
+    })
+    return error
+  }
+
+  const { error } = await supabase.from('expenses').insert({
+    user_id: rule.user_id,
+    wallet_id: rule.wallet_id,
+    category_id: rule.category_id,
+    payment_method_id: rule.payment_method_id,
+    amount: rule.amount,
+    description: rule.description || 'Recurring Expense',
+    expense_date: postDateStr,
+    is_recurring: true,
+    recurring_id: rule.id,
+    expense_class: rule.expense_class || 'essential',
+  })
+  return error
+}

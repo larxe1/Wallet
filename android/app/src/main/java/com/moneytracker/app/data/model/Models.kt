@@ -88,6 +88,8 @@ data class Expense(
     @SerialName("expense_date") val expenseDate: String,
     @SerialName("is_recurring") val isRecurring: Boolean? = null,
     @SerialName("recurring_id") val recurringId: String? = null,
+    @SerialName("expense_class") val expenseClass: String? = null,
+    @SerialName("variable_bill_id") val variableBillId: String? = null,
     @SerialName("created_at") val createdAt: String? = null,
     val wallets: WalletSummaryRef? = null,
     val categories: CategorySummaryRef? = null,
@@ -103,6 +105,7 @@ data class Income(
     val amount: Double,
     val description: String? = null,
     @SerialName("income_date") val incomeDate: String,
+    @SerialName("recurring_id") val recurringId: String? = null,
     @SerialName("created_at") val createdAt: String? = null,
     val wallets: WalletSummaryRef? = null,
     @Transient val isProjected: Boolean = false
@@ -124,10 +127,50 @@ data class RecurringTransaction(
     @SerialName("interval_days") val intervalDays: Int? = null,
     @SerialName("is_active") val isActive: Boolean = true,
     @SerialName("last_posted_date") val lastPostedDate: String? = null,
+    @SerialName("expense_class") val expenseClass: String? = null,
+    @SerialName("end_of_month") val endOfMonth: Boolean = false,
+    @SerialName("is_variable_bill") val isVariableBill: Boolean = false,
+    @SerialName("spillover_wants_pct") val spilloverWantsPct: Double = 50.0,
     @SerialName("created_at") val createdAt: String? = null,
     val wallets: WalletSummaryRef? = null,
     val categories: CategorySummaryRef? = null,
     @SerialName("payment_methods") val paymentMethods: PaymentMethodSummaryRef? = null
+)
+
+@Serializable
+data class BudgetSettings(
+    @SerialName("user_id") val userId: String = "",
+    @SerialName("emergency_mode") val emergencyMode: String = "percent",
+    @SerialName("emergency_value") val emergencyValue: Double = 20.0,
+    @SerialName("emergency_current_balance") val emergencyCurrentBalance: Double = 0.0,
+    @SerialName("emergency_target") val emergencyTarget: Double = 0.0,
+    @SerialName("default_spillover_wants_pct") val defaultSpilloverWantsPct: Double = 50.0,
+    @SerialName("updated_at") val updatedAt: String? = null
+)
+
+@Serializable
+data class SinkingFund(
+    val id: String,
+    @SerialName("user_id") val userId: String = "",
+    val name: String,
+    @SerialName("target_amount") val targetAmount: Double,
+    @SerialName("saved_amount") val savedAmount: Double = 0.0,
+    @SerialName("target_date") val targetDate: String,
+    val cadence: String = "one_time",
+    @SerialName("monthly_override") val monthlyOverride: Double? = null,
+    @SerialName("is_active") val isActive: Boolean = true,
+    @SerialName("created_at") val createdAt: String? = null
+)
+
+@Serializable
+data class VariableBillMonth(
+    val id: String = "",
+    @SerialName("user_id") val userId: String = "",
+    @SerialName("recurring_id") val recurringId: String,
+    val year: Int,
+    val month: Int,
+    @SerialName("is_settled") val isSettled: Boolean = false,
+    @SerialName("settled_at") val settledAt: String? = null
 )
 
 // --- Mutation Payloads ---
@@ -168,7 +211,9 @@ data class ExpenseInsert(
     val description: String? = null,
     @SerialName("expense_date") val expenseDate: String,
     @SerialName("is_recurring") val isRecurring: Boolean? = null,
-    @SerialName("recurring_id") val recurringId: String? = null
+    @SerialName("recurring_id") val recurringId: String? = null,
+    @SerialName("expense_class") val expenseClass: String? = null,
+    @SerialName("variable_bill_id") val variableBillId: String? = null
 )
 
 @Serializable
@@ -178,7 +223,9 @@ data class ExpenseUpdate(
     @SerialName("payment_method_id") val paymentMethodId: String? = null,
     val amount: Double,
     val description: String? = null,
-    @SerialName("expense_date") val expenseDate: String
+    @SerialName("expense_date") val expenseDate: String,
+    @SerialName("expense_class") val expenseClass: String? = null,
+    @SerialName("variable_bill_id") val variableBillId: String? = null
 )
 
 @Serializable
@@ -187,7 +234,8 @@ data class IncomeInsert(
     @SerialName("wallet_id") val walletId: String,
     val amount: Double,
     val description: String? = null,
-    @SerialName("income_date") val incomeDate: String
+    @SerialName("income_date") val incomeDate: String,
+    @SerialName("recurring_id") val recurringId: String? = null
 )
 
 @Serializable
@@ -195,7 +243,8 @@ data class IncomeUpdate(
     @SerialName("wallet_id") val walletId: String,
     val amount: Double,
     val description: String? = null,
-    @SerialName("income_date") val incomeDate: String
+    @SerialName("income_date") val incomeDate: String,
+    @SerialName("recurring_id") val recurringId: String? = null
 )
 
 @Serializable
@@ -211,7 +260,11 @@ data class RecurringInsert(
     @SerialName("day_of_month") val dayOfMonth: Int? = null,
     @SerialName("start_date") val startDate: String? = null,
     @SerialName("interval_days") val intervalDays: Int? = null,
-    @SerialName("is_active") val isActive: Boolean = true
+    @SerialName("is_active") val isActive: Boolean = true,
+    @SerialName("expense_class") val expenseClass: String = "essential",
+    @SerialName("end_of_month") val endOfMonth: Boolean = false,
+    @SerialName("is_variable_bill") val isVariableBill: Boolean = false,
+    @SerialName("spillover_wants_pct") val spilloverWantsPct: Double = 50.0
 )
 
 @Serializable
@@ -226,7 +279,55 @@ data class RecurringUpdate(
     @SerialName("day_of_month") val dayOfMonth: Int? = null,
     @SerialName("start_date") val startDate: String? = null,
     @SerialName("interval_days") val intervalDays: Int? = null,
+    @SerialName("is_active") val isActive: Boolean = true,
+    @SerialName("expense_class") val expenseClass: String = "essential",
+    @SerialName("end_of_month") val endOfMonth: Boolean = false,
+    @SerialName("is_variable_bill") val isVariableBill: Boolean = false,
+    @SerialName("spillover_wants_pct") val spilloverWantsPct: Double = 50.0
+)
+
+@Serializable
+data class BudgetSettingsUpsert(
+    @SerialName("user_id") val userId: String,
+    @SerialName("emergency_mode") val emergencyMode: String = "percent",
+    @SerialName("emergency_value") val emergencyValue: Double = 20.0,
+    @SerialName("emergency_current_balance") val emergencyCurrentBalance: Double = 0.0,
+    @SerialName("emergency_target") val emergencyTarget: Double = 0.0,
+    @SerialName("default_spillover_wants_pct") val defaultSpilloverWantsPct: Double = 50.0,
+    @SerialName("updated_at") val updatedAt: String? = null
+)
+
+@Serializable
+data class SinkingFundInsert(
+    @SerialName("user_id") val userId: String,
+    val name: String,
+    @SerialName("target_amount") val targetAmount: Double,
+    @SerialName("saved_amount") val savedAmount: Double = 0.0,
+    @SerialName("target_date") val targetDate: String,
+    val cadence: String = "one_time",
+    @SerialName("monthly_override") val monthlyOverride: Double? = null,
     @SerialName("is_active") val isActive: Boolean = true
+)
+
+@Serializable
+data class SinkingFundUpdate(
+    val name: String,
+    @SerialName("target_amount") val targetAmount: Double,
+    @SerialName("saved_amount") val savedAmount: Double = 0.0,
+    @SerialName("target_date") val targetDate: String,
+    val cadence: String = "one_time",
+    @SerialName("monthly_override") val monthlyOverride: Double? = null,
+    @SerialName("is_active") val isActive: Boolean = true
+)
+
+@Serializable
+data class VariableBillMonthUpsert(
+    @SerialName("user_id") val userId: String,
+    @SerialName("recurring_id") val recurringId: String,
+    val year: Int,
+    val month: Int,
+    @SerialName("is_settled") val isSettled: Boolean,
+    @SerialName("settled_at") val settledAt: String? = null
 )
 
 // --- Domain & UI Aggregation Models ---
@@ -273,9 +374,12 @@ data class WalletDashboardData(
     val trendData: List<TrendPoint>,
     val averages: List<CategoryAverage>,
     val totalIncome: Double,
-    val totalExpenses: Double
+    val totalExpenses: Double,
+    val periodIncome: Double = 0.0,
+    val periodExpenses: Double = 0.0
 ) {
     val balance: Double get() = totalIncome - totalExpenses
+    val periodNet: Double get() = periodIncome - periodExpenses
 }
 
 data class DashboardSummary(
@@ -288,9 +392,12 @@ data class DashboardSummary(
     val rawCategorySpends: List<CategorySpend>,
     val filteredCategorySpends: List<CategorySpend>,
     val trendData: List<TrendPoint>,
-    val averages: List<CategoryAverage>
+    val averages: List<CategoryAverage>,
+    val periodIncome: Double = 0.0,
+    val periodExpenses: Double = 0.0
 ) {
     val netBalance: Double get() = totalIncome - totalExpenses
+    val periodNet: Double get() = periodIncome - periodExpenses
 }
 
 data class RecentTxItem(
@@ -322,6 +429,70 @@ data class PaceSummary(
     val deltaTone: PaceDeltaTone
 )
 
+data class VariableBillStatus(
+    val rule: RecurringTransaction,
+    val cap: Double,
+    val actual: Double,
+    val isSettled: Boolean,
+    val overage: Double,
+    val leftover: Double,
+    val spilloverWantsPct: Double,
+    val spilloverToWants: Double,
+    val spilloverToEmergency: Double,
+    val effectiveReserved: Double,
+    val expenseClass: String
+)
+
+data class SinkingFundContribution(
+    val fund: SinkingFund,
+    val remainingAmount: Double,
+    val monthsRemaining: Int,
+    val monthlySetAside: Double
+)
+
+data class FlexiblePendingItem(
+    val rule: RecurringTransaction,
+    val postedThisMonth: Double,
+    val isSettledThisMonth: Boolean
+)
+
+data class CalendarMonthProjection(
+    val projectedExpenses: List<Expense>,
+    val projectedIncome: List<Income>,
+    val flexibleItems: List<FlexiblePendingItem>
+)
+
+data class BudgetPlanSummary(
+    val year: Int,
+    val month: Int,
+    val plannedIncome: Double,
+    val postedIncome: Double,
+    val unpostedRecurringIncome: Double,
+    val committedEssentials: Double,
+    val essentialRecurringUnposted: Double,
+    val essentialVariableBillsReserved: Double,
+    val postedEssentialExpenses: Double,
+    val sinkingFundMonthly: Double,
+    val sinkingFundContributions: List<SinkingFundContribution>,
+    val moneyLeftToAllocate: Double,
+    val baseEmergencyAllocation: Double,
+    val emergencyAllocation: Double,
+    val wantsAllowance: Double,
+    val nonEssentialRecurringCommitted: Double,
+    val postedNonEssentialExpenses: Double,
+    val wantsCommittedAndSpent: Double,
+    val wantsLeftMonth: Double,
+    val remainingDaysInMonth: Int,
+    val wantsPerDay: Double,
+    val wantsPerWeek: Double,
+    val variableBills: List<VariableBillStatus>,
+    val totalSpilloverToWants: Double,
+    val totalSpilloverToEmergency: Double,
+    val totalVariableBillOverages: Double,
+    val flexiblePendingItems: List<FlexiblePendingItem>,
+    val budgetSettings: BudgetSettings
+)
+
 // --- Home Screen Widget Snapshot Models ---
 
 @Serializable
@@ -345,6 +516,7 @@ data class WidgetSnapshot(
     val totalIncome: Double = 0.0,
     val totalExpenses: Double = 0.0,
     val thisMonthSpent: Double = 0.0,
+    val todaySpent: Double = 0.0,
     val updatedAtEpochMs: Long = 0L,
     val userEmail: String? = null
 ) {

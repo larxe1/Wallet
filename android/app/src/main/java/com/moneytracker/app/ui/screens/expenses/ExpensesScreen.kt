@@ -30,12 +30,12 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FilterList
-import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Receipt
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.ShoppingBag
 import androidx.compose.material.icons.rounded.SwapVert
-import androidx.compose.material.icons.rounded.TrendingDown
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.DropdownMenu
@@ -148,14 +148,28 @@ fun ExpensesScreen(
                     )
                 }
 
-            // 3 KPI Tiles (1 full-width primary + 2-column secondary for clean phone legibility)
+            // 3 KPI Tiles: Total Spent (or Matching Total) + Essential + Wants
             item(key = "kpis") {
+                val essentialTotal = remember(uiState.filteredExpenses, categoryMap) {
+                    uiState.filteredExpenses.sumOf { exp ->
+                        val catName = categoryMap[exp.categoryId]?.name ?: exp.categories?.name
+                        if (FinanceMath.resolveExpenseClass(exp.expenseClass, catName) == FinanceMath.EXPENSE_CLASS_ESSENTIAL) {
+                            exp.amount
+                        } else {
+                            0.0
+                        }
+                    }
+                }
+                val wantsTotal = remember(uiState.totalAmount, essentialTotal) {
+                    (uiState.totalAmount - essentialTotal).coerceAtLeast(0.0)
+                }
+
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     KpiStatTile(
-                        label = "Filtered Total",
+                        label = if (uiState.hasActiveFilters) "Matching Total" else "Total Spent",
                         value = FinanceMath.formatPhpCurrency(uiState.totalAmount),
                         valueColor = ObsidianColors.Danger,
                         icon = Icons.Rounded.Receipt,
@@ -167,28 +181,24 @@ fun ExpensesScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         KpiStatTile(
-                            label = "Entry Count",
-                            value = uiState.filteredExpenses.size.toString(),
-                            valueColor = ObsidianColors.TextPrimary,
-                            badge = if (uiState.hasActiveFilters &&
-                                uiState.rawExpenses.size != uiState.filteredExpenses.size
-                            ) {
-                                "of ${uiState.rawExpenses.size}"
-                            } else {
-                                null
-                            },
-                            icon = Icons.Rounded.Layers,
+                            label = "Essential",
+                            value = FinanceMath.formatPhpCurrency(
+                                amount = essentialTotal,
+                                compact = essentialTotal >= 1_000_000.0
+                            ),
+                            valueColor = ObsidianColors.EmeraldBright,
+                            icon = Icons.Rounded.Shield,
                             iconTint = ObsidianColors.EmeraldPrimary,
                             modifier = Modifier.weight(1f)
                         )
                         KpiStatTile(
-                            label = "Avg Spend",
+                            label = "Wants",
                             value = FinanceMath.formatPhpCurrency(
-                                amount = uiState.averageAmount,
-                                compact = uiState.averageAmount >= 1_000_000.0
+                                amount = wantsTotal,
+                                compact = wantsTotal >= 1_000_000.0
                             ),
-                            valueColor = ObsidianColors.TextPrimary,
-                            icon = Icons.Rounded.TrendingDown,
+                            valueColor = ObsidianColors.ElectricViolet,
+                            icon = Icons.Rounded.ShoppingBag,
                             iconTint = ObsidianColors.ElectricViolet,
                             modifier = Modifier.weight(1f)
                         )
@@ -477,9 +487,8 @@ fun ExpensesScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            val count = uiState.filteredExpenses.size
                             Text(
-                                text = "Total ($count ${if (count == 1) "entry" else "entries"})",
+                                text = "Total",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = ObsidianColors.TextSecondary,
                                 maxLines = 1,
@@ -576,11 +585,12 @@ fun ExpensesScreen(
             wallets = uiState.wallets,
             categories = uiState.categories,
             paymentMethods = uiState.paymentMethods,
+            variableBillRules = uiState.variableBillRules,
             onDismiss = {
                 isFormOpen = false
                 editingExpense = null
             },
-            onSave = { walletId, categoryId, paymentMethodId, amount, description, expenseDate, installmentMonths ->
+            onSave = { walletId, categoryId, paymentMethodId, amount, description, expenseDate, installmentMonths, expenseClass, variableBillId ->
                 val currentEditing = editingExpense
                 if (currentEditing != null) {
                     viewModel.updateExpense(
@@ -590,7 +600,9 @@ fun ExpensesScreen(
                         paymentMethodId = paymentMethodId,
                         amount = amount,
                         description = description,
-                        expenseDate = expenseDate
+                        expenseDate = expenseDate,
+                        expenseClass = expenseClass,
+                        variableBillId = variableBillId
                     ) { success ->
                         if (success) {
                             isFormOpen = false
@@ -605,7 +617,9 @@ fun ExpensesScreen(
                         amount = amount,
                         description = description,
                         expenseDate = expenseDate,
-                        installmentMonths = installmentMonths
+                        installmentMonths = installmentMonths,
+                        expenseClass = expenseClass,
+                        variableBillId = variableBillId
                     ) { success ->
                         if (success) {
                             isFormOpen = false
@@ -632,6 +646,8 @@ private fun ExpenseLedgerCard(
     val pmType = paymentMethod?.type ?: expense.paymentMethods?.type
     val pmLabel = paymentMethod?.label ?: expense.paymentMethods?.label
     val titleText = expense.description?.takeIf { it.isNotBlank() } ?: catName
+    val resolvedClass = FinanceMath.resolveExpenseClass(expense.expenseClass, catName)
+    val isEssential = resolvedClass == FinanceMath.EXPENSE_CLASS_ESSENTIAL
 
     ObsidianSurfaceCard(
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
@@ -713,6 +729,32 @@ private fun ExpenseLedgerCard(
                                 )
                             }
                         }
+                    }
+
+                    // Essential / Wants badge
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (isEssential) {
+                            ObsidianColors.EmeraldPrimary.copy(alpha = 0.14f)
+                        } else {
+                            ObsidianColors.Warning.copy(alpha = 0.14f)
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (isEssential) {
+                                ObsidianColors.EmeraldPrimary.copy(alpha = 0.35f)
+                            } else {
+                                ObsidianColors.Warning.copy(alpha = 0.35f)
+                            }
+                        )
+                    ) {
+                        Text(
+                            text = if (isEssential) "Essential" else "Wants",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (isEssential) ObsidianColors.EmeraldBright else ObsidianColors.Warning,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
                     }
                 }
             }

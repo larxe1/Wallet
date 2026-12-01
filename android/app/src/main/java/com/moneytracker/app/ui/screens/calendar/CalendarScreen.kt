@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,20 +16,20 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CalendarToday
-import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.ReceiptLong
+import androidx.compose.material.icons.rounded.EventNote
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material3.ButtonDefaults
@@ -37,14 +39,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -60,8 +61,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.moneytracker.app.data.model.Expense
+import com.moneytracker.app.data.model.FlexiblePendingItem
 import com.moneytracker.app.data.model.Income
 import com.moneytracker.app.domain.FinanceMath
+import com.moneytracker.app.ui.components.CategoryIcon
 import com.moneytracker.app.ui.components.ConfirmDeleteDialog
 import com.moneytracker.app.ui.components.ExpenseFormSheet
 import com.moneytracker.app.ui.components.IncomeFormSheet
@@ -86,11 +89,14 @@ fun CalendarScreen(
     onSnackbar: (String) -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val listState = rememberLazyListState()
 
     var showExpenseSheet by remember { mutableStateOf(false) }
     var showIncomeSheet by remember { mutableStateOf(false) }
+    var sheetDefaultDate by remember { mutableStateOf<String?>(null) }
     var pendingDeleteExpense by remember { mutableStateOf<Expense?>(null) }
     var pendingDeleteIncome by remember { mutableStateOf<Income?>(null) }
+    var scrollNonce by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(state.message, state.error) {
         val msg = state.message ?: state.error
@@ -104,34 +110,91 @@ fun CalendarScreen(
         buildMonthGridWeeks(state.selectedYear, state.selectedMonth)
     }
     val today = remember { LocalDate.now() }
+    val todayStr = remember(today) { today.format(FinanceMath.ISO_DATE) }
     val monthTitle = remember(state.selectedYear, state.selectedMonth) {
         YearMonth.of(state.selectedYear, state.selectedMonth).atDay(1).format(MONTH_HEADER_FMT)
     }
+    val monthPrefix = remember(state.selectedYear, state.selectedMonth) {
+        String.format(Locale.US, "%04d-%02d-", state.selectedYear, state.selectedMonth)
+    }
+
+    val expensesByDay = remember(state.allExpenses) {
+        state.allExpenses.groupBy { it.expenseDate.take(10) }
+    }
+    val incomeByDay = remember(state.allIncome) {
+        state.allIncome.groupBy { it.incomeDate.take(10) }
+    }
+
+    val agendaDates = remember(
+        state.selectedYear,
+        state.selectedMonth,
+        state.selectedDate,
+        expensesByDay,
+        incomeByDay
+    ) {
+        val activeMonthDates = (expensesByDay.keys + incomeByDay.keys)
+            .filter { it.startsWith(monthPrefix) }
+            .toMutableSet()
+        state.selectedDate?.let { sel ->
+            if (sel.startsWith(monthPrefix)) {
+                activeMonthDates.add(sel)
+            }
+        }
+        activeMonthDates.sorted()
+    }
+
+    val variableBillRules = remember(state.recurring) {
+        state.recurring.filter {
+            it.isActive && it.isVariableBill && it.type.equals("expense", ignoreCase = true)
+        }
+    }
+
+    val flexibleLogDefaultDate = remember(state.selectedYear, state.selectedMonth, today) {
+        if (today.year == state.selectedYear && today.monthValue == state.selectedMonth) {
+            today.format(FinanceMath.ISO_DATE)
+        } else {
+            YearMonth.of(state.selectedYear, state.selectedMonth).atDay(1).format(FinanceMath.ISO_DATE)
+        }
+    }
+
+    // Smooth scroll to the tapped day's agenda card
+    val headerItemsCount = remember(state.isLoading, state.flexibleItems.isNotEmpty()) {
+        var count = 3 // month selector + quick action row + calendar grid card
+        if (state.isLoading) count++
+        if (state.flexibleItems.isNotEmpty()) count++
+        count++ // Agenda section title row
+        count
+    }
+
+    LaunchedEffect(scrollNonce) {
+        if (scrollNonce > 0) {
+            val targetDate = state.selectedDate ?: return@LaunchedEffect
+            val idxInAgenda = agendaDates.indexOf(targetDate)
+            if (idxInAgenda >= 0) {
+                listState.animateScrollToItem(headerItemsCount + idxInAgenda)
+            }
+        }
+    }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .background(ObsidianColors.ObsidianCanvas),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                MonthSelectorPill(
-                    month = state.selectedMonth,
-                    year = state.selectedYear,
-                    onChange = { m, y -> viewModel.setMonthYear(y, m) },
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
+        item(key = "month_selector") {
+            MonthSelectorPill(
+                month = state.selectedMonth,
+                year = state.selectedYear,
+                onChange = { m, y -> viewModel.setMonthYear(y, m) },
+                modifier = Modifier.fillMaxWidth()
+            )
         }
 
         if (state.isLoading) {
-            item {
+            item(key = "loading") {
                 LinearProgressIndicator(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -143,7 +206,7 @@ fun CalendarScreen(
             }
         }
 
-        item {
+        item(key = "quick_actions") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -151,19 +214,26 @@ fun CalendarScreen(
                 QuickActionButton(
                     label = "Expense",
                     tint = ObsidianColors.Danger,
-                    onClick = { showExpenseSheet = true },
+                    onClick = {
+                        sheetDefaultDate = state.selectedDate
+                        showExpenseSheet = true
+                    },
                     modifier = Modifier.weight(1f)
                 )
                 QuickActionButton(
                     label = "Income",
                     tint = ObsidianColors.EmeraldPrimary,
-                    onClick = { showIncomeSheet = true },
+                    onClick = {
+                        sheetDefaultDate = state.selectedDate
+                        showIncomeSheet = true
+                    },
                     modifier = Modifier.weight(1f)
                 )
             }
         }
 
-        item {
+        // Compact Dot-Indicator Month Grid
+        item(key = "calendar_grid") {
             ObsidianSurfaceCard(
                 modifier = Modifier.fillMaxWidth(),
                 contentPadding = PaddingValues(12.dp)
@@ -178,7 +248,8 @@ fun CalendarScreen(
                         style = MaterialTheme.typography.titleMedium,
                         color = ObsidianColors.TextPrimary,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -186,29 +257,16 @@ fun CalendarScreen(
                     ) {
                         CalendarLegendItem(
                             color = ObsidianColors.EmeraldPrimary,
-                            label = "In"
+                            label = "Income"
                         )
                         CalendarLegendItem(
                             color = ObsidianColors.Danger,
-                            label = "Out"
+                            label = "Expense"
                         )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Repeat,
-                                contentDescription = null,
-                                tint = ObsidianColors.ElectricViolet,
-                                modifier = Modifier.size(11.dp)
-                            )
-                            Text(
-                                text = "Proj",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = ObsidianColors.TextMuted,
-                                maxLines = 1
-                            )
-                        }
+                        CalendarLegendItem(
+                            color = ObsidianColors.ElectricViolet,
+                            label = "Sched"
+                        )
                     }
                 }
 
@@ -232,7 +290,7 @@ fun CalendarScreen(
 
                 Spacer(modifier = Modifier.height(6.dp))
 
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     calendarWeeks.forEach { week ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -246,13 +304,19 @@ fun CalendarScreen(
                                 val isSelected = state.selectedDate == dateStr
                                 val totals = state.dayTotals[dateStr]
 
-                                CalendarDayCell(
+                                CalendarDotDayCell(
                                     day = day,
                                     isCurrentMonth = isCurrentMonth,
                                     isToday = isToday,
                                     isSelected = isSelected,
                                     totals = totals,
-                                    onClick = { viewModel.selectDate(dateStr) },
+                                    onClick = {
+                                        if (!isCurrentMonth && !FinanceMath.isBeforeMonthFloor(day.year, day.monthValue)) {
+                                            viewModel.setMonthYear(day.year, day.monthValue)
+                                        }
+                                        viewModel.selectDate(dateStr)
+                                        scrollNonce++
+                                    },
                                     modifier = Modifier.weight(1f)
                                 )
                             }
@@ -261,27 +325,110 @@ fun CalendarScreen(
                 }
             }
         }
-    }
 
-    val activeDate = state.selectedDate
-    if (activeDate != null) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { viewModel.selectDate(null) },
-            sheetState = sheetState,
-            containerColor = ObsidianColors.JadeElevated,
-            contentColor = ObsidianColors.TextPrimary
-        ) {
-            DayDetailSheetContent(
-                dateStr = activeDate,
-                dayIncome = state.selectedDayIncome,
-                dayExpenses = state.selectedDayExpenses,
-                onClose = { viewModel.selectDate(null) },
-                onAddExpense = { showExpenseSheet = true },
-                onAddIncome = { showIncomeSheet = true },
-                onDeleteIncome = { pendingDeleteIncome = it },
-                onDeleteExpense = { pendingDeleteExpense = it }
-            )
+        // Anytime This Month (flexible_monthly) strip
+        if (state.flexibleItems.isNotEmpty()) {
+            item(key = "anytime_this_month") {
+                AnytimeThisMonthCard(
+                    items = state.flexibleItems,
+                    onMarkLogged = { item ->
+                        viewModel.logFlexibleRecurring(
+                            rule = item.rule,
+                            amount = item.rule.amount,
+                            dateStr = flexibleLogDefaultDate,
+                            paymentMethodId = item.rule.paymentMethodId
+                        )
+                    }
+                )
+            }
+        }
+
+        // Daily Agenda Section Header
+        item(key = "agenda_header") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.EventNote,
+                        contentDescription = null,
+                        tint = ObsidianColors.EmeraldPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Daily Agenda",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = ObsidianColors.TextPrimary
+                    )
+                }
+                if (state.selectedDate != null) {
+                    Text(
+                        text = "Tap any day above to jump",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ObsidianColors.TextMuted
+                    )
+                }
+            }
+        }
+
+        if (agendaDates.isEmpty()) {
+            item(key = "agenda_empty") {
+                ObsidianSurfaceCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(18.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CalendarToday,
+                            contentDescription = null,
+                            tint = ObsidianColors.TextMuted,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "No activity in $monthTitle yet. Tap any day above to add an expense or income.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = ObsidianColors.TextSecondary
+                        )
+                    }
+                }
+            }
+        } else {
+            items(
+                items = agendaDates,
+                key = { dateStr -> "day-$dateStr" }
+            ) { dateStr ->
+                val dayIncome = incomeByDay[dateStr].orEmpty()
+                val dayExpenses = expensesByDay[dateStr].orEmpty()
+                DailyAgendaCard(
+                    dateStr = dateStr,
+                    isToday = dateStr == todayStr,
+                    isSelected = state.selectedDate == dateStr,
+                    dayIncome = dayIncome,
+                    dayExpenses = dayExpenses,
+                    onAddExpense = {
+                        viewModel.selectDate(dateStr)
+                        sheetDefaultDate = dateStr
+                        showExpenseSheet = true
+                    },
+                    onAddIncome = {
+                        viewModel.selectDate(dateStr)
+                        sheetDefaultDate = dateStr
+                        showIncomeSheet = true
+                    },
+                    onDeleteIncome = { pendingDeleteIncome = it },
+                    onDeleteExpense = { pendingDeleteExpense = it }
+                )
+            }
         }
     }
 
@@ -291,9 +438,13 @@ fun CalendarScreen(
             wallets = state.wallets,
             categories = state.categories,
             paymentMethods = state.paymentMethods,
-            defaultDate = state.selectedDate,
-            onDismiss = { showExpenseSheet = false },
-            onSave = { walletId, categoryId, paymentMethodId, amount, description, expenseDate, installmentMonths ->
+            variableBillRules = variableBillRules,
+            defaultDate = sheetDefaultDate ?: state.selectedDate,
+            onDismiss = {
+                showExpenseSheet = false
+                sheetDefaultDate = null
+            },
+            onSave = { walletId, categoryId, paymentMethodId, amount, description, expenseDate, installmentMonths, expenseClass, variableBillId ->
                 viewModel.addExpense(
                     walletId = walletId,
                     categoryId = categoryId,
@@ -301,9 +452,14 @@ fun CalendarScreen(
                     amount = amount,
                     description = description,
                     expenseDate = expenseDate,
-                    installmentMonths = installmentMonths
+                    installmentMonths = installmentMonths,
+                    expenseClass = expenseClass,
+                    variableBillId = variableBillId
                 ) { success ->
-                    if (success) showExpenseSheet = false
+                    if (success) {
+                        showExpenseSheet = false
+                        sheetDefaultDate = null
+                    }
                 }
             }
         )
@@ -313,8 +469,11 @@ fun CalendarScreen(
         IncomeFormSheet(
             editingIncome = null,
             wallets = state.wallets,
-            defaultDate = state.selectedDate,
-            onDismiss = { showIncomeSheet = false },
+            defaultDate = sheetDefaultDate ?: state.selectedDate,
+            onDismiss = {
+                showIncomeSheet = false
+                sheetDefaultDate = null
+            },
             onSave = { walletId, amount, description, incomeDate ->
                 viewModel.addIncome(
                     walletId = walletId,
@@ -322,7 +481,10 @@ fun CalendarScreen(
                     description = description,
                     incomeDate = incomeDate
                 ) { success ->
-                    if (success) showIncomeSheet = false
+                    if (success) {
+                        showIncomeSheet = false
+                        sheetDefaultDate = null
+                    }
                 }
             }
         )
@@ -398,7 +560,7 @@ private fun CalendarLegendItem(color: Color, label: String) {
     ) {
         Box(
             modifier = Modifier
-                .size(6.dp)
+                .size(7.dp)
                 .clip(CircleShape)
                 .background(color)
         )
@@ -412,7 +574,7 @@ private fun CalendarLegendItem(color: Color, label: String) {
 }
 
 @Composable
-private fun CalendarDayCell(
+private fun CalendarDotDayCell(
     day: LocalDate,
     isCurrentMonth: Boolean,
     isToday: Boolean,
@@ -422,130 +584,205 @@ private fun CalendarDayCell(
     modifier: Modifier = Modifier
 ) {
     val bgColor = when {
-        isSelected -> ObsidianColors.EmeraldPrimary.copy(alpha = 0.18f)
+        isSelected -> ObsidianColors.EmeraldPrimary.copy(alpha = 0.22f)
         isToday -> ObsidianColors.JadeElevated
-        else -> ObsidianColors.JadeMuted.copy(alpha = 0.55f)
+        else -> ObsidianColors.JadeMuted.copy(alpha = 0.45f)
     }
     val borderColor = when {
         isSelected -> ObsidianColors.EmeraldPrimary
-        isToday -> ObsidianColors.EmeraldPrimary.copy(alpha = 0.55f)
+        isToday -> ObsidianColors.EmeraldPrimary.copy(alpha = 0.6f)
         else -> ObsidianColors.Hairline
     }
 
+    val hasIncome = totals != null && totals.totalIncome > 0.0
+    val hasExpense = totals != null && totals.totalExpense > 0.0
+    val hasProjected = totals?.hasProjected == true
+
     Column(
         modifier = modifier
-            .defaultMinSize(minHeight = 58.dp)
-            .alpha(if (isCurrentMonth) 1f else 0.36f)
+            .defaultMinSize(minHeight = 46.dp)
+            .alpha(if (isCurrentMonth) 1f else 0.32f)
             .clip(RoundedCornerShape(10.dp))
             .background(bgColor)
             .border(1.dp, borderColor, RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 5.dp),
+            .padding(vertical = 6.dp, horizontal = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = day.dayOfMonth.toString(),
+            style = MonoStyle.copy(
+                fontSize = 14.sp,
+                fontWeight = if (isToday || isSelected) FontWeight.Bold else FontWeight.Medium
+            ),
+            color = when {
+                isSelected -> ObsidianColors.EmeraldBright
+                isToday -> ObsidianColors.EmeraldPrimary
+                else -> ObsidianColors.TextPrimary
+            },
+            maxLines = 1
+        )
+
+        Spacer(modifier = Modifier.height(4.dp))
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.height(7.dp)
+        ) {
+            if (hasIncome) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(ObsidianColors.EmeraldPrimary)
+                )
+            }
+            if (hasExpense) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(ObsidianColors.Danger)
+                )
+            }
+            if (hasProjected) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(ObsidianColors.ElectricViolet)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnytimeThisMonthCard(
+    items: List<FlexiblePendingItem>,
+    onMarkLogged: (FlexiblePendingItem) -> Unit
+) {
+    ObsidianSurfaceCard(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(14.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (totals?.hasProjected == true) {
-                Icon(
-                    imageVector = Icons.Rounded.Repeat,
-                    contentDescription = "Projected recurring",
-                    tint = ObsidianColors.ElectricViolet,
-                    modifier = Modifier.size(10.dp)
-                )
-            } else {
-                Spacer(modifier = Modifier.size(10.dp))
-            }
+            Text(
+                text = "Anytime This Month",
+                style = MaterialTheme.typography.titleSmall,
+                color = ObsidianColors.TextPrimary
+            )
+            Text(
+                text = "Flexible",
+                style = MaterialTheme.typography.labelSmall,
+                color = ObsidianColors.ElectricViolet
+            )
+        }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                if (isToday) {
-                    Box(
-                        modifier = Modifier
-                            .size(4.dp)
-                            .clip(CircleShape)
-                            .background(ObsidianColors.EmeraldPrimary)
-                    )
-                }
-                Text(
-                    text = day.dayOfMonth.toString(),
-                    style = MonoStyle.copy(
-                        fontSize = 11.sp,
-                        fontWeight = if (isToday || isSelected) FontWeight.Bold else FontWeight.Medium
-                    ),
-                    color = if (isToday || isSelected) {
-                        ObsidianColors.EmeraldBright
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items.forEach { flexItem ->
+                val rule = flexItem.rule
+                val isIncome = rule.type.equals("income", ignoreCase = true)
+                val title = rule.description?.takeIf { it.isNotBlank() }
+                    ?: rule.categories?.name
+                    ?: "Flexible Rule"
+                val accent = if (isIncome) ObsidianColors.EmeraldPrimary else ObsidianColors.Danger
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(ObsidianColors.JadeElevated)
+                        .border(1.dp, ObsidianColors.Hairline, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = ObsidianColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = FinanceMath.formatPhpCurrency(rule.amount),
+                            style = MonoStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
+                            color = accent,
+                            maxLines = 1
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.width(8.dp))
+
+                    if (flexItem.isSettledThisMonth) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = ObsidianColors.EmeraldPrimary.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, ObsidianColors.EmeraldPrimary.copy(alpha = 0.4f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = null,
+                                    tint = ObsidianColors.EmeraldBright,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Logged",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = ObsidianColors.EmeraldBright
+                                )
+                            }
+                        }
                     } else {
-                        ObsidianColors.TextPrimary
-                    },
-                    maxLines = 1
-                )
-            }
-        }
-
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            if (totals != null && totals.totalIncome > 0.0) {
-                DayAmountPill(
-                    prefix = "+",
-                    amount = totals.totalIncome,
-                    tint = ObsidianColors.EmeraldPrimary
-                )
-            }
-            if (totals != null && totals.totalExpense > 0.0) {
-                DayAmountPill(
-                    prefix = "-",
-                    amount = totals.totalExpense,
-                    tint = ObsidianColors.Danger
-                )
+                        OutlinedButton(
+                            onClick = { onMarkLogged(flexItem) },
+                            modifier = Modifier.defaultMinSize(minHeight = 40.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, accent.copy(alpha = 0.5f)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = accent.copy(alpha = 0.14f),
+                                contentColor = accent
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = if (isIncome) "Mark Received" else "Mark Paid",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun DayAmountPill(
-    prefix: String,
-    amount: Double,
-    tint: Color
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(4.dp))
-            .background(tint.copy(alpha = 0.16f))
-            .padding(horizontal = 3.dp, vertical = 1.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(4.dp)
-                .clip(CircleShape)
-                .background(tint)
-        )
-        Text(
-            text = "$prefix${FinanceMath.formatPhpCurrency(amount, compact = true)}",
-            style = MonoStyle.copy(fontSize = 8.5.sp, lineHeight = 10.sp),
-            color = tint,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-@Composable
-private fun DayDetailSheetContent(
+private fun DailyAgendaCard(
     dateStr: String,
+    isToday: Boolean,
+    isSelected: Boolean,
     dayIncome: List<Income>,
     dayExpenses: List<Expense>,
-    onClose: () -> Unit,
     onAddExpense: () -> Unit,
     onAddIncome: () -> Unit,
     onDeleteIncome: (Income) -> Unit,
@@ -555,228 +792,183 @@ private fun DayDetailSheetContent(
     val totalExpense = remember(dayExpenses) { dayExpenses.sumOf { it.amount } }
     val net = totalIncome - totalExpense
 
-    val titleDate = remember(dateStr) {
-        FinanceMath.formatDateDisplay(dateStr, "MMM d, yyyy").ifEmpty { dateStr }
-    }
-    val weekdayText = remember(dateStr) {
-        FinanceMath.formatDateDisplay(dateStr, "EEEE")
+    val fullDateTitle = remember(dateStr) {
+        FinanceMath.formatDateDisplay(dateStr, "EEEE, MMM d, yyyy").ifEmpty { dateStr }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(horizontal = 16.dp)
-            .padding(bottom = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+    val containerColor = if (isSelected) {
+        ObsidianColors.JadeElevated
+    } else {
+        ObsidianColors.JadeSurface
+    }
+    val borderColor = if (isSelected) {
+        ObsidianColors.EmeraldPrimary
+    } else {
+        ObsidianColors.Hairline
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = containerColor,
+        border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderColor)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = titleDate,
-                    style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
-                    color = ObsidianColors.TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (weekdayText.isNotEmpty()) {
+            // Card Header: Full Date + Net Summary
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     Text(
-                        text = weekdayText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ObsidianColors.TextSecondary,
+                        text = fullDateTitle,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = ObsidianColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (isToday) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = ObsidianColors.EmeraldPrimary.copy(alpha = 0.18f)
+                        ) {
+                            Text(
+                                text = "Today",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = ObsidianColors.EmeraldBright,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
+                if (dayIncome.isNotEmpty() || dayExpenses.isNotEmpty()) {
+                    Text(
+                        text = "${if (net >= 0.0) "+" else ""}${FinanceMath.formatPhpCurrency(net)}",
+                        style = MonoStyle.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold),
+                        color = if (net >= 0.0) ObsidianColors.EmeraldBright else ObsidianColors.Danger,
                         maxLines = 1
                     )
                 }
             }
-            IconButton(
-                onClick = onClose,
-                modifier = Modifier.size(48.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "Close",
-                    tint = ObsidianColors.TextSecondary
-                )
-            }
-        }
 
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(ObsidianColors.JadeSurface)
-                .border(1.dp, ObsidianColors.Hairline, RoundedCornerShape(14.dp))
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            SummaryMetricRow(
-                label = "Income",
-                value = "+${FinanceMath.formatPhpCurrency(totalIncome)}",
-                color = ObsidianColors.EmeraldPrimary
-            )
-            SummaryMetricRow(
-                label = "Expenses",
-                value = "-${FinanceMath.formatPhpCurrency(totalExpense)}",
-                color = ObsidianColors.Danger
-            )
+            if (totalIncome > 0.0 && totalExpense > 0.0) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "In +${FinanceMath.formatPhpCurrency(totalIncome)}",
+                        style = MonoStyle.copy(fontSize = 12.sp),
+                        color = ObsidianColors.EmeraldPrimary
+                    )
+                    Text(
+                        text = "Out -${FinanceMath.formatPhpCurrency(totalExpense)}",
+                        style = MonoStyle.copy(fontSize = 12.sp),
+                        color = ObsidianColors.Danger
+                    )
+                }
+            }
+
             HorizontalDivider(color = ObsidianColors.Hairline)
-            SummaryMetricRow(
-                label = "Net",
-                value = "${if (net >= 0.0) "+" else ""}${FinanceMath.formatPhpCurrency(net)}",
-                color = if (net >= 0.0) ObsidianColors.EmeraldBright else ObsidianColors.Danger,
-                bold = true
-            )
-        }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            QuickActionButton(
-                label = "Add Expense",
-                tint = ObsidianColors.Danger,
-                onClick = onAddExpense,
-                modifier = Modifier.weight(1f)
-            )
-            QuickActionButton(
-                label = "Add Income",
-                tint = ObsidianColors.EmeraldPrimary,
-                onClick = onAddIncome,
-                modifier = Modifier.weight(1f)
-            )
-        }
-
-        Text(
-            text = "Transactions",
-            style = MaterialTheme.typography.titleSmall,
-            color = ObsidianColors.TextSecondary
-        )
-
-        if (dayIncome.isEmpty() && dayExpenses.isEmpty()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(ObsidianColors.JadeSurface)
-                    .border(1.dp, ObsidianColors.Hairline, RoundedCornerShape(14.dp))
-                    .padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.CalendarToday,
-                    contentDescription = null,
-                    tint = ObsidianColors.TextMuted,
-                    modifier = Modifier.size(20.dp)
-                )
+            if (dayIncome.isEmpty() && dayExpenses.isEmpty()) {
                 Text(
-                    text = "No transactions on this date.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = ObsidianColors.TextSecondary
+                    text = "No transactions recorded on this date.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ObsidianColors.TextMuted
                 )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    dayIncome.forEach { inc ->
+                        AgendaTransactionRow(
+                            title = inc.description?.takeIf { it.isNotBlank() } ?: "Income",
+                            categoryName = null,
+                            categoryIcon = null,
+                            expenseClass = null,
+                            isIncome = true,
+                            isProjected = inc.isProjected,
+                            amountText = "+${FinanceMath.formatPhpCurrency(inc.amount)}",
+                            onDelete = if (inc.isProjected) null else ({ onDeleteIncome(inc) })
+                        )
+                    }
+                    dayExpenses.forEach { exp ->
+                        val catName = exp.categories?.name?.takeIf { it.isNotBlank() }
+                        val resolvedClass = FinanceMath.resolveExpenseClass(exp.expenseClass, catName)
+                        AgendaTransactionRow(
+                            title = exp.description?.takeIf { it.isNotBlank() }
+                                ?: catName
+                                ?: "Expense",
+                            categoryName = catName,
+                            categoryIcon = exp.categories?.icon,
+                            expenseClass = resolvedClass,
+                            isIncome = false,
+                            isProjected = exp.isProjected,
+                            amountText = "-${FinanceMath.formatPhpCurrency(exp.amount)}",
+                            onDelete = if (exp.isProjected) null else ({ onDeleteExpense(exp) })
+                        )
+                    }
+                }
             }
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 60.dp)
-                    .height(260.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(
-                    items = dayIncome,
-                    key = { "inc-${it.id}" }
-                ) { inc ->
-                    DayTransactionRow(
-                        title = inc.description?.takeIf { it.isNotBlank() } ?: "Income",
-                        subtitle = null,
-                        emoji = null,
-                        isIncome = true,
-                        isProjected = inc.isProjected,
-                        amountText = "+${FinanceMath.formatPhpCurrency(inc.amount)}",
-                        onDelete = if (inc.isProjected) null else ({ onDeleteIncome(inc) })
-                    )
-                }
-
-                items(
-                    items = dayExpenses,
-                    key = { "exp-${it.id}" }
-                ) { exp ->
-                    val subtitle = exp.categories?.name?.takeIf { it.isNotBlank() }
-
-                    DayTransactionRow(
-                        title = exp.description?.takeIf { it.isNotBlank() }
-                            ?: exp.categories?.name
-                            ?: "Expense",
-                        subtitle = subtitle,
-                        emoji = if (exp.isProjected) null else exp.categories?.icon,
-                        isIncome = false,
-                        isProjected = exp.isProjected,
-                        amountText = "-${FinanceMath.formatPhpCurrency(exp.amount)}",
-                        onDelete = if (exp.isProjected) null else ({ onDeleteExpense(exp) })
-                    )
-                }
+                QuickActionButton(
+                    label = "Expense",
+                    tint = ObsidianColors.Danger,
+                    onClick = onAddExpense,
+                    modifier = Modifier.weight(1f)
+                )
+                QuickActionButton(
+                    label = "Income",
+                    tint = ObsidianColors.EmeraldPrimary,
+                    onClick = onAddIncome,
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SummaryMetricRow(
-    label: String,
-    value: String,
-    color: Color,
-    bold: Boolean = false
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = label,
-            style = if (bold) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium,
-            color = if (bold) ObsidianColors.TextPrimary else ObsidianColors.TextSecondary
-        )
-        Text(
-            text = value,
-            style = MonoStyle.copy(
-                fontWeight = if (bold) FontWeight.Bold else FontWeight.SemiBold
-            ),
-            color = color,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-@Composable
-private fun DayTransactionRow(
+private fun AgendaTransactionRow(
     title: String,
-    subtitle: String?,
-    emoji: String?,
+    categoryName: String?,
+    categoryIcon: String?,
+    expenseClass: String?,
     isIncome: Boolean,
     isProjected: Boolean,
     amountText: String,
     onDelete: (() -> Unit)?
 ) {
     val accent = if (isIncome) ObsidianColors.EmeraldPrimary else ObsidianColors.Danger
+    val isEssential = expenseClass == FinanceMath.EXPENSE_CLASS_ESSENTIAL
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .background(ObsidianColors.JadeSurface)
+            .background(ObsidianColors.ObsidianCanvas.copy(alpha = 0.55f))
             .border(
                 width = 1.dp,
                 color = if (isProjected) ObsidianColors.ElectricViolet.copy(alpha = 0.35f) else ObsidianColors.Hairline,
                 shape = RoundedCornerShape(12.dp)
             )
-            .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+            .padding(start = 10.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
@@ -799,21 +991,17 @@ private fun DayTransactionRow(
                     tint = ObsidianColors.ElectricViolet,
                     modifier = Modifier.size(18.dp)
                 )
-                !emoji.isNullOrBlank() -> Text(
-                    text = emoji,
-                    fontSize = 16.sp
-                )
                 isIncome -> Icon(
                     imageVector = Icons.Rounded.TrendingUp,
                     contentDescription = null,
                     tint = accent,
                     modifier = Modifier.size(18.dp)
                 )
-                else -> Icon(
-                    imageVector = Icons.Rounded.ReceiptLong,
-                    contentDescription = null,
+                else -> CategoryIcon(
+                    categoryName = categoryName,
+                    storedIcon = categoryIcon,
                     tint = accent,
-                    modifier = Modifier.size(18.dp)
+                    size = 18.dp
                 )
             }
         }
@@ -822,7 +1010,7 @@ private fun DayTransactionRow(
 
         Column(
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(3.dp)
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Text(
                 text = title,
@@ -831,20 +1019,40 @@ private fun DayTransactionRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                if (!subtitle.isNullOrBlank()) {
+                if (!categoryName.isNullOrBlank()) {
                     Text(
-                        text = subtitle,
+                        text = categoryName,
                         style = MaterialTheme.typography.labelSmall,
                         color = ObsidianColors.TextMuted,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
+
+                if (!isIncome && expenseClass != null) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = if (isEssential) {
+                            ObsidianColors.EmeraldPrimary.copy(alpha = 0.14f)
+                        } else {
+                            ObsidianColors.Warning.copy(alpha = 0.14f)
+                        }
+                    ) {
+                        Text(
+                            text = if (isEssential) "Essential" else "Wants",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (isEssential) ObsidianColors.EmeraldBright else ObsidianColors.Warning,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            maxLines = 1
+                        )
+                    }
+                }
+
                 if (isProjected) {
                     Surface(
                         color = ObsidianColors.ElectricViolet.copy(alpha = 0.18f),
@@ -862,7 +1070,7 @@ private fun DayTransactionRow(
                                 modifier = Modifier.size(10.dp)
                             )
                             Text(
-                                text = "Recurring",
+                                text = "Scheduled",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = ObsidianColors.ElectricViolet,
                                 maxLines = 1
@@ -877,7 +1085,7 @@ private fun DayTransactionRow(
 
         Text(
             text = amountText,
-            style = MonoStyle.copy(fontWeight = FontWeight.SemiBold),
+            style = MonoStyle.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
             color = accent,
             maxLines = 1
         )
@@ -885,13 +1093,13 @@ private fun DayTransactionRow(
         if (onDelete != null) {
             IconButton(
                 onClick = onDelete,
-                modifier = Modifier.size(48.dp)
+                modifier = Modifier.size(44.dp)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.DeleteOutline,
                     contentDescription = "Delete $title",
                     tint = ObsidianColors.Danger,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(19.dp)
                 )
             }
         } else {

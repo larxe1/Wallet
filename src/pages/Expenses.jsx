@@ -9,17 +9,19 @@ import {
   Trash2,
   Receipt,
   ArrowUpDown,
-  TrendingDown,
-  Layers,
-  RotateCcw
+  ShieldCheck,
+  Sparkles,
+  RotateCcw,
 } from 'lucide-react';
 import { format, addMonths } from 'date-fns';
 import { useExpenses } from '../hooks/useExpenses';
+import { useRecurring } from '../hooks/useRecurring';
 import { useWallets } from '../hooks/useWallets';
 import { useCategories } from '../hooks/useCategories';
 import { usePaymentMethods } from '../hooks/usePaymentMethods';
 import { useFeedback } from '../context/FeedbackContext';
 import { formatCurrency, parseLocalDate, formatDate } from '../utils/format';
+import { resolveExpenseClass } from '../utils/budgetMath';
 import {
   LEDGER_START_MONTH,
   LEDGER_START_YEAR,
@@ -34,7 +36,7 @@ const Expenses = () => {
   const currentDate = new Date();
   const initialPeriod = clampToLedgerStart(
     currentDate.getMonth(),
-    currentDate.getFullYear()
+    currentDate.getFullYear(),
   );
   const [searchParams, setSearchParams] = useSearchParams();
   const urlQuery = searchParams.get('q') || '';
@@ -54,8 +56,9 @@ const Expenses = () => {
     deleteExpense,
     addExpense,
     addMultipleExpenses,
-    updateExpense
+    updateExpense,
   } = useExpenses(selectedMonth, selectedYear);
+  const { recurring } = useRecurring();
   const { wallets } = useWallets();
   const { categories } = useCategories();
   const { paymentMethods } = usePaymentMethods();
@@ -77,6 +80,20 @@ const Expenses = () => {
     return map;
   }, [paymentMethods]);
 
+  const variableBills = useMemo(
+    () =>
+      (recurring || []).filter(
+        (r) => r.is_active !== false && r.type === 'expense' && r.is_variable_bill,
+      ),
+    [recurring],
+  );
+
+  const variableBillMap = useMemo(() => {
+    const map = new Map();
+    (recurring || []).forEach((r) => map.set(r.id, r));
+    return map;
+  }, [recurring]);
+
   const handleEdit = (expense) => {
     setEditingExpense(expense);
     setIsFormOpen(true);
@@ -90,7 +107,7 @@ const Expenses = () => {
       message: `Remove "${label}" (${formatCurrency(expense.amount)})? This action cannot be undone.`,
       confirmText: 'Delete',
       cancelText: 'Cancel',
-      variant: 'danger'
+      variant: 'danger',
     });
     if (!confirmed) return;
 
@@ -125,7 +142,7 @@ const Expenses = () => {
   const hasActiveFilters = Boolean(
     selectedCategoryIds.size > 0 ||
       selectedPaymentMethodIds.size > 0 ||
-      searchQuery.trim()
+      searchQuery.trim(),
   );
 
   const filteredExpenses = useMemo(() => {
@@ -147,7 +164,7 @@ const Expenses = () => {
         cat?.name,
         method?.label,
         String(e.amount),
-        formatCurrency(e.amount)
+        formatCurrency(e.amount),
       ]
         .filter(Boolean)
         .join(' ')
@@ -176,16 +193,26 @@ const Expenses = () => {
     searchQuery,
     sortOrder,
     categoryMap,
-    paymentMethodMap
+    paymentMethodMap,
   ]);
 
-  const totalAmount = useMemo(
-    () => filteredExpenses.reduce((sum, e) => sum + Number(e.amount || 0), 0),
-    [filteredExpenses]
-  );
-
-  const averageAmount =
-    filteredExpenses.length > 0 ? totalAmount / filteredExpenses.length : 0;
+  const { totalAmount, essentialTotal, wantsTotal } = useMemo(() => {
+    let total = 0;
+    let essential = 0;
+    let wants = 0;
+    filteredExpenses.forEach((e) => {
+      const amt = Number(e.amount || 0);
+      total += amt;
+      const cat = categoryMap.get(e.category_id);
+      const cls = resolveExpenseClass(e.expense_class, cat?.name || e.categories?.name);
+      if (cls === 'essential') {
+        essential += amt;
+      } else {
+        wants += amt;
+      }
+    });
+    return { totalAmount: total, essentialTotal: essential, wantsTotal: wants };
+  }, [filteredExpenses, categoryMap]);
 
   return (
     <div className="expenses-page">
@@ -219,7 +246,9 @@ const Expenses = () => {
       <section className="exp-kpi-strip" aria-label="Expense summary">
         <div className="exp-kpi-card">
           <div className="exp-kpi-top">
-            <span className="exp-kpi-label">Filtered Total</span>
+            <span className="exp-kpi-label">
+              {hasActiveFilters ? 'Matching Total' : 'Total Spent'}
+            </span>
             <span className="exp-kpi-icon exp-kpi-icon--danger" aria-hidden="true">
               <Receipt size={16} />
             </span>
@@ -231,27 +260,22 @@ const Expenses = () => {
 
         <div className="exp-kpi-card">
           <div className="exp-kpi-top">
-            <span className="exp-kpi-label">Entry Count</span>
+            <span className="exp-kpi-label">Essential</span>
             <span className="exp-kpi-icon exp-kpi-icon--emerald" aria-hidden="true">
-              <Layers size={16} />
+              <ShieldCheck size={16} />
             </span>
           </div>
-          <div className="exp-kpi-value">
-            {filteredExpenses.length}
-            {hasActiveFilters && expenses.length !== filteredExpenses.length && (
-              <span className="exp-kpi-sub"> of {expenses.length}</span>
-            )}
-          </div>
+          <div className="exp-kpi-value">{formatCurrency(essentialTotal)}</div>
         </div>
 
         <div className="exp-kpi-card">
           <div className="exp-kpi-top">
-            <span className="exp-kpi-label">Avg Spend</span>
+            <span className="exp-kpi-label">Wants</span>
             <span className="exp-kpi-icon exp-kpi-icon--violet" aria-hidden="true">
-              <TrendingDown size={16} />
+              <Sparkles size={16} />
             </span>
           </div>
-          <div className="exp-kpi-value">{formatCurrency(averageAmount)}</div>
+          <div className="exp-kpi-value">{formatCurrency(wantsTotal)}</div>
         </div>
       </section>
 
@@ -373,6 +397,13 @@ const Expenses = () => {
                 {filteredExpenses.map((expense, idx) => {
                   const cat = categoryMap.get(expense.category_id);
                   const method = paymentMethodMap.get(expense.payment_method_id);
+                  const expClass = resolveExpenseClass(
+                    expense.expense_class,
+                    cat?.name || expense.categories?.name,
+                  );
+                  const linkedBill = expense.variable_bill_id
+                    ? variableBillMap.get(expense.variable_bill_id)
+                    : null;
 
                   return (
                     <motion.tr
@@ -382,16 +413,34 @@ const Expenses = () => {
                       transition={{
                         duration: 0.2,
                         delay: Math.min(idx * 0.02, 0.2),
-                        ease: [0.16, 1, 0.3, 1]
+                        ease: [0.16, 1, 0.3, 1],
                       }}
                     >
                       <td className="exp-date-cell">
                         {formatDate(expense.expense_date, 'MMM dd, yyyy')}
                       </td>
                       <td className="exp-desc-cell">
-                        {expense.description || (
-                          <span className="exp-muted-text">No description</span>
-                        )}
+                        <div className="exp-desc-wrap">
+                          <span>
+                            {expense.description || (
+                              <span className="exp-muted-text">No description</span>
+                            )}
+                          </span>
+                          <div className="exp-tag-row">
+                            <span
+                              className={`exp-class-pill ${
+                                expClass === 'essential' ? 'is-essential' : 'is-wants'
+                              }`}
+                            >
+                              {expClass === 'essential' ? 'Essential' : 'Wants'}
+                            </span>
+                            {linkedBill && (
+                              <span className="exp-bill-pill">
+                                {linkedBill.description || 'Variable Bill'}
+                              </span>
+                            )}
+                          </div>
+                        </div>
                       </td>
                       <td>
                         {cat ? (
@@ -449,8 +498,7 @@ const Expenses = () => {
               <tfoot>
                 <tr>
                   <td colSpan={4} className="exp-total-label">
-                    Total ({filteredExpenses.length}{' '}
-                    {filteredExpenses.length === 1 ? 'entry' : 'entries'})
+                    Total
                   </td>
                   <td className="exp-col-right exp-total-value">
                     {formatCurrency(totalAmount)}
@@ -465,6 +513,10 @@ const Expenses = () => {
             {filteredExpenses.map((expense, idx) => {
               const cat = categoryMap.get(expense.category_id);
               const method = paymentMethodMap.get(expense.payment_method_id);
+              const expClass = resolveExpenseClass(
+                expense.expense_class,
+                cat?.name || expense.categories?.name,
+              );
 
               return (
                 <motion.article
@@ -475,7 +527,7 @@ const Expenses = () => {
                   transition={{
                     duration: 0.2,
                     delay: Math.min(idx * 0.02, 0.2),
-                    ease: [0.16, 1, 0.3, 1]
+                    ease: [0.16, 1, 0.3, 1],
                   }}
                 >
                   <div className="exp-mobile-top">
@@ -487,16 +539,23 @@ const Expenses = () => {
                     <div className="exp-mobile-amount">{formatCurrency(expense.amount)}</div>
                   </div>
 
-                  {cat && (
-                    <div className="exp-mobile-meta">
+                  <div className="exp-mobile-meta">
+                    {cat && (
                       <span className="exp-category-pill">
                         <span className="exp-category-emoji" aria-hidden="true">
                           {cat.icon}
                         </span>
                         <span>{cat.name}</span>
                       </span>
-                    </div>
-                  )}
+                    )}
+                    <span
+                      className={`exp-class-pill ${
+                        expClass === 'essential' ? 'is-essential' : 'is-wants'
+                      }`}
+                    >
+                      {expClass === 'essential' ? 'Essential' : 'Wants'}
+                    </span>
+                  </div>
 
                   <div className="exp-mobile-bottom">
                     <div className="exp-mobile-sub">
@@ -532,10 +591,7 @@ const Expenses = () => {
             })}
 
             <div className="exp-mobile-total">
-              <span>
-                Total ({filteredExpenses.length}{' '}
-                {filteredExpenses.length === 1 ? 'entry' : 'entries'})
-              </span>
+              <span>Total</span>
               <span className="exp-mobile-total-val">{formatCurrency(totalAmount)}</span>
             </div>
           </div>
@@ -565,7 +621,7 @@ const Expenses = () => {
               expensesToCreate.push({
                 ...expenseData,
                 description: `${expenseData.description} (Installment ${i + 1}/${installment_months})`,
-                expense_date: installmentDate
+                expense_date: installmentDate,
               });
             }
 
@@ -589,6 +645,7 @@ const Expenses = () => {
         wallets={wallets}
         categories={categories}
         paymentMethods={paymentMethods}
+        variableBills={variableBills}
       />
     </div>
   );

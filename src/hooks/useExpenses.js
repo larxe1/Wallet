@@ -2,6 +2,32 @@ import { useState, useEffect } from 'react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import { format } from 'date-fns';
+import {
+  isSchemaMissingError,
+  MIGRATION_REQUIRED_ERROR,
+  resolveExpenseClass,
+} from '../utils/budgetMath';
+
+const EXPENSE_SELECT = `
+  *,
+  wallets(name, color),
+  categories(name, icon),
+  payment_methods(label, type)
+`;
+
+function normalizeExpenseRow(row) {
+  if (!row) return row;
+  return {
+    ...row,
+    expense_class: resolveExpenseClass(row.expense_class, row.categories?.name),
+    variable_bill_id: row.variable_bill_id ?? null,
+  };
+}
+
+function stripV2ExpenseFields(payload) {
+  const { expense_class: _ec, variable_bill_id: _vb, ...legacy } = payload;
+  return legacy;
+}
 
 export const useExpenses = (month, year) => {
   const { user } = useAuth();
@@ -16,12 +42,7 @@ export const useExpenses = (month, year) => {
     try {
       let query = supabase
         .from('expenses')
-        .select(`
-          *,
-          wallets(name, color),
-          categories(name, icon),
-          payment_methods(label, type)
-        `)
+        .select(EXPENSE_SELECT)
         .eq('user_id', user.id);
 
       if (filters.walletId) {
@@ -42,15 +63,17 @@ export const useExpenses = (month, year) => {
       if (filters.year && filters.month) {
         const start = new Date(filters.year, filters.month - 1, 1);
         const end = new Date(filters.year, filters.month, 0);
-        query = query.gte('expense_date', format(start, 'yyyy-MM-dd')).lte('expense_date', format(end, 'yyyy-MM-dd'));
+        query = query
+          .gte('expense_date', format(start, 'yyyy-MM-dd'))
+          .lte('expense_date', format(end, 'yyyy-MM-dd'));
       }
 
       query = query.order('expense_date', { ascending: false });
 
       const { data: expenses, error: err } = await query;
-        
+
       if (err) throw err;
-      setData(expenses || []);
+      setData((expenses || []).map(normalizeExpenseRow));
     } catch (err) {
       setError(err.message);
     } finally {
@@ -68,29 +91,40 @@ export const useExpenses = (month, year) => {
 
   const addExpense = async (expense) => {
     setLoading(true);
+    setError(null);
     try {
       const payload = {
         ...expense,
         user_id: user.id,
         expense_date: expense.expense_date || format(new Date(), 'yyyy-MM-dd'),
       };
-      const { data: newExp, error: err } = await supabase
+      let { data: newExp, error: err } = await supabase
         .from('expenses')
         .insert([payload])
-        .select(`
-          *,
-          wallets(name, color),
-          categories(name, icon),
-          payment_methods(label, type)
-        `)
+        .select(EXPENSE_SELECT)
         .single();
-        
+
+      if (err && isSchemaMissingError(err)) {
+        if (payload.variable_bill_id) {
+          throw new Error(MIGRATION_REQUIRED_ERROR);
+        }
+        const retry = await supabase
+          .from('expenses')
+          .insert([stripV2ExpenseFields(payload)])
+          .select(EXPENSE_SELECT)
+          .single();
+        newExp = retry.data;
+        err = retry.error;
+      }
+
       if (err) throw err;
-      setData([newExp, ...data]);
-      return { data: newExp, error: null };
+      const normalized = normalizeExpenseRow(newExp);
+      setData((prev) => [normalized, ...prev]);
+      return { data: normalized, error: null };
     } catch (err) {
-      setError(err.message);
-      return { data: null, error: err.message };
+      const msg = isSchemaMissingError(err) ? MIGRATION_REQUIRED_ERROR : err.message;
+      setError(msg);
+      return { data: null, error: msg };
     } finally {
       setLoading(false);
     }
@@ -98,29 +132,39 @@ export const useExpenses = (month, year) => {
 
   const addMultipleExpenses = async (expensesArray) => {
     setLoading(true);
+    setError(null);
     try {
-      const payloads = expensesArray.map(exp => ({
+      const payloads = expensesArray.map((exp) => ({
         ...exp,
         user_id: user.id,
         expense_date: exp.expense_date || format(new Date(), 'yyyy-MM-dd'),
       }));
-      
-      const { data: newExps, error: err } = await supabase
+
+      let { data: newExps, error: err } = await supabase
         .from('expenses')
         .insert(payloads)
-        .select(`
-          *,
-          wallets(name, color),
-          categories(name, icon),
-          payment_methods(label, type)
-        `);
-        
+        .select(EXPENSE_SELECT);
+
+      if (err && isSchemaMissingError(err)) {
+        if (payloads.some((p) => p.variable_bill_id)) {
+          throw new Error(MIGRATION_REQUIRED_ERROR);
+        }
+        const retry = await supabase
+          .from('expenses')
+          .insert(payloads.map(stripV2ExpenseFields))
+          .select(EXPENSE_SELECT);
+        newExps = retry.data;
+        err = retry.error;
+      }
+
       if (err) throw err;
-      setData([...(newExps || []), ...data]);
-      return { data: newExps, error: null };
+      const normalized = (newExps || []).map(normalizeExpenseRow);
+      setData((prev) => [...normalized, ...prev]);
+      return { data: normalized, error: null };
     } catch (err) {
-      setError(err.message);
-      return { data: null, error: err.message };
+      const msg = isSchemaMissingError(err) ? MIGRATION_REQUIRED_ERROR : err.message;
+      setError(msg);
+      return { data: null, error: msg };
     } finally {
       setLoading(false);
     }
@@ -128,26 +172,39 @@ export const useExpenses = (month, year) => {
 
   const updateExpense = async (id, updates) => {
     setLoading(true);
+    setError(null);
     try {
-      const { data: updated, error: err } = await supabase
+      let { data: updated, error: err } = await supabase
         .from('expenses')
         .update(updates)
         .eq('id', id)
         .eq('user_id', user.id)
-        .select(`
-          *,
-          wallets(name, color),
-          categories(name, icon),
-          payment_methods(label, type)
-        `)
+        .select(EXPENSE_SELECT)
         .single();
-        
+
+      if (err && isSchemaMissingError(err)) {
+        if (updates.variable_bill_id) {
+          throw new Error(MIGRATION_REQUIRED_ERROR);
+        }
+        const retry = await supabase
+          .from('expenses')
+          .update(stripV2ExpenseFields(updates))
+          .eq('id', id)
+          .eq('user_id', user.id)
+          .select(EXPENSE_SELECT)
+          .single();
+        updated = retry.data;
+        err = retry.error;
+      }
+
       if (err) throw err;
-      setData(data.map(e => e.id === id ? updated : e));
-      return { data: updated, error: null };
+      const normalized = normalizeExpenseRow(updated);
+      setData((prev) => prev.map((e) => (e.id === id ? normalized : e)));
+      return { data: normalized, error: null };
     } catch (err) {
-      setError(err.message);
-      return { data: null, error: err.message };
+      const msg = isSchemaMissingError(err) ? MIGRATION_REQUIRED_ERROR : err.message;
+      setError(msg);
+      return { data: null, error: msg };
     } finally {
       setLoading(false);
     }
@@ -155,15 +212,16 @@ export const useExpenses = (month, year) => {
 
   const deleteExpense = async (id) => {
     setLoading(true);
+    setError(null);
     try {
       const { error: err } = await supabase
         .from('expenses')
         .delete()
         .eq('id', id)
         .eq('user_id', user.id);
-        
+
       if (err) throw err;
-      setData(data.filter(e => e.id !== id));
+      setData((prev) => prev.filter((e) => e.id !== id));
       return { error: null };
     } catch (err) {
       setError(err.message);
@@ -173,5 +231,15 @@ export const useExpenses = (month, year) => {
     }
   };
 
-  return { data, expenses: data, loading, error, fetchExpenses, addExpense, addMultipleExpenses, updateExpense, deleteExpense };
+  return {
+    data,
+    expenses: data,
+    loading,
+    error,
+    fetchExpenses,
+    addExpense,
+    addMultipleExpenses,
+    updateExpense,
+    deleteExpense,
+  };
 };

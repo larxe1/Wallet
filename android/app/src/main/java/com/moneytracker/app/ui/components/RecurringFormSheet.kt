@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,17 +26,19 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Calculate
-import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DateRange
-import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDefaults
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -43,6 +47,9 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -52,7 +59,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -74,10 +81,68 @@ import com.moneytracker.app.ui.theme.MonoStyle
 import com.moneytracker.app.ui.theme.ObsidianColors
 import java.time.Instant
 import java.time.LocalDate
+import java.time.YearMonth
 import java.time.ZoneOffset
 import java.util.Locale
+import kotlin.math.min
+import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class)
+private val RECURRING_FREQUENCIES = listOf(
+    "monthly" to "Monthly",
+    "flexible_monthly" to "Flexible Monthly",
+    "interval" to "Every X Days",
+    "semi_annual" to "Semi-Annual",
+    "annual" to "Annual"
+)
+
+private fun buildSchedulePreview(
+    frequencyType: String,
+    startDate: String,
+    endOfMonth: Boolean,
+    intervalDaysText: String
+): String {
+    val anchor = FinanceMath.parseLocalDate(startDate) ?: LocalDate.now()
+    val day = anchor.dayOfMonth
+    val ordinal = FinanceMath.getOrdinalDay(day)
+
+    return when (frequencyType) {
+        "flexible_monthly" ->
+            "No fixed day — appears in your Monthly Checklist & Calendar strip for 1-tap logging."
+        "interval" -> {
+            val days = (intervalDaysText.toIntOrNull() ?: 30).coerceAtLeast(1)
+            val unit = if (days == 1) "day" else "days"
+            val formatted = FinanceMath.formatDateDisplay(startDate, "MMM d, yyyy").ifEmpty { startDate }
+            "Posts every $days $unit starting $formatted."
+        }
+        "semi_annual" -> {
+            val secondMonth = anchor.plusMonths(6)
+            val m1 = FinanceMath.formatDateDisplay(anchor.format(FinanceMath.ISO_DATE), "MMM")
+            val m2 = FinanceMath.formatDateDisplay(secondMonth.format(FinanceMath.ISO_DATE), "MMM")
+            if (endOfMonth) {
+                "Posts every 6 months on the last day of $m1 & $m2."
+            } else {
+                "Posts every 6 months on the $ordinal ($m1 & $m2)."
+            }
+        }
+        "annual" -> {
+            val monthName = FinanceMath.formatDateDisplay(anchor.format(FinanceMath.ISO_DATE), "MMM")
+            if (endOfMonth) {
+                "Posts once a year on the last day of $monthName."
+            } else {
+                "Posts once a year on $monthName $day."
+            }
+        }
+        else -> when {
+            endOfMonth -> "Last day of every month (adjusts to 28/29 in Feb and 30 in shorter months)."
+            day == 29 -> "Posts on the 29th — adjusts to Feb 28 in non-leap years."
+            day == 30 -> "Posts on the 30th — adjusts to Feb 28/29 in February."
+            day == 31 -> "Posts on the 31st — adjusts to the last day in shorter months."
+            else -> "Posts on the $ordinal of every month."
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun RecurringFormSheet(
     editingRecurring: RecurringTransaction? = null,
@@ -96,72 +161,108 @@ fun RecurringFormSheet(
         dayOfMonth: Int?,
         startDate: String?,
         intervalDays: Int?,
-        isActive: Boolean
+        isActive: Boolean,
+        expenseClass: String,
+        endOfMonth: Boolean,
+        isVariableBill: Boolean,
+        spilloverWantsPct: Double
     ) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val isEditing = editingRecurring != null
 
-    var type by remember(editingRecurring) {
+    var type by remember(editingRecurring?.id) {
         mutableStateOf(editingRecurring?.type?.lowercase(Locale.US) ?: "expense")
     }
-    var amountText by remember(editingRecurring) {
+    var amountText by remember(editingRecurring?.id) {
         mutableStateOf(
             editingRecurring?.amount?.let { amt ->
                 if (amt % 1.0 == 0.0) amt.toLong().toString() else amt.toString()
             } ?: ""
         )
     }
-    var description by remember(editingRecurring) {
+    var description by remember(editingRecurring?.id) {
         mutableStateOf(editingRecurring?.description.orEmpty())
     }
-    var walletId by remember(editingRecurring, wallets) {
+    var walletId by remember(editingRecurring?.id, wallets) {
         mutableStateOf(
             editingRecurring?.walletId?.takeIf { it.isNotBlank() }
                 ?: FinanceMath.primaryWallet(wallets)?.id.orEmpty()
         )
     }
 
-    LaunchedEffect(wallets) {
-        if (editingRecurring == null && walletId.isBlank() && wallets.isNotEmpty()) {
-            walletId = FinanceMath.primaryWallet(wallets)?.id.orEmpty()
-        }
-    }
-    var categoryId by remember(editingRecurring, categories) {
+    var categoryId by remember(editingRecurring?.id, categories) {
         mutableStateOf(
             editingRecurring?.categoryId
                 ?.takeIf { id -> categories.any { it.id == id } }
                 ?: categories.firstOrNull()?.id.orEmpty()
         )
     }
-    var paymentMethodId by remember(editingRecurring, paymentMethods) {
+    var paymentMethodId by remember(editingRecurring?.id, paymentMethods) {
         mutableStateOf(
             editingRecurring?.paymentMethodId
                 ?.takeIf { id -> paymentMethods.any { it.id == id } }
                 ?: paymentMethods.firstOrNull()?.id.orEmpty()
         )
     }
-    var isActive by remember(editingRecurring) {
-        mutableStateOf(editingRecurring?.isActive ?: true)
-    }
-    var frequencyType by remember(editingRecurring) {
-        mutableStateOf(editingRecurring?.frequencyType?.lowercase(Locale.US) ?: "monthly")
-    }
-    var dayOfMonth by remember(editingRecurring) {
-        mutableIntStateOf((editingRecurring?.dayOfMonth ?: 1).coerceIn(1, 31))
-    }
-    var startDate by remember(editingRecurring) {
+    var expenseClass by remember(editingRecurring?.id) {
+        val catName = editingRecurring?.categories?.name
+            ?: categories.find { it.id == (editingRecurring?.categoryId ?: categories.firstOrNull()?.id) }?.name
         mutableStateOf(
-            editingRecurring?.startDate?.take(10)
-                ?: LocalDate.now().format(FinanceMath.ISO_DATE)
+            if (editingRecurring != null) {
+                FinanceMath.resolveRecurringExpenseClass(editingRecurring)
+            } else {
+                FinanceMath.defaultExpenseClassForCategory(catName)
+            }
         )
     }
-    var intervalDaysText by remember(editingRecurring) {
+    var hasUserOverriddenClass by remember(editingRecurring?.id) { mutableStateOf(false) }
+
+    var isActive by remember(editingRecurring?.id) {
+        mutableStateOf(editingRecurring?.isActive ?: true)
+    }
+    var frequencyType by remember(editingRecurring?.id) {
+        mutableStateOf(editingRecurring?.frequencyType?.lowercase(Locale.US) ?: "monthly")
+    }
+    var startDate by remember(editingRecurring?.id) {
+        val existingStart = editingRecurring?.startDate?.take(10)
+            ?.takeIf { FinanceMath.parseLocalDate(it) != null }
+        val derivedFromDay = editingRecurring?.dayOfMonth?.let { dom ->
+            val now = LocalDate.now()
+            val ym = YearMonth.of(now.year, now.monthValue)
+            ym.atDay(min(dom.coerceAtLeast(1), ym.lengthOfMonth())).format(FinanceMath.ISO_DATE)
+        }
+        mutableStateOf(existingStart ?: derivedFromDay ?: LocalDate.now().format(FinanceMath.ISO_DATE))
+    }
+    var endOfMonth by remember(editingRecurring?.id) {
+        mutableStateOf(editingRecurring?.endOfMonth ?: false)
+    }
+    var isVariableBill by remember(editingRecurring?.id) {
+        mutableStateOf(editingRecurring?.isVariableBill ?: false)
+    }
+    var spilloverWantsPct by remember(editingRecurring?.id) {
+        mutableFloatStateOf((editingRecurring?.spilloverWantsPct ?: 50.0).toFloat().coerceIn(0f, 100f))
+    }
+    var intervalDaysText by remember(editingRecurring?.id) {
         mutableStateOf((editingRecurring?.intervalDays ?: 30).toString())
     }
     var validationError by remember { mutableStateOf<String?>(null) }
 
     var showCalculator by remember { mutableStateOf(false) }
     var showDatePicker by remember { mutableStateOf(false) }
+
+    LaunchedEffect(wallets, categories) {
+        if (!isEditing && walletId.isBlank() && wallets.isNotEmpty()) {
+            walletId = FinanceMath.primaryWallet(wallets)?.id.orEmpty()
+        }
+        if (!isEditing && categoryId.isBlank() && categories.isNotEmpty()) {
+            val firstCat = categories.first()
+            categoryId = firstCat.id
+            if (!hasUserOverriddenClass) {
+                expenseClass = FinanceMath.defaultExpenseClassForCategory(firstCat.name)
+            }
+        }
+    }
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedBorderColor = ObsidianColors.EmeraldPrimary,
@@ -296,15 +397,122 @@ fun RecurringFormSheet(
                 CategoryDropdownField(
                     categories = categories,
                     selectedCategoryId = categoryId,
-                    onSelect = { categoryId = it },
+                    onSelect = { nextCatId ->
+                        categoryId = nextCatId
+                        if (!isEditing) {
+                            val catName = categories.find { it.id == nextCatId }?.name
+                            expenseClass = FinanceMath.defaultExpenseClassForCategory(catName)
+                            hasUserOverriddenClass = false
+                        }
+                    },
                     fieldColors = fieldColors
                 )
+
+                // Essential / Non-Essential toggle
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Budget Type",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = ObsidianColors.TextSecondary
+                    )
+                    ObsidianSegmentedPill(
+                        options = listOf(
+                            FinanceMath.EXPENSE_CLASS_ESSENTIAL to "Essential",
+                            FinanceMath.EXPENSE_CLASS_NON_ESSENTIAL to "Non-Essential"
+                        ),
+                        selected = expenseClass,
+                        onSelect = {
+                            expenseClass = it
+                            hasUserOverriddenClass = true
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
                 PaymentMethodDropdownField(
                     paymentMethods = paymentMethods,
                     selectedId = paymentMethodId,
                     onSelect = { paymentMethodId = it },
                     fieldColors = fieldColors
                 )
+
+                // Variable / Capped Bill toggle + Spillover Split
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(ObsidianColors.JadeSurface)
+                        .border(1.dp, ObsidianColors.Hairline, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { isVariableBill = !isVariableBill },
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Variable / Capped Bill",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = ObsidianColors.TextPrimary
+                            )
+                            Text(
+                                text = "Reserve monthly cap; split leftover when settled",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ObsidianColors.TextSecondary
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = isVariableBill,
+                            onCheckedChange = { isVariableBill = it },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = ObsidianColors.TextOnAccent,
+                                checkedTrackColor = ObsidianColors.ElectricViolet,
+                                uncheckedThumbColor = ObsidianColors.TextSecondary,
+                                uncheckedTrackColor = ObsidianColors.JadeMuted
+                            )
+                        )
+                    }
+
+                    if (isVariableBill) {
+                        val wantsPct = spilloverWantsPct.roundToInt().coerceIn(0, 100)
+                        val emergPct = 100 - wantsPct
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Leftover Split on Settle",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = ObsidianColors.TextSecondary
+                                )
+                                Text(
+                                    text = "$wantsPct% Wants / $emergPct% Emergency",
+                                    style = MonoStyle.copy(fontWeight = FontWeight.SemiBold),
+                                    color = ObsidianColors.EmeraldBright
+                                )
+                            }
+                            Slider(
+                                value = spilloverWantsPct,
+                                onValueChange = { raw ->
+                                    spilloverWantsPct = ((raw / 5f).roundToInt() * 5f).coerceIn(0f, 100f)
+                                },
+                                valueRange = 0f..100f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = ObsidianColors.EmeraldPrimary,
+                                    activeTrackColor = ObsidianColors.EmeraldPrimary,
+                                    inactiveTrackColor = ObsidianColors.JadeMuted
+                                )
+                            )
+                        }
+                    }
+                }
             }
 
             // Active status row
@@ -344,114 +552,180 @@ fun RecurringFormSheet(
                 )
             }
 
-            // Schedule frequency
+            // Schedule frequency (5 options)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = "Schedule Frequency",
                     style = MaterialTheme.typography.labelLarge,
                     color = ObsidianColors.TextSecondary
                 )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(ObsidianColors.JadeSurface)
-                        .border(1.dp, ObsidianColors.Hairline, RoundedCornerShape(14.dp))
-                        .padding(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    SegmentTabButton(
-                        label = "Monthly",
-                        icon = Icons.Rounded.CalendarMonth,
-                        selected = frequencyType == "monthly",
-                        activeColor = ObsidianColors.ElectricViolet,
-                        onClick = { frequencyType = "monthly" },
-                        modifier = Modifier.weight(1f)
-                    )
-                    SegmentTabButton(
-                        label = "Custom Interval",
-                        icon = Icons.Rounded.Repeat,
-                        selected = frequencyType == "interval",
-                        activeColor = ObsidianColors.ElectricViolet,
-                        onClick = {
-                            frequencyType = "interval"
-                            if (startDate.isBlank()) {
-                                startDate = LocalDate.now().format(FinanceMath.ISO_DATE)
-                            }
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
+                    RECURRING_FREQUENCIES.forEach { (key, label) ->
+                        val selected = frequencyType == key
+                        FilterChip(
+                            selected = selected,
+                            onClick = {
+                                frequencyType = key
+                                if (key != "flexible_monthly" && startDate.isBlank()) {
+                                    startDate = LocalDate.now().format(FinanceMath.ISO_DATE)
+                                }
+                            },
+                            label = {
+                                Text(
+                                    text = label,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = ObsidianColors.JadeSurface,
+                                labelColor = ObsidianColors.TextSecondary,
+                                selectedContainerColor = ObsidianColors.ElectricViolet.copy(alpha = 0.2f),
+                                selectedLabelColor = ObsidianColors.TextPrimary
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = selected,
+                                borderColor = ObsidianColors.Hairline,
+                                selectedBorderColor = ObsidianColors.ElectricViolet
+                            ),
+                            modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+                        )
+                    }
                 }
             }
 
-            if (frequencyType == "monthly") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Day of Month (${FinanceMath.getOrdinalDay(dayOfMonth)})",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = ObsidianColors.TextSecondary
-                    )
-                    DayOfMonthGrid(
-                        selectedDay = dayOfMonth,
-                        onSelectDay = { dayOfMonth = it }
-                    )
-                }
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.Top
-                ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+            if (frequencyType != "flexible_monthly") {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.Top
                     ) {
-                        Text(
-                            text = "Start Date",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = ObsidianColors.TextSecondary
-                        )
-                        OutlinedButton(
-                            onClick = { showDatePicker = true },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 56.dp),
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, ObsidianColors.Hairline),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = ObsidianColors.JadeSurface,
-                                contentColor = ObsidianColors.TextPrimary
-                            ),
-                            contentPadding = PaddingValues(horizontal = 12.dp)
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.DateRange,
-                                contentDescription = null,
-                                tint = ObsidianColors.EmeraldPrimary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = FinanceMath.formatDateDisplay(startDate, "MMM d, yyyy").ifEmpty { startDate },
-                                style = MonoStyle,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                text = if (frequencyType == "interval") "Start Date" else "Anchor Date",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ObsidianColors.TextSecondary
+                            )
+                            OutlinedButton(
+                                onClick = { showDatePicker = true },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 56.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, ObsidianColors.Hairline),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = ObsidianColors.JadeSurface,
+                                    contentColor = ObsidianColors.TextPrimary
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DateRange,
+                                    contentDescription = null,
+                                    tint = ObsidianColors.EmeraldPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = FinanceMath.formatDateDisplay(startDate, "MMM d, yyyy").ifEmpty { startDate },
+                                    style = MonoStyle,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        if (frequencyType == "interval") {
+                            OutlinedTextField(
+                                value = intervalDaysText,
+                                onValueChange = {
+                                    intervalDaysText = it.filter { ch -> ch.isDigit() }
+                                    validationError = null
+                                },
+                                label = { Text("Every X Days") },
+                                textStyle = MonoStyle.copy(color = ObsidianColors.TextPrimary),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                colors = fieldColors,
+                                modifier = Modifier.weight(0.85f)
                             )
                         }
                     }
 
-                    OutlinedTextField(
-                        value = intervalDaysText,
-                        onValueChange = {
-                            intervalDaysText = it.filter { ch -> ch.isDigit() }
-                            validationError = null
-                        },
-                        label = { Text("Every X Days") },
-                        textStyle = MonoStyle.copy(color = ObsidianColors.TextPrimary),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        colors = fieldColors,
-                        modifier = Modifier.weight(0.85f)
+                    if (frequencyType in listOf("monthly", "semi_annual", "annual")) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(ObsidianColors.JadeSurface)
+                                .border(1.dp, ObsidianColors.Hairline, RoundedCornerShape(12.dp))
+                                .clickable { endOfMonth = !endOfMonth }
+                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "End of Month",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = ObsidianColors.TextPrimary
+                                )
+                                Text(
+                                    text = "Always post on the last day of the month",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ObsidianColors.TextSecondary
+                                )
+                            }
+                            Switch(
+                                checked = endOfMonth,
+                                onCheckedChange = { endOfMonth = it },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = ObsidianColors.TextOnAccent,
+                                    checkedTrackColor = ObsidianColors.EmeraldPrimary,
+                                    uncheckedThumbColor = ObsidianColors.TextSecondary,
+                                    uncheckedTrackColor = ObsidianColors.JadeMuted
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Derived Schedule Preview Banner
+            val previewText = remember(frequencyType, startDate, endOfMonth, intervalDaysText) {
+                buildSchedulePreview(frequencyType, startDate, endOfMonth, intervalDaysText)
+            }
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = ObsidianColors.ElectricViolet.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, ObsidianColors.ElectricViolet.copy(alpha = 0.3f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Info,
+                        contentDescription = null,
+                        tint = ObsidianColors.ElectricViolet,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = previewText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ObsidianColors.TextPrimary
                     )
                 }
             }
@@ -501,6 +775,8 @@ fun RecurringFormSheet(
                                 validationError = "Interval days must be at least 1."
                             }
                             else -> {
+                                val anchorDay = (FinanceMath.parseLocalDate(startDate) ?: LocalDate.now()).dayOfMonth
+                                val isFixedMonthPattern = frequencyType in listOf("monthly", "semi_annual", "annual")
                                 onSave(
                                     type,
                                     parsedAmount,
@@ -509,10 +785,14 @@ fun RecurringFormSheet(
                                     if (type == "income") null else categoryId.takeIf { it.isNotBlank() },
                                     if (type == "income") null else paymentMethodId.takeIf { it.isNotBlank() },
                                     frequencyType,
-                                    if (frequencyType == "monthly") dayOfMonth else null,
-                                    if (frequencyType == "interval") startDate else null,
+                                    if (isFixedMonthPattern) anchorDay else null,
+                                    if (frequencyType == "flexible_monthly") null else startDate,
                                     if (frequencyType == "interval") parsedInterval else null,
-                                    isActive
+                                    isActive,
+                                    if (type == "income") FinanceMath.EXPENSE_CLASS_ESSENTIAL else expenseClass,
+                                    if (isFixedMonthPattern) endOfMonth else false,
+                                    if (type == "expense") isVariableBill else false,
+                                    if (type == "expense" && isVariableBill) spilloverWantsPct.roundToInt().toDouble() else 50.0
                                 )
                             }
                         }
@@ -546,6 +826,7 @@ fun RecurringFormSheet(
         val datePickerState = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
         DatePickerDialog(
             onDismissRequest = { showDatePicker = false },
+            colors = DatePickerDefaults.colors(containerColor = ObsidianColors.JadeElevated),
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -567,7 +848,21 @@ fun RecurringFormSheet(
                 }
             }
         ) {
-            DatePicker(state = datePickerState)
+            DatePicker(
+                state = datePickerState,
+                colors = DatePickerDefaults.colors(
+                    containerColor = ObsidianColors.JadeElevated,
+                    titleContentColor = ObsidianColors.TextPrimary,
+                    headlineContentColor = ObsidianColors.TextPrimary,
+                    weekdayContentColor = ObsidianColors.TextSecondary,
+                    subheadContentColor = ObsidianColors.TextSecondary,
+                    dayContentColor = ObsidianColors.TextPrimary,
+                    selectedDayContainerColor = ObsidianColors.EmeraldPrimary,
+                    selectedDayContentColor = ObsidianColors.TextOnAccent,
+                    todayDateBorderColor = ObsidianColors.EmeraldPrimary,
+                    todayContentColor = ObsidianColors.EmeraldBright
+                )
+            )
         }
     }
 }
@@ -612,57 +907,6 @@ private fun SegmentTabButton(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-    }
-}
-
-@Composable
-private fun DayOfMonthGrid(
-    selectedDay: Int,
-    onSelectDay: (Int) -> Unit
-) {
-    val rows = remember { (1..31).toList().chunked(7) }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(ObsidianColors.JadeSurface)
-            .border(1.dp, ObsidianColors.Hairline, RoundedCornerShape(12.dp))
-            .padding(8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        rows.forEach { rowDays ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                rowDays.forEach { day ->
-                    val isSelected = day == selectedDay
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = 44.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(
-                                if (isSelected) ObsidianColors.EmeraldPrimary else ObsidianColors.JadeMuted
-                            )
-                            .clickable { onSelectDay(day) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = day.toString(),
-                            style = MonoStyle.copy(
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                            ),
-                            color = if (isSelected) ObsidianColors.TextOnAccent else ObsidianColors.TextPrimary,
-                            maxLines = 1
-                        )
-                    }
-                }
-                repeat(7 - rowDays.size) {
-                    Spacer(modifier = Modifier.weight(1f))
-                }
-            }
-        }
     }
 }
 

@@ -245,6 +245,19 @@
   font-weight: 600;
 }
 
+.ww-inc-date-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: rgba(240, 180, 74, 0.12);
+  border: 1px solid rgba(240, 180, 74, 0.34);
+  color: #f8d48b;
+  font-size: 0.78rem;
+  line-height: 1.4;
+}
+
 @media (max-width: 560px) {
   .ww-inc-panel {
     padding: 20px;

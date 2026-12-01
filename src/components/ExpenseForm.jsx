@@ -1,9 +1,14 @@
 import React, { useState, useEffect, useId } from 'react';
 import { format } from 'date-fns';
 import { motion, AnimatePresence } from 'motion/react';
-import { X, Calculator, Layers } from 'lucide-react';
+import { X, Calculator, Layers, ShieldCheck, Sparkles, AlertTriangle, Gauge } from 'lucide-react';
 import { parseLocalDate } from '../utils/format';
 import { getPrimaryWalletId } from '../utils/ledgerStart';
+import {
+  defaultExpenseClassForCategory,
+  resolveExpenseClass,
+  resolveRecurringExpenseClass,
+} from '../utils/budgetMath';
 import InlineCalculator from './InlineCalculator';
 import './ExpenseForm.css';
 
@@ -15,6 +20,7 @@ const ExpenseForm = ({
   wallets = [],
   categories = [],
   paymentMethods = [],
+  variableBills = [],
   defaultDate,
 }) => {
   const uid = useId();
@@ -24,6 +30,7 @@ const ExpenseForm = ({
   const categoryFieldId = `expense-category-${uid}`;
   const methodFieldId = `expense-method-${uid}`;
   const dateFieldId = `expense-date-${uid}`;
+  const variableBillFieldId = `expense-varbill-${uid}`;
   const installmentSwitchId = `expense-installment-${uid}`;
   const installmentMonthsId = `expense-months-${uid}`;
 
@@ -34,6 +41,9 @@ const ExpenseForm = ({
   const [categoryId, setCategoryId] = useState('');
   const [paymentMethodId, setPaymentMethodId] = useState('');
   const [date, setDate] = useState(format(new Date(), 'yyyy-MM-dd'));
+  const [expenseClass, setExpenseClass] = useState('non_essential');
+  const [expenseClassTouched, setExpenseClassTouched] = useState(false);
+  const [variableBillId, setVariableBillId] = useState('');
   const [isInstallment, setIsInstallment] = useState(false);
   const [installmentMonths, setInstallmentMonths] = useState(2);
   const [showCalc, setShowCalc] = useState(false);
@@ -46,22 +56,39 @@ const ExpenseForm = ({
     }
 
     if (expense) {
-      setAmount(expense.amount !== undefined && expense.amount !== null ? String(expense.amount) : '');
+      setAmount(
+        expense.amount !== undefined && expense.amount !== null ? String(expense.amount) : '',
+      );
       setDescription(expense.description || '');
       setWalletId(expense.wallet_id || '');
-      setCategoryId(expense.category_id || '');
+      const catId = expense.category_id || '';
+      setCategoryId(catId);
       setPaymentMethodId(expense.payment_method_id || '');
       const rawDate = expense.expense_date || expense.date;
-      setDate(rawDate ? format(parseLocalDate(rawDate), 'yyyy-MM-dd') : format(new Date(), 'yyyy-MM-dd'));
+      setDate(
+        rawDate ? format(parseLocalDate(rawDate), 'yyyy-MM-dd') : format(new Date(), 'yyyy-MM-dd'),
+      );
+      const cat = categories.find((c) => c.id === catId);
+      setExpenseClass(resolveExpenseClass(expense.expense_class, cat?.name || expense.categories?.name));
+      setExpenseClassTouched(true);
+      setVariableBillId(expense.variable_bill_id || '');
       setIsInstallment(false);
       setInstallmentMonths(2);
     } else {
+      const firstCat = categories.length > 0 ? categories[0] : null;
       setAmount('');
       setDescription('');
       setWalletId(getPrimaryWalletId(wallets) || '');
-      setCategoryId(categories.length > 0 ? categories[0].id : '');
+      setCategoryId(firstCat?.id || '');
       setPaymentMethodId(paymentMethods.length > 0 ? paymentMethods[0].id : '');
-      setDate(defaultDate ? format(parseLocalDate(defaultDate), 'yyyy-MM-dd') : format(new Date(), 'yyyy-MM-dd'));
+      setDate(
+        defaultDate
+          ? format(parseLocalDate(defaultDate), 'yyyy-MM-dd')
+          : format(new Date(), 'yyyy-MM-dd'),
+      );
+      setExpenseClass(defaultExpenseClassForCategory(firstCat?.name));
+      setExpenseClassTouched(false);
+      setVariableBillId('');
       setIsInstallment(false);
       setInstallmentMonths(2);
     }
@@ -80,12 +107,32 @@ const ExpenseForm = ({
     return () => document.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
 
+  const handleCategoryChange = (nextCatId) => {
+    setCategoryId(nextCatId);
+    if (!expense && !expenseClassTouched) {
+      const cat = categories.find((c) => c.id === nextCatId);
+      setExpenseClass(defaultExpenseClassForCategory(cat?.name));
+    }
+  };
+
+  const handleVariableBillChange = (nextBillId) => {
+    setVariableBillId(nextBillId);
+    if (nextBillId && !expense && !expenseClassTouched) {
+      const bill = variableBills.find((b) => b.id === nextBillId);
+      if (bill) {
+        setExpenseClass(resolveRecurringExpenseClass(bill));
+      }
+    }
+  };
+
   const handleSubmit = (e) => {
     e.preventDefault();
     const numericAmount = Number(amount);
     if (!numericAmount || numericAmount <= 0) return;
 
-    const resolvedWalletId = expense ? expense.wallet_id : (walletId || getPrimaryWalletId(wallets));
+    const resolvedWalletId = expense
+      ? expense.wallet_id
+      : walletId || getPrimaryWalletId(wallets);
     if (!resolvedWalletId) {
       setWalletError('No active wallet is available. Please refresh and try again.');
       return;
@@ -99,6 +146,8 @@ const ExpenseForm = ({
       category_id: categoryId,
       payment_method_id: paymentMethodId,
       expense_date: date,
+      expense_class: expenseClass,
+      variable_bill_id: variableBillId || null,
       is_installment: isInstallment,
       installment_months: isInstallment ? parseInt(installmentMonths, 10) || 2 : 1,
     });
@@ -109,6 +158,8 @@ const ExpenseForm = ({
       onClose();
     }
   };
+
+  const isArchivedDate = Boolean(date && date < '2026-12-01');
 
   return (
     <AnimatePresence>
@@ -145,9 +196,13 @@ const ExpenseForm = ({
 
             <form onSubmit={handleSubmit} className="ww-expense-form">
               <div className="ww-field">
-                <label htmlFor={amountId} className="ww-sr-only">Amount (PHP)</label>
+                <label htmlFor={amountId} className="ww-sr-only">
+                  Amount (PHP)
+                </label>
                 <div className="ww-amount-box ww-amount-expense">
-                  <span className="ww-currency-symbol" aria-hidden="true">₱</span>
+                  <span className="ww-currency-symbol" aria-hidden="true">
+                    ₱
+                  </span>
                   <div className="amount-with-calc">
                     <input
                       id={amountId}
@@ -204,15 +259,73 @@ const ExpenseForm = ({
                 <select
                   id={categoryFieldId}
                   value={categoryId}
-                  onChange={(e) => setCategoryId(e.target.value)}
+                  onChange={(e) => handleCategoryChange(e.target.value)}
                   required
                 >
-                  <option value="" disabled>Select Category</option>
+                  <option value="" disabled>
+                    Select Category
+                  </option>
                   {categories.map((c) => (
-                    <option key={c.id} value={c.id}>{c.icon} {c.name}</option>
+                    <option key={c.id} value={c.id}>
+                      {c.icon} {c.name}
+                    </option>
                   ))}
                 </select>
               </div>
+
+              {/* Essential vs Non-Essential Toggle */}
+              <div className="ww-field">
+                <label>Budget Classification</label>
+                <div className="ww-class-toggle" role="group" aria-label="Expense classification">
+                  <button
+                    type="button"
+                    className={`ww-class-btn ${expenseClass === 'essential' ? 'is-essential' : ''}`}
+                    aria-pressed={expenseClass === 'essential'}
+                    onClick={() => {
+                      setExpenseClass('essential');
+                      setExpenseClassTouched(true);
+                    }}
+                  >
+                    <ShieldCheck size={14} aria-hidden="true" />
+                    <span>Essential</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`ww-class-btn ${
+                      expenseClass === 'non_essential' ? 'is-wants' : ''
+                    }`}
+                    aria-pressed={expenseClass === 'non_essential'}
+                    onClick={() => {
+                      setExpenseClass('non_essential');
+                      setExpenseClassTouched(true);
+                    }}
+                  >
+                    <Sparkles size={14} aria-hidden="true" />
+                    <span>Non-Essential (Wants)</span>
+                  </button>
+                </div>
+              </div>
+
+              {variableBills.length > 0 && (
+                <div className="ww-field">
+                  <label htmlFor={variableBillFieldId}>
+                    <Gauge size={13} className="ww-inline-icon" aria-hidden="true" /> Counts toward
+                    Variable Bill (optional)
+                  </label>
+                  <select
+                    id={variableBillFieldId}
+                    value={variableBillId}
+                    onChange={(e) => handleVariableBillChange(e.target.value)}
+                  >
+                    <option value="">None (regular expense)</option>
+                    {variableBills.map((vb) => (
+                      <option key={vb.id} value={vb.id}>
+                        {vb.description || vb.categories?.name || 'Variable Bill'}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               <div className="ww-form-row">
                 <div className="ww-field">
@@ -223,9 +336,13 @@ const ExpenseForm = ({
                     onChange={(e) => setPaymentMethodId(e.target.value)}
                     required
                   >
-                    <option value="" disabled>Select Method</option>
+                    <option value="" disabled>
+                      Select Method
+                    </option>
                     {paymentMethods.map((pm) => (
-                      <option key={pm.id} value={pm.id}>{pm.label}</option>
+                      <option key={pm.id} value={pm.id}>
+                        {pm.label}
+                      </option>
                     ))}
                   </select>
                 </div>
@@ -242,11 +359,26 @@ const ExpenseForm = ({
                 </div>
               </div>
 
+              {isArchivedDate && (
+                <div className="ww-date-warning" role="status">
+                  <AlertTriangle size={15} aria-hidden="true" />
+                  <span>
+                    Dates before December 1, 2026 are in the archived period and won&apos;t show in
+                    current month views.
+                  </span>
+                </div>
+              )}
+
               {!expense && (
                 <div className="ww-installment-card">
                   <div className="ww-installment-header">
                     <div className="ww-installment-label-wrap">
-                      <Layers size={15} strokeWidth={2.2} className="ww-installment-icon" aria-hidden="true" />
+                      <Layers
+                        size={15}
+                        strokeWidth={2.2}
+                        className="ww-installment-icon"
+                        aria-hidden="true"
+                      />
                       <label htmlFor={installmentSwitchId} className="ww-installment-label">
                         Installment plan
                       </label>

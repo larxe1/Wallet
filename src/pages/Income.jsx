@@ -9,14 +9,15 @@ import {
   Trash2,
   TrendingUp,
   ArrowUpDown,
-  Layers,
-  Wallet,
-  RotateCcw
+  CalendarClock,
+  RotateCcw,
 } from 'lucide-react';
 import { useIncome } from '../hooks/useIncome';
+import { useRecurring } from '../hooks/useRecurring';
 import { useWallets } from '../hooks/useWallets';
 import { useFeedback } from '../context/FeedbackContext';
 import { formatCurrency, formatDate } from '../utils/format';
+import { computeBudgetPlan } from '../utils/budgetMath';
 import {
   LEDGER_START_MONTH,
   LEDGER_START_YEAR,
@@ -30,7 +31,7 @@ const Income = () => {
   const currentDate = new Date();
   const initialPeriod = clampToLedgerStart(
     currentDate.getMonth(),
-    currentDate.getFullYear()
+    currentDate.getFullYear(),
   );
   const [searchParams, setSearchParams] = useSearchParams();
   const urlQuery = searchParams.get('q') || '';
@@ -44,8 +45,9 @@ const Income = () => {
 
   const { income, loading, deleteIncome, addIncome, updateIncome } = useIncome(
     selectedMonth,
-    selectedYear
+    selectedYear,
   );
+  const { recurring } = useRecurring();
   const { wallets } = useWallets();
   const { showToast, confirm } = useFeedback();
 
@@ -64,7 +66,7 @@ const Income = () => {
       message: `Remove "${inc.description || 'Income'}" (${formatCurrency(inc.amount)})? This action cannot be undone.`,
       confirmText: 'Delete',
       cancelText: 'Cancel',
-      variant: 'danger'
+      variant: 'danger',
     });
     if (!confirmed) return;
 
@@ -104,7 +106,7 @@ const Income = () => {
       const haystack = [
         inc.description,
         String(inc.amount),
-        formatCurrency(inc.amount)
+        formatCurrency(inc.amount),
       ]
         .filter(Boolean)
         .join(' ')
@@ -129,11 +131,19 @@ const Income = () => {
 
   const totalAmount = useMemo(
     () => filteredIncome.reduce((sum, i) => sum + Number(i.amount || 0), 0),
-    [filteredIncome]
+    [filteredIncome],
   );
 
-  const averageAmount =
-    filteredIncome.length > 0 ? totalAmount / filteredIncome.length : 0;
+  const expectedRemaining = useMemo(
+    () =>
+      computeBudgetPlan({
+        year: selectedYear,
+        month: selectedMonth + 1,
+        monthIncome: income,
+        recurring,
+      }).unpostedRecurringIncome,
+    [selectedYear, selectedMonth, income, recurring],
+  );
 
   return (
     <div className="income-page">
@@ -167,7 +177,9 @@ const Income = () => {
       <section className="inc-kpi-strip" aria-label="Income summary">
         <div className="inc-kpi-card">
           <div className="inc-kpi-top">
-            <span className="inc-kpi-label">Filtered Income</span>
+            <span className="inc-kpi-label">
+              {hasActiveFilters ? 'Matching Total' : 'Total Income'}
+            </span>
             <span className="inc-kpi-icon inc-kpi-icon--emerald" aria-hidden="true">
               <TrendingUp size={16} />
             </span>
@@ -179,27 +191,12 @@ const Income = () => {
 
         <div className="inc-kpi-card">
           <div className="inc-kpi-top">
-            <span className="inc-kpi-label">Deposits</span>
+            <span className="inc-kpi-label">Expected Remaining</span>
             <span className="inc-kpi-icon inc-kpi-icon--violet" aria-hidden="true">
-              <Layers size={16} />
+              <CalendarClock size={16} />
             </span>
           </div>
-          <div className="inc-kpi-value">
-            {filteredIncome.length}
-            {hasActiveFilters && income.length !== filteredIncome.length && (
-              <span className="inc-kpi-sub"> of {income.length}</span>
-            )}
-          </div>
-        </div>
-
-        <div className="inc-kpi-card">
-          <div className="inc-kpi-top">
-            <span className="inc-kpi-label">Avg Deposit</span>
-            <span className="inc-kpi-icon inc-kpi-icon--emerald" aria-hidden="true">
-              <Wallet size={16} />
-            </span>
-          </div>
-          <div className="inc-kpi-value">{formatCurrency(averageAmount)}</div>
+          <div className="inc-kpi-value">{formatCurrency(expectedRemaining)}</div>
         </div>
       </section>
 
@@ -310,7 +307,7 @@ const Income = () => {
                     transition={{
                       duration: 0.2,
                       delay: Math.min(idx * 0.02, 0.2),
-                      ease: [0.16, 1, 0.3, 1]
+                      ease: [0.16, 1, 0.3, 1],
                     }}
                   >
                     <td className="inc-date-cell">
@@ -352,8 +349,7 @@ const Income = () => {
               <tfoot>
                 <tr>
                   <td colSpan={2} className="inc-total-label">
-                    Total ({filteredIncome.length}{' '}
-                    {filteredIncome.length === 1 ? 'deposit' : 'deposits'})
+                    Total
                   </td>
                   <td className="inc-col-right inc-total-value">
                     +{formatCurrency(totalAmount)}
@@ -374,7 +370,7 @@ const Income = () => {
                 transition={{
                   duration: 0.2,
                   delay: Math.min(idx * 0.02, 0.2),
-                  ease: [0.16, 1, 0.3, 1]
+                  ease: [0.16, 1, 0.3, 1],
                 }}
               >
                 <div className="inc-mobile-top">
@@ -416,10 +412,7 @@ const Income = () => {
             ))}
 
             <div className="inc-mobile-total">
-              <span>
-                Total ({filteredIncome.length}{' '}
-                {filteredIncome.length === 1 ? 'deposit' : 'deposits'})
-              </span>
+              <span>Total</span>
               <span className="inc-mobile-total-val">+{formatCurrency(totalAmount)}</span>
             </div>
           </div>

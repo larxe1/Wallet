@@ -7,17 +7,22 @@ import androidx.lifecycle.viewModelScope
 import com.moneytracker.app.data.local.SessionStore
 import com.moneytracker.app.data.local.WidgetSnapshotStore
 import com.moneytracker.app.data.model.AuthSession
+import com.moneytracker.app.data.model.BudgetPlanSummary
+import com.moneytracker.app.data.model.BudgetSettings
 import com.moneytracker.app.data.model.Category
 import com.moneytracker.app.data.model.DashboardSummary
 import com.moneytracker.app.data.model.DashboardTimeframe
 import com.moneytracker.app.data.model.Expense
+import com.moneytracker.app.data.model.FlexiblePendingItem
 import com.moneytracker.app.data.model.Income
 import com.moneytracker.app.data.model.PaceSummary
 import com.moneytracker.app.data.model.PaymentMethod
 import com.moneytracker.app.data.model.RecentTxItem
 import com.moneytracker.app.data.model.RecurringSummary
 import com.moneytracker.app.data.model.RecurringTransaction
+import com.moneytracker.app.data.model.SinkingFund
 import com.moneytracker.app.data.model.TransactionSortOrder
+import com.moneytracker.app.data.model.VariableBillMonth
 import com.moneytracker.app.data.model.Wallet
 import com.moneytracker.app.data.remote.SupabaseClient
 import com.moneytracker.app.data.repository.MoneyRepository
@@ -30,7 +35,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.time.LocalDate
-import java.time.YearMonth
 
 /**
  * Simple manual dependency injection container owned by MoneyTrackerApp.
@@ -171,6 +175,11 @@ data class DashboardUiState(
     val excludedCategoryIds: Set<String> = emptySet(),
     val activeChartTab: DashboardChartTab = DashboardChartTab.TREND,
     val summary: DashboardSummary? = null,
+    val budgetPlan: BudgetPlanSummary? = null,
+    val budgetSettings: BudgetSettings = BudgetSettings(),
+    val sinkingFunds: List<SinkingFund> = emptyList(),
+    val variableBillMonths: List<VariableBillMonth> = emptyList(),
+    val schemaMigrationRequired: Boolean = false,
     val recentTransactions: List<RecentTxItem> = emptyList(),
     val recurringSummary: RecurringSummary? = null,
     val paceSummary: PaceSummary? = null,
@@ -190,8 +199,6 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
     private var cachedExpenses: List<Expense> = emptyList()
     private var cachedIncome: List<Income> = emptyList()
     private var cachedRecurring: List<RecurringTransaction> = emptyList()
-    private var cachedAllExpenses: List<Expense> = emptyList()
-    private var cachedAllIncome: List<Income> = emptyList()
 
     init {
         val (safeYear, safeMonth) = initialClampedYearMonth()
@@ -221,7 +228,6 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
                 cachedExpenses = bundle.monthExpenses
                 cachedIncome = bundle.monthIncome
                 cachedRecurring = bundle.recurring
-                // Re-derive recent transactions, recurring summary, and pace summary
                 val visibleIds = bundle.summary.walletsData.map { it.wallet.id }.toSet()
 
                 val recent = buildRecentTransactions(
@@ -234,10 +240,26 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
                     visibleWalletIds = visibleIds
                 )
                 val pace = FinanceMath.computePaceDelta(bundle.summary.trendData)
+                val budgetPlan = FinanceMath.computeBudgetPlan(
+                    year = state.selectedYear,
+                    month = state.selectedMonth,
+                    monthExpenses = bundle.monthExpenses,
+                    monthIncome = bundle.monthIncome,
+                    recurring = bundle.recurring,
+                    budgetSettings = bundle.budgetSettings,
+                    sinkingFunds = bundle.sinkingFunds,
+                    variableBillMonths = bundle.variableBillMonths,
+                    visibleWalletIds = visibleIds
+                )
 
                 _uiState.update {
                     it.copy(
                         summary = bundle.summary,
+                        budgetPlan = budgetPlan,
+                        budgetSettings = bundle.budgetSettings,
+                        sinkingFunds = bundle.sinkingFunds,
+                        variableBillMonths = bundle.variableBillMonths,
+                        schemaMigrationRequired = bundle.schemaMigrationRequired,
                         recentTransactions = recent,
                         recurringSummary = recSummary,
                         paceSummary = pace,
@@ -301,6 +323,148 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
         }
     }
 
+    fun saveBudgetSettings(
+        emergencyMode: String,
+        emergencyValue: Double,
+        emergencyCurrentBalance: Double,
+        emergencyTarget: Double,
+        defaultSpilloverWantsPct: Double,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            runCatching {
+                repository.saveBudgetSettings(
+                    emergencyMode = emergencyMode,
+                    emergencyValue = emergencyValue,
+                    emergencyCurrentBalance = emergencyCurrentBalance,
+                    emergencyTarget = emergencyTarget,
+                    defaultSpilloverWantsPct = defaultSpilloverWantsPct
+                )
+            }.onSuccess {
+                _uiState.update { it.copy(message = "Budget settings saved") }
+                onComplete(true)
+            }.onFailure { err ->
+                _uiState.update { it.copy(error = err.message ?: "Failed to save budget settings") }
+                onComplete(false)
+            }
+        }
+    }
+
+    fun addSinkingFund(
+        name: String,
+        targetAmount: Double,
+        savedAmount: Double = 0.0,
+        targetDate: String,
+        cadence: String = "one_time",
+        monthlyOverride: Double? = null,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            runCatching {
+                repository.addSinkingFund(
+                    name = name,
+                    targetAmount = targetAmount,
+                    savedAmount = savedAmount,
+                    targetDate = targetDate,
+                    cadence = cadence,
+                    monthlyOverride = monthlyOverride
+                )
+            }.onSuccess {
+                _uiState.update { it.copy(message = "Sinking fund added") }
+                onComplete(true)
+            }.onFailure { err ->
+                _uiState.update { it.copy(error = err.message ?: "Failed to add sinking fund") }
+                onComplete(false)
+            }
+        }
+    }
+
+    fun updateSinkingFund(
+        id: String,
+        name: String,
+        targetAmount: Double,
+        savedAmount: Double = 0.0,
+        targetDate: String,
+        cadence: String = "one_time",
+        monthlyOverride: Double? = null,
+        isActive: Boolean = true,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            runCatching {
+                repository.updateSinkingFund(
+                    id = id,
+                    name = name,
+                    targetAmount = targetAmount,
+                    savedAmount = savedAmount,
+                    targetDate = targetDate,
+                    cadence = cadence,
+                    monthlyOverride = monthlyOverride,
+                    isActive = isActive
+                )
+            }.onSuccess {
+                _uiState.update { it.copy(message = "Sinking fund updated") }
+                onComplete(true)
+            }.onFailure { err ->
+                _uiState.update { it.copy(error = err.message ?: "Failed to update sinking fund") }
+                onComplete(false)
+            }
+        }
+    }
+
+    fun deleteSinkingFund(id: String) {
+        viewModelScope.launch {
+            runCatching { repository.deleteSinkingFund(id) }
+                .onSuccess { _uiState.update { it.copy(message = "Sinking fund deleted") } }
+                .onFailure { err -> _uiState.update { it.copy(error = err.message ?: "Failed to delete sinking fund") } }
+        }
+    }
+
+    fun toggleVariableBillSettled(recurringId: String, isSettled: Boolean) {
+        val state = _uiState.value
+        viewModelScope.launch {
+            runCatching {
+                repository.setVariableBillSettled(
+                    recurringId = recurringId,
+                    year = state.selectedYear,
+                    month = state.selectedMonth,
+                    isSettled = isSettled
+                )
+            }.onSuccess {
+                _uiState.update {
+                    it.copy(message = if (isSettled) "Bill marked settled" else "Bill reopened")
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(error = err.message ?: "Failed to update bill status") }
+            }
+        }
+    }
+
+    fun logFlexibleRecurring(
+        rule: RecurringTransaction,
+        amount: Double = rule.amount,
+        dateStr: String = LocalDate.now().format(FinanceMath.ISO_DATE),
+        paymentMethodId: String? = rule.paymentMethodId,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            runCatching {
+                repository.logFlexibleRecurring(
+                    rule = rule,
+                    amount = amount,
+                    dateStr = dateStr,
+                    paymentMethodId = paymentMethodId
+                )
+            }.onSuccess {
+                _uiState.update { it.copy(message = "Logged ${rule.description ?: "recurring item"}") }
+                onComplete(true)
+            }.onFailure { err ->
+                _uiState.update { it.copy(error = err.message ?: "Failed to log recurring item") }
+                onComplete(false)
+            }
+        }
+    }
+
     fun quickAddExpense(
         walletId: String,
         categoryId: String?,
@@ -309,6 +473,8 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
         description: String?,
         expenseDate: String,
         installmentMonths: Int = 1,
+        expenseClass: String? = null,
+        variableBillId: String? = null,
         onComplete: (Boolean) -> Unit = {}
     ) {
         viewModelScope.launch {
@@ -320,7 +486,9 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
                     amount = amount,
                     description = description,
                     expenseDate = expenseDate,
-                    installmentMonths = installmentMonths
+                    installmentMonths = installmentMonths,
+                    expenseClass = expenseClass,
+                    variableBillId = variableBillId
                 )
             }.onSuccess {
                 _uiState.update {
@@ -345,11 +513,12 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
         amount: Double,
         description: String?,
         incomeDate: String,
+        recurringId: String? = null,
         onComplete: (Boolean) -> Unit = {}
     ) {
         viewModelScope.launch {
             runCatching {
-                repository.addIncome(walletId, amount, description, incomeDate)
+                repository.addIncome(walletId, amount, description, incomeDate, recurringId)
             }.onSuccess {
                 _uiState.update { it.copy(message = "Income added") }
                 onComplete(true)
@@ -423,6 +592,7 @@ data class ExpensesUiState(
     val wallets: List<Wallet> = emptyList(),
     val categories: List<Category> = emptyList(),
     val paymentMethods: List<PaymentMethod> = emptyList(),
+    val variableBillRules: List<RecurringTransaction> = emptyList(),
     val totalAmount: Double = 0.0,
     val averageAmount: Double = 0.0,
     val isLoading: Boolean = false,
@@ -463,9 +633,13 @@ class ExpensesViewModel(private val repository: MoneyRepository) : ViewModel() {
                     val walDef = async { repository.getWallets() }
                     val catDef = async { repository.getCategories() }
                     val pmDef = async { repository.getPaymentMethods() }
-                    Tuple4(expDef.await(), walDef.await(), catDef.await(), pmDef.await())
+                    val recDef = async { runCatching { repository.getRecurring() }.getOrDefault(emptyList()) }
+                    Tuple5(expDef.await(), walDef.await(), catDef.await(), pmDef.await(), recDef.await())
                 }
-            }.onSuccess { (expenses, wallets, categories, pms) ->
+            }.onSuccess { (expenses, wallets, categories, pms, recurring) ->
+                val variableBills = recurring.filter {
+                    it.isActive && it.isVariableBill && it.type.equals("expense", ignoreCase = true)
+                }
                 _uiState.update { current ->
                     recomputeFilters(
                         current.copy(
@@ -473,6 +647,7 @@ class ExpensesViewModel(private val repository: MoneyRepository) : ViewModel() {
                             wallets = wallets,
                             categories = categories,
                             paymentMethods = pms,
+                            variableBillRules = variableBills,
                             isLoading = false,
                             error = null
                         )
@@ -535,6 +710,8 @@ class ExpensesViewModel(private val repository: MoneyRepository) : ViewModel() {
         description: String?,
         expenseDate: String,
         installmentMonths: Int = 1,
+        expenseClass: String? = null,
+        variableBillId: String? = null,
         onComplete: (Boolean) -> Unit = {}
     ) {
         viewModelScope.launch {
@@ -547,7 +724,9 @@ class ExpensesViewModel(private val repository: MoneyRepository) : ViewModel() {
                     amount = amount,
                     description = description,
                     expenseDate = expenseDate,
-                    installmentMonths = installmentMonths
+                    installmentMonths = installmentMonths,
+                    expenseClass = expenseClass,
+                    variableBillId = variableBillId
                 )
             }.onSuccess {
                 _uiState.update {
@@ -576,12 +755,24 @@ class ExpensesViewModel(private val repository: MoneyRepository) : ViewModel() {
         amount: Double,
         description: String?,
         expenseDate: String,
+        expenseClass: String? = null,
+        variableBillId: String? = null,
         onComplete: (Boolean) -> Unit = {}
     ) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, error = null) }
             runCatching {
-                repository.updateExpense(id, walletId, categoryId, paymentMethodId, amount, description, expenseDate)
+                repository.updateExpense(
+                    id = id,
+                    walletId = walletId,
+                    categoryId = categoryId,
+                    paymentMethodId = paymentMethodId,
+                    amount = amount,
+                    description = description,
+                    expenseDate = expenseDate,
+                    expenseClass = expenseClass,
+                    variableBillId = variableBillId
+                )
             }.onSuccess {
                 _uiState.update { it.copy(isLoading = false, message = "Expense updated") }
                 onComplete(true)
@@ -736,11 +927,12 @@ class IncomeViewModel(private val repository: MoneyRepository) : ViewModel() {
         amount: Double,
         description: String?,
         incomeDate: String,
+        recurringId: String? = null,
         onComplete: (Boolean) -> Unit = {}
     ) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, error = null) }
-            runCatching { repository.addIncome(walletId, amount, description, incomeDate) }
+            runCatching { repository.addIncome(walletId, amount, description, incomeDate, recurringId) }
                 .onSuccess {
                     _uiState.update { it.copy(isLoading = false, message = "Income added") }
                     onComplete(true)
@@ -758,11 +950,12 @@ class IncomeViewModel(private val repository: MoneyRepository) : ViewModel() {
         amount: Double,
         description: String?,
         incomeDate: String,
+        recurringId: String? = null,
         onComplete: (Boolean) -> Unit = {}
     ) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, error = null) }
-            runCatching { repository.updateIncome(id, walletId, amount, description, incomeDate) }
+            runCatching { repository.updateIncome(id, walletId, amount, description, incomeDate, recurringId) }
                 .onSuccess {
                     _uiState.update { it.copy(isLoading = false, message = "Income updated") }
                     onComplete(true)
@@ -839,6 +1032,7 @@ data class CalendarUiState(
     val recurring: List<RecurringTransaction> = emptyList(),
     val allExpenses: List<Expense> = emptyList(),
     val allIncome: List<Income> = emptyList(),
+    val flexibleItems: List<FlexiblePendingItem> = emptyList(),
     val dayTotals: Map<String, CalendarDayTotals> = emptyMap(),
     val selectedDayExpenses: List<Expense> = emptyList(),
     val selectedDayIncome: List<Income> = emptyList(),
@@ -921,6 +1115,31 @@ class CalendarViewModel(private val repository: MoneyRepository) : ViewModel() {
         _uiState.update { recomputeCalendar(it.copy(selectedDate = dateStr)) }
     }
 
+    fun logFlexibleRecurring(
+        rule: RecurringTransaction,
+        amount: Double = rule.amount,
+        dateStr: String = LocalDate.now().format(FinanceMath.ISO_DATE),
+        paymentMethodId: String? = rule.paymentMethodId,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            runCatching {
+                repository.logFlexibleRecurring(
+                    rule = rule,
+                    amount = amount,
+                    dateStr = dateStr,
+                    paymentMethodId = paymentMethodId
+                )
+            }.onSuccess {
+                _uiState.update { it.copy(message = "Logged ${rule.description ?: "recurring item"}") }
+                onComplete(true)
+            }.onFailure { err ->
+                _uiState.update { it.copy(error = err.message ?: "Failed to log recurring item") }
+                onComplete(false)
+            }
+        }
+    }
+
     fun addExpense(
         walletId: String,
         categoryId: String?,
@@ -929,11 +1148,23 @@ class CalendarViewModel(private val repository: MoneyRepository) : ViewModel() {
         description: String?,
         expenseDate: String,
         installmentMonths: Int = 1,
+        expenseClass: String? = null,
+        variableBillId: String? = null,
         onComplete: (Boolean) -> Unit = {}
     ) {
         viewModelScope.launch {
             runCatching {
-                repository.addExpense(walletId, categoryId, paymentMethodId, amount, description, expenseDate, installmentMonths)
+                repository.addExpense(
+                    walletId = walletId,
+                    categoryId = categoryId,
+                    paymentMethodId = paymentMethodId,
+                    amount = amount,
+                    description = description,
+                    expenseDate = expenseDate,
+                    installmentMonths = installmentMonths,
+                    expenseClass = expenseClass,
+                    variableBillId = variableBillId
+                )
             }.onSuccess {
                 _uiState.update { it.copy(message = "Expense added") }
                 onComplete(true)
@@ -949,10 +1180,11 @@ class CalendarViewModel(private val repository: MoneyRepository) : ViewModel() {
         amount: Double,
         description: String?,
         incomeDate: String,
+        recurringId: String? = null,
         onComplete: (Boolean) -> Unit = {}
     ) {
         viewModelScope.launch {
-            runCatching { repository.addIncome(walletId, amount, description, incomeDate) }
+            runCatching { repository.addIncome(walletId, amount, description, incomeDate, recurringId) }
                 .onSuccess {
                     _uiState.update { it.copy(message = "Income added") }
                     onComplete(true)
@@ -985,14 +1217,16 @@ class CalendarViewModel(private val repository: MoneyRepository) : ViewModel() {
     }
 
     private fun recomputeCalendar(state: CalendarUiState): CalendarUiState {
-        val (projExp, projInc) = FinanceMath.projectRecurringForMonth(
+        val projection = FinanceMath.projectCalendarMonth(
             recurring = state.recurring,
             year = state.selectedYear,
-            month = state.selectedMonth
+            month = state.selectedMonth,
+            postedExpenses = state.rawExpenses,
+            postedIncome = state.rawIncome
         )
 
-        val allExp = state.rawExpenses + projExp
-        val allInc = state.rawIncome + projInc
+        val allExp = state.rawExpenses + projection.projectedExpenses
+        val allInc = state.rawIncome + projection.projectedIncome
 
         val totalsMap = mutableMapOf<String, CalendarDayTotals>()
         allExp.forEach { e ->
@@ -1023,6 +1257,7 @@ class CalendarViewModel(private val repository: MoneyRepository) : ViewModel() {
         return state.copy(
             allExpenses = allExp,
             allIncome = allInc,
+            flexibleItems = projection.flexibleItems,
             dayTotals = totalsMap,
             selectedDayExpenses = dayExp,
             selectedDayIncome = dayInc
@@ -1102,6 +1337,10 @@ class RecurringViewModel(private val repository: MoneyRepository) : ViewModel() 
         startDate: String?,
         intervalDays: Int?,
         isActive: Boolean,
+        expenseClass: String = FinanceMath.EXPENSE_CLASS_ESSENTIAL,
+        endOfMonth: Boolean = false,
+        isVariableBill: Boolean = false,
+        spilloverWantsPct: Double = 50.0,
         onComplete: (Boolean) -> Unit = {}
     ) {
         viewModelScope.launch {
@@ -1120,7 +1359,11 @@ class RecurringViewModel(private val repository: MoneyRepository) : ViewModel() 
                         dayOfMonth = dayOfMonth,
                         startDate = startDate,
                         intervalDays = intervalDays,
-                        isActive = isActive
+                        isActive = isActive,
+                        expenseClass = expenseClass,
+                        endOfMonth = endOfMonth,
+                        isVariableBill = isVariableBill,
+                        spilloverWantsPct = spilloverWantsPct
                     )
                 } else {
                     repository.addRecurring(
@@ -1134,7 +1377,11 @@ class RecurringViewModel(private val repository: MoneyRepository) : ViewModel() 
                         dayOfMonth = dayOfMonth,
                         startDate = startDate,
                         intervalDays = intervalDays,
-                        isActive = isActive
+                        isActive = isActive,
+                        expenseClass = expenseClass,
+                        endOfMonth = endOfMonth,
+                        isVariableBill = isVariableBill,
+                        spilloverWantsPct = spilloverWantsPct
                     )
                 }
             }.onSuccess {
@@ -1346,6 +1593,7 @@ data class QuickLogUiState(
     val selectedWalletId: String = "",
     val selectedCategoryId: String = "",
     val selectedPaymentMethodId: String = "",
+    val expenseClass: String = FinanceMath.EXPENSE_CLASS_NON_ESSENTIAL,
     val isInstallment: Boolean = false,
     val installmentMonths: Int = 3,
     val wallets: List<Wallet> = emptyList(),
@@ -1390,14 +1638,16 @@ class QuickLogViewModel(private val repository: MoneyRepository) : ViewModel() {
                 }
             }.onSuccess { (wallets, categories, pms) ->
                 val chosenWallet = wallets.minByOrNull { it.sortOrder }?.id.orEmpty()
+                val firstCat = categories.firstOrNull()
                 _uiState.update {
                     it.copy(
                         wallets = wallets,
                         categories = categories,
                         paymentMethods = pms,
                         selectedWalletId = chosenWallet,
-                        selectedCategoryId = categories.firstOrNull()?.id.orEmpty(),
+                        selectedCategoryId = firstCat?.id.orEmpty(),
                         selectedPaymentMethodId = pms.firstOrNull()?.id.orEmpty(),
+                        expenseClass = FinanceMath.defaultExpenseClassForCategory(firstCat?.name),
                         isLoading = false
                     )
                 }
@@ -1454,7 +1704,22 @@ class QuickLogViewModel(private val repository: MoneyRepository) : ViewModel() {
     }
 
     fun setCategory(categoryId: String) {
-        _uiState.update { it.copy(selectedCategoryId = categoryId) }
+        _uiState.update { state ->
+            val cat = state.categories.find { it.id == categoryId }
+            state.copy(
+                selectedCategoryId = categoryId,
+                expenseClass = FinanceMath.defaultExpenseClassForCategory(cat?.name)
+            )
+        }
+    }
+
+    fun setExpenseClass(expenseClass: String) {
+        val normalized = if (expenseClass.equals("essential", ignoreCase = true)) {
+            FinanceMath.EXPENSE_CLASS_ESSENTIAL
+        } else {
+            FinanceMath.EXPENSE_CLASS_NON_ESSENTIAL
+        }
+        _uiState.update { it.copy(expenseClass = normalized) }
     }
 
     fun setPaymentMethod(paymentMethodId: String) {
@@ -1500,7 +1765,8 @@ class QuickLogViewModel(private val repository: MoneyRepository) : ViewModel() {
                         amount = amount,
                         description = state.description,
                         expenseDate = state.dateStr,
-                        installmentMonths = if (state.isInstallment) state.installmentMonths else 1
+                        installmentMonths = if (state.isInstallment) state.installmentMonths else 1,
+                        expenseClass = state.expenseClass
                     )
                 }
             }.onSuccess {
@@ -1514,4 +1780,5 @@ class QuickLogViewModel(private val repository: MoneyRepository) : ViewModel() {
 }
 
 private data class Tuple4<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
+private data class Tuple5<A, B, C, D, E>(val a: A, val b: B, val c: C, val d: D, val e: E)
 private data class Tuple6<A, B, C, D, E, F>(val a: A, val b: B, val c: C, val d: D, val e: E, val f: F)

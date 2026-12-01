@@ -214,6 +214,34 @@
   color: #bcb0ff;
 }
 
+.rec-class-pill,
+.rec-variable-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.rec-class-pill.is-essential {
+  background: rgba(40, 201, 145, 0.12);
+  border: 1px solid rgba(40, 201, 145, 0.25);
+  color: #35D49A;
+}
+
+.rec-class-pill.is-wants {
+  background: rgba(200, 248, 101, 0.12);
+  border: 1px solid rgba(200, 248, 101, 0.28);
+  color: #C8F865;
+}
+
+.rec-variable-pill {
+  background: rgba(240, 180, 74, 0.14);
+  border: 1px solid rgba(240, 180, 74, 0.3);
+  color: #F0B44A;
+}
+
 .rec-category-pill {
   display: inline-flex;
   align-items: center;

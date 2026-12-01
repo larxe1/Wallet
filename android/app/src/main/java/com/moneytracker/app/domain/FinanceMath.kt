@@ -1,17 +1,25 @@
 package com.moneytracker.app.domain
 
+import com.moneytracker.app.data.model.BudgetPlanSummary
+import com.moneytracker.app.data.model.BudgetSettings
+import com.moneytracker.app.data.model.CalendarMonthProjection
 import com.moneytracker.app.data.model.CategoryAverage
 import com.moneytracker.app.data.model.CategorySpend
 import com.moneytracker.app.data.model.DashboardSummary
 import com.moneytracker.app.data.model.DashboardTimeframe
 import com.moneytracker.app.data.model.Expense
 import com.moneytracker.app.data.model.ExpenseInsert
+import com.moneytracker.app.data.model.FlexiblePendingItem
 import com.moneytracker.app.data.model.Income
 import com.moneytracker.app.data.model.PaceDeltaTone
 import com.moneytracker.app.data.model.PaceSummary
 import com.moneytracker.app.data.model.RecurringSummary
 import com.moneytracker.app.data.model.RecurringTransaction
+import com.moneytracker.app.data.model.SinkingFund
+import com.moneytracker.app.data.model.SinkingFundContribution
 import com.moneytracker.app.data.model.TrendPoint
+import com.moneytracker.app.data.model.VariableBillMonth
+import com.moneytracker.app.data.model.VariableBillStatus
 import com.moneytracker.app.data.model.Wallet
 import com.moneytracker.app.data.model.WalletDashboardData
 import java.text.DecimalFormat
@@ -36,6 +44,18 @@ object FinanceMath {
     /** Month floor: December 2026 (1-based month = 12). */
     const val MIN_YEAR: Int = 2026
     const val MIN_MONTH: Int = 12
+
+    const val EXPENSE_CLASS_ESSENTIAL = "essential"
+    const val EXPENSE_CLASS_NON_ESSENTIAL = "non_essential"
+
+    val ESSENTIAL_CATEGORY_NAMES: Set<String> = setOf(
+        "bills",
+        "rent",
+        "loan",
+        "grocery",
+        "healthcare",
+        "transportation"
+    )
 
     val ISO_DATE: DateTimeFormatter = DateTimeFormatter.ISO_LOCAL_DATE
     private val MONTH_SHORT_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM", Locale.US)
@@ -65,6 +85,36 @@ object FinanceMath {
         DefaultCategorySeed("Service", "service", 11),
         DefaultCategorySeed("Clothing", "clothing", 12)
     )
+
+    fun defaultExpenseClassForCategory(categoryName: String?): String {
+        val normalized = categoryName?.trim()?.lowercase(Locale.US) ?: return EXPENSE_CLASS_NON_ESSENTIAL
+        return if (normalized in ESSENTIAL_CATEGORY_NAMES) {
+            EXPENSE_CLASS_ESSENTIAL
+        } else {
+            EXPENSE_CLASS_NON_ESSENTIAL
+        }
+    }
+
+    fun resolveExpenseClass(expenseClass: String?, categoryName: String?): String {
+        val normalized = expenseClass?.trim()?.lowercase(Locale.US)
+        if (normalized == EXPENSE_CLASS_ESSENTIAL || normalized == EXPENSE_CLASS_NON_ESSENTIAL) {
+            return normalized
+        }
+        return defaultExpenseClassForCategory(categoryName)
+    }
+
+    fun resolveRecurringExpenseClass(rule: RecurringTransaction): String {
+        val normalized = rule.expenseClass?.trim()?.lowercase(Locale.US)
+        if (normalized == EXPENSE_CLASS_ESSENTIAL || normalized == EXPENSE_CLASS_NON_ESSENTIAL) {
+            return normalized
+        }
+        val catName = rule.categories?.name
+        return if (!catName.isNullOrBlank()) {
+            defaultExpenseClassForCategory(catName)
+        } else {
+            EXPENSE_CLASS_ESSENTIAL
+        }
+    }
 
     fun isBeforeMonthFloor(year: Int, month: Int): Boolean {
         return year < MIN_YEAR || (year == MIN_YEAR && month < MIN_MONTH)
@@ -142,6 +192,11 @@ object FinanceMath {
         }
     }
 
+    fun monthsInclusive(from: YearMonth, to: YearMonth): Int {
+        val diff = (to.year - from.year) * 12 + (to.monthValue - from.monthValue)
+        return max(1, diff + 1)
+    }
+
     /**
      * Formats payment method labels identically to web Settings.jsx.
      */
@@ -183,10 +238,6 @@ object FinanceMath {
 
     /**
      * Safe arithmetic expression evaluator for Quick Log / Expense / Income calculator keypad.
-     * Supports +, -, *, /, ×, ÷, parentheses, unary signs, decimals, and postfix %:
-     * - In `a + b%` or `a - b%`, `b%` is `a * (b / 100.0)`
-     * - In `a * b%`, `a / b%`, or standalone `b%`, `b%` is `b / 100.0`
-     * Returns null on syntax error, empty input, division by zero, or non-finite result.
      */
     fun evaluateCalcExpression(expression: String): Double? {
         val normalized = expression
@@ -324,51 +375,164 @@ object FinanceMath {
     }
 
     /**
-     * Projects active recurring rules onto a target calendar month (1-based month).
-     * Exact parity with web Calendar.jsx.
+     * Returns all fixed calendar occurrence dates for a single active recurring rule in (year, month 1..12).
+     * flexible_monthly returns an empty list (no fixed calendar day).
      */
-    fun projectRecurringForMonth(
-        recurring: List<RecurringTransaction>,
+    fun getRecurringOccurrencesInMonth(
+        rule: RecurringTransaction,
         year: Int,
         month: Int
-    ): Pair<List<Expense>, List<Income>> {
-        val ym = YearMonth.of(year, month.coerceIn(1, 12))
+    ): List<LocalDate> {
+        if (!rule.isActive) return emptyList()
+        val safeMonth = month.coerceIn(1, 12)
+        val ym = YearMonth.of(year, safeMonth)
         val daysInMonth = ym.lengthOfMonth()
-        val monthStart = ym.atDay(1)
+        val freq = rule.frequencyType.lowercase(Locale.US)
+
+        if (freq == "flexible_monthly") {
+            return emptyList()
+        }
+
+        if (freq == "interval") {
+            val startDate = parseLocalDate(rule.startDate) ?: return emptyList()
+            val intervalDays = rule.intervalDays ?: return emptyList()
+            if (intervalDays <= 0) return emptyList()
+            val step = max(1, intervalDays).toLong()
+            val monthStart = ym.atDay(1)
+            val occurrences = mutableListOf<LocalDate>()
+            var cursor = startDate
+            var safety = 0
+            while (cursor.isBefore(monthStart) && safety < 20000) {
+                cursor = cursor.plusDays(step)
+                safety++
+            }
+            while (cursor.year == year && cursor.monthValue == safeMonth && safety < 20000) {
+                occurrences.add(cursor)
+                cursor = cursor.plusDays(step)
+                safety++
+            }
+            return occurrences
+        }
+
+        if (freq == "semi_annual" || freq == "annual") {
+            val stepMonths = if (freq == "semi_annual") 6 else 12
+            val anchor = parseLocalDate(rule.startDate) ?: return emptyList()
+            val monthsDiff = (year - anchor.year) * 12 + (safeMonth - anchor.monthValue)
+            if (monthsDiff < 0 || monthsDiff % stepMonths != 0) return emptyList()
+            val desiredDay = max(1, rule.dayOfMonth ?: anchor.dayOfMonth)
+            val clampedDay = if (rule.endOfMonth) daysInMonth else min(desiredDay, daysInMonth)
+            return listOf(LocalDate.of(year, safeMonth, clampedDay))
+        }
+
+        // Default: monthly
+        val desiredDay = max(1, rule.dayOfMonth ?: 1)
+        val clampedDay = if (rule.endOfMonth) daysInMonth else min(desiredDay, daysInMonth)
+        return listOf(LocalDate.of(year, safeMonth, clampedDay))
+    }
+
+    private fun suppressPostedOccurrences(
+        occurrences: List<LocalDate>,
+        postedDateStrings: List<String>
+    ): List<LocalDate> {
+        if (occurrences.isEmpty() || postedDateStrings.isEmpty()) return occurrences
+        val remainingPosted = postedDateStrings.toMutableList()
+        val unmatched = mutableListOf<LocalDate>()
+
+        for (occ in occurrences) {
+            val occStr = occ.format(ISO_DATE)
+            val idx = remainingPosted.indexOf(occStr)
+            if (idx >= 0) {
+                remainingPosted.removeAt(idx)
+            } else {
+                unmatched.add(occ)
+            }
+        }
+
+        return if (remainingPosted.size >= unmatched.size) {
+            emptyList()
+        } else {
+            unmatched.drop(remainingPosted.size)
+        }
+    }
+
+    /**
+     * Full calendar projection for (year, month 1..12):
+     * - Supports monthly (with endOfMonth & leap/30-day clamping), interval, semi_annual, annual
+     * - Suppresses projected occurrences when an actual posted expense/income with matching recurring_id
+     *   (or variable_bill_id for expenses) already exists in that (year, month)
+     * - Returns flexible_monthly rules separately in [CalendarMonthProjection.flexibleItems]
+     */
+    fun projectCalendarMonth(
+        recurring: List<RecurringTransaction>,
+        year: Int,
+        month: Int,
+        postedExpenses: List<Expense> = emptyList(),
+        postedIncome: List<Income> = emptyList()
+    ): CalendarMonthProjection {
+        val safeMonth = month.coerceIn(1, 12)
+        val ym = YearMonth.of(year, safeMonth)
+        val monthStart = ym.atDay(1).format(ISO_DATE)
+        val monthEnd = ym.atEndOfMonth().format(ISO_DATE)
+
+        val monthExp = postedExpenses.filter {
+            val d = it.expenseDate.take(10)
+            d >= monthStart && d <= monthEnd
+        }
+        val monthInc = postedIncome.filter {
+            val d = it.incomeDate.take(10)
+            d >= monthStart && d <= monthEnd
+        }
+
         val projectedExpenses = mutableListOf<Expense>()
         val projectedIncome = mutableListOf<Income>()
+        val flexibleItems = mutableListOf<FlexiblePendingItem>()
 
         recurring
             .filter { it.isActive }
             .forEach { rule ->
-                val occurrences = mutableListOf<LocalDate>()
                 val freq = rule.frequencyType.lowercase(Locale.US)
+                val isIncome = rule.type.equals("income", ignoreCase = true)
 
-                if (freq == "interval") {
-                    val startDate = parseLocalDate(rule.startDate)
-                    val intervalDays = rule.intervalDays ?: 0
-                    if (startDate != null && intervalDays > 0) {
-                        val step = max(1, intervalDays).toLong()
-                        var cursor: LocalDate = startDate
-                        var safety = 0
-                        while (cursor.isBefore(monthStart) && safety < 20000) {
-                            cursor = cursor.plusDays(step)
-                            safety++
+                if (freq == "flexible_monthly") {
+                    if (isIncome) {
+                        val matched = monthInc.filter { it.recurringId == rule.id }
+                        flexibleItems.add(
+                            FlexiblePendingItem(
+                                rule = rule,
+                                postedThisMonth = matched.sumOf { it.amount },
+                                isSettledThisMonth = matched.isNotEmpty()
+                            )
+                        )
+                    } else {
+                        val matched = monthExp.filter {
+                            it.recurringId == rule.id || it.variableBillId == rule.id
                         }
-                        while (cursor.year == year && cursor.monthValue == month && safety < 20000) {
-                            occurrences.add(cursor)
-                            cursor = cursor.plusDays(step)
-                            safety++
-                        }
+                        flexibleItems.add(
+                            FlexiblePendingItem(
+                                rule = rule,
+                                postedThisMonth = matched.sumOf { it.amount },
+                                isSettledThisMonth = matched.isNotEmpty()
+                            )
+                        )
                     }
-                } else {
-                    val day = (rule.dayOfMonth ?: 1).coerceIn(1, daysInMonth)
-                    occurrences.add(LocalDate.of(year, month, day))
+                    return@forEach
                 }
 
-                occurrences.forEachIndexed { idx, occDate ->
+                val occurrences = getRecurringOccurrencesInMonth(rule, year, safeMonth)
+                if (occurrences.isEmpty()) return@forEach
+
+                val postedDates = if (isIncome) {
+                    monthInc.filter { it.recurringId == rule.id }.map { it.incomeDate.take(10) }
+                } else {
+                    monthExp
+                        .filter { it.recurringId == rule.id || it.variableBillId == rule.id }
+                        .map { it.expenseDate.take(10) }
+                }
+
+                val remaining = suppressPostedOccurrences(occurrences, postedDates)
+                remaining.forEachIndexed { idx, occDate ->
                     val dateStr = occDate.format(ISO_DATE)
-                    if (rule.type.equals("income", ignoreCase = true)) {
+                    if (isIncome) {
                         projectedIncome.add(
                             Income(
                                 id = "proj-${rule.id}-$idx",
@@ -377,6 +541,7 @@ object FinanceMath {
                                 amount = rule.amount,
                                 description = rule.description,
                                 incomeDate = dateStr,
+                                recurringId = rule.id,
                                 wallets = rule.wallets,
                                 isProjected = true
                             )
@@ -394,6 +559,8 @@ object FinanceMath {
                                 expenseDate = dateStr,
                                 isRecurring = true,
                                 recurringId = rule.id,
+                                expenseClass = resolveRecurringExpenseClass(rule),
+                                variableBillId = if (rule.isVariableBill) rule.id else null,
                                 wallets = rule.wallets,
                                 categories = rule.categories,
                                 paymentMethods = rule.paymentMethods,
@@ -404,23 +571,54 @@ object FinanceMath {
                 }
             }
 
-        return projectedExpenses to projectedIncome
+        return CalendarMonthProjection(
+            projectedExpenses = projectedExpenses,
+            projectedIncome = projectedIncome,
+            flexibleItems = flexibleItems
+        )
+    }
+
+    /**
+     * Backwards-compatible wrapper returning projected expenses and income for a target month.
+     */
+    fun projectRecurringForMonth(
+        recurring: List<RecurringTransaction>,
+        year: Int,
+        month: Int,
+        postedExpenses: List<Expense> = emptyList(),
+        postedIncome: List<Income> = emptyList()
+    ): Pair<List<Expense>, List<Income>> {
+        val projection = projectCalendarMonth(
+            recurring = recurring,
+            year = year,
+            month = month,
+            postedExpenses = postedExpenses,
+            postedIncome = postedIncome
+        )
+        return projection.projectedExpenses to projection.projectedIncome
     }
 
     /**
      * Computes the next due date for a recurring transaction on or after [today].
-     * Exact parity with web Dashboard.jsx.
+     * Exact parity with web budgetMath.js.
      */
     fun computeNextRecurringDate(
         item: RecurringTransaction,
         today: LocalDate = LocalDate.now()
     ): LocalDate {
         val todayYmd = today.format(ISO_DATE)
+        val freq = item.frequencyType.lowercase(Locale.US)
 
-        if (item.frequencyType.equals("interval", ignoreCase = true) &&
-            !item.startDate.isNullOrBlank() &&
-            (item.intervalDays ?: 0) > 0
-        ) {
+        if (freq == "flexible_monthly") {
+            val lp = parseLocalDate(item.lastPostedDate)
+            return if (lp != null && lp.year == today.year && lp.monthValue == today.monthValue) {
+                YearMonth.of(today.year, today.monthValue).plusMonths(1).atDay(1)
+            } else {
+                today
+            }
+        }
+
+        if (freq == "interval" && !item.startDate.isNullOrBlank() && (item.intervalDays ?: 0) > 0) {
             val parsedStart = parseLocalDate(item.startDate)
             if (parsedStart != null) {
                 var cursor: LocalDate = parsedStart
@@ -436,13 +634,36 @@ object FinanceMath {
             }
         }
 
+        if ((freq == "semi_annual" || freq == "annual") && !item.startDate.isNullOrBlank()) {
+            val anchor = parseLocalDate(item.startDate)
+            if (anchor != null) {
+                val stepMonths = if (freq == "semi_annual") 6L else 12L
+                val desiredDay = max(1, item.dayOfMonth ?: anchor.dayOfMonth)
+                var ym = YearMonth.of(anchor.year, anchor.monthValue)
+                var safety = 0
+                while (safety < 500) {
+                    val day = if (item.endOfMonth) ym.lengthOfMonth() else min(desiredDay, ym.lengthOfMonth())
+                    val candidate = ym.atDay(day)
+                    if (candidate.isAfter(today) || (candidate == today && item.lastPostedDate != todayYmd)) {
+                        return candidate
+                    }
+                    ym = ym.plusMonths(stepMonths)
+                    safety++
+                }
+            }
+        }
+
         val dom = max(1, item.dayOfMonth ?: 1)
         val curMonth = YearMonth.of(today.year, today.monthValue)
-        var candidate = curMonth.atDay(min(dom, curMonth.lengthOfMonth()))
+        var candidate = curMonth.atDay(
+            if (item.endOfMonth) curMonth.lengthOfMonth() else min(dom, curMonth.lengthOfMonth())
+        )
 
         if (candidate.isBefore(today) || (candidate == today && item.lastPostedDate == todayYmd)) {
             val nextMonth = curMonth.plusMonths(1)
-            candidate = nextMonth.atDay(min(dom, nextMonth.lengthOfMonth()))
+            candidate = nextMonth.atDay(
+                if (item.endOfMonth) nextMonth.lengthOfMonth() else min(dom, nextMonth.lengthOfMonth())
+            )
         }
         return candidate
     }
@@ -470,14 +691,15 @@ object FinanceMath {
         scopedItems.forEach { item ->
             if (!item.isActive) return@forEach
             activeCount++
-            val isInterval = item.frequencyType.equals("interval", ignoreCase = true) &&
-                (item.intervalDays ?: 0) > 0
+            val freq = item.frequencyType.lowercase(Locale.US)
+            val isInterval = freq == "interval" && (item.intervalDays ?: 0) > 0
             if (isInterval) hasInterval = true
 
-            val normalized = if (isInterval) {
-                item.amount * (30.0 / (item.intervalDays ?: 30))
-            } else {
-                item.amount
+            val normalized = when {
+                isInterval -> item.amount * (30.0 / (item.intervalDays ?: 30))
+                freq == "semi_annual" -> item.amount / 6.0
+                freq == "annual" -> item.amount / 12.0
+                else -> item.amount
             }
 
             if (item.type.equals("income", ignoreCase = true)) {
@@ -502,7 +724,303 @@ object FinanceMath {
     }
 
     /**
+     * Computes today's total spending across visible wallets (used by WidgetSnapshot).
+     */
+    fun computeTodaySpent(
+        expenses: List<Expense>,
+        visibleWalletIds: Set<String>? = null,
+        today: LocalDate = LocalDate.now()
+    ): Double {
+        return expenses.sumOf { exp ->
+            if (visibleWalletIds != null && visibleWalletIds.isNotEmpty() && !visibleWalletIds.contains(exp.walletId)) {
+                return@sumOf 0.0
+            }
+            val parsed = parseLocalDate(exp.expenseDate)
+            if (parsed == today) exp.amount else 0.0
+        }
+    }
+
+    /**
+     * Computes the complete Money Left / Zero-Based Budget Plan for (year, month 1..12).
+     * Exact parity with web src/utils/budgetMath.js.
+     */
+    fun computeBudgetPlan(
+        year: Int,
+        month: Int,
+        monthExpenses: List<Expense>,
+        monthIncome: List<Income>,
+        recurring: List<RecurringTransaction>,
+        budgetSettings: BudgetSettings = BudgetSettings(),
+        sinkingFunds: List<SinkingFund> = emptyList(),
+        variableBillMonths: List<VariableBillMonth> = emptyList(),
+        today: LocalDate = LocalDate.now(),
+        visibleWalletIds: Set<String>? = null
+    ): BudgetPlanSummary {
+        val safeMonth = month.coerceIn(1, 12)
+        val ym = YearMonth.of(year, safeMonth)
+        val totalDays = ym.lengthOfMonth()
+        val monthStart = ym.atDay(1).format(ISO_DATE)
+        val monthEnd = ym.atEndOfMonth().format(ISO_DATE)
+
+        fun inWalletScope(wId: String): Boolean =
+            visibleWalletIds == null || visibleWalletIds.isEmpty() || visibleWalletIds.contains(wId)
+
+        val scopedExpenses = monthExpenses.filter { e ->
+            if (!inWalletScope(e.walletId)) return@filter false
+            val d = e.expenseDate.take(10)
+            d >= monthStart && d <= monthEnd
+        }
+
+        val scopedIncome = monthIncome.filter { i ->
+            if (!inWalletScope(i.walletId)) return@filter false
+            val d = i.incomeDate.take(10)
+            d >= monthStart && d <= monthEnd
+        }
+
+        val activeRecurring = recurring.filter { it.isActive && inWalletScope(it.walletId) }
+
+        // 1. Planned Income = posted income + unposted active recurring income due in (year, month)
+        val postedIncome = scopedIncome.sumOf { it.amount }
+        var unpostedRecurringIncome = 0.0
+
+        for (rule in activeRecurring) {
+            if (!rule.type.equals("income", ignoreCase = true)) continue
+            val freq = rule.frequencyType.lowercase(Locale.US)
+            if (freq == "flexible_monthly") {
+                val posted = scopedIncome.any { it.recurringId == rule.id }
+                if (!posted) unpostedRecurringIncome += rule.amount
+            } else {
+                val occurrences = getRecurringOccurrencesInMonth(rule, year, safeMonth)
+                if (occurrences.isEmpty()) continue
+                val postedCount = scopedIncome.count { it.recurringId == rule.id }
+                val unpostedCount = max(0, occurrences.size - postedCount)
+                unpostedRecurringIncome += rule.amount * unpostedCount
+            }
+        }
+        val plannedIncome = postedIncome + unpostedRecurringIncome
+
+        // 2. Variable Bills
+        val vbmMap = variableBillMonths
+            .filter { it.year == year && it.month == safeMonth }
+            .associateBy { it.recurringId }
+
+        val variableBills = mutableListOf<VariableBillStatus>()
+        val variableBillExpenseIds = mutableSetOf<String>()
+
+        for (rule in activeRecurring) {
+            if (!rule.type.equals("expense", ignoreCase = true) || !rule.isVariableBill) continue
+            val freq = rule.frequencyType.lowercase(Locale.US)
+            val linked = scopedExpenses.filter {
+                it.variableBillId == rule.id || it.recurringId == rule.id
+            }
+            val isDue = freq == "monthly" ||
+                freq == "flexible_monthly" ||
+                getRecurringOccurrencesInMonth(rule, year, safeMonth).isNotEmpty() ||
+                linked.isNotEmpty()
+            if (!isDue) continue
+
+            linked.forEach { variableBillExpenseIds.add(it.id) }
+
+            val cap = max(0.0, rule.amount)
+            val actual = linked.sumOf { it.amount }
+            val isSettled = vbmMap[rule.id]?.isSettled == true
+            val overage = max(0.0, actual - cap)
+            val leftover = if (isSettled) max(0.0, cap - actual) else 0.0
+            val spilloverPct = rule.spilloverWantsPct.coerceIn(0.0, 100.0)
+            val spilloverToWants = leftover * (spilloverPct / 100.0)
+            val spilloverToEmergency = leftover - spilloverToWants
+            val effectiveReserved = if (isSettled) min(actual, cap) else cap
+            val expClass = resolveRecurringExpenseClass(rule)
+
+            variableBills.add(
+                VariableBillStatus(
+                    rule = rule,
+                    cap = cap,
+                    actual = actual,
+                    isSettled = isSettled,
+                    overage = overage,
+                    leftover = leftover,
+                    spilloverWantsPct = spilloverPct,
+                    spilloverToWants = spilloverToWants,
+                    spilloverToEmergency = spilloverToEmergency,
+                    effectiveReserved = effectiveReserved,
+                    expenseClass = expClass
+                )
+            )
+        }
+
+        val totalSpilloverToWants = variableBills.sumOf { it.spilloverToWants }
+        val totalSpilloverToEmergency = variableBills.sumOf { it.spilloverToEmergency }
+        val totalVariableBillOverages = variableBills.sumOf { it.overage }
+
+        // 3. Committed Essentials vs Non-Essential Recurring
+        var essentialRecurringUnposted = 0.0
+        var nonEssentialRecurringCommitted = 0.0
+
+        for (rule in activeRecurring) {
+            if (!rule.type.equals("expense", ignoreCase = true) || rule.isVariableBill) continue
+            val freq = rule.frequencyType.lowercase(Locale.US)
+            val unpostedCount = if (freq == "flexible_monthly") {
+                if (scopedExpenses.any { it.recurringId == rule.id }) 0 else 1
+            } else {
+                val occs = getRecurringOccurrencesInMonth(rule, year, safeMonth)
+                if (occs.isEmpty()) 0 else max(0, occs.size - scopedExpenses.count { it.recurringId == rule.id })
+            }
+            if (unpostedCount <= 0) continue
+
+            val expClass = resolveRecurringExpenseClass(rule)
+            if (expClass == EXPENSE_CLASS_ESSENTIAL) {
+                essentialRecurringUnposted += rule.amount * unpostedCount
+            } else {
+                nonEssentialRecurringCommitted += rule.amount * unpostedCount
+            }
+        }
+
+        var essentialVariableBillsReserved = 0.0
+        var essentialVariableBillsLeftover = 0.0
+        var nonEssentialVariableBillsLeftover = 0.0
+        for (vb in variableBills) {
+            if (vb.expenseClass == EXPENSE_CLASS_ESSENTIAL) {
+                essentialVariableBillsReserved += vb.effectiveReserved
+                essentialVariableBillsLeftover += vb.leftover
+            } else {
+                nonEssentialRecurringCommitted += vb.effectiveReserved
+                nonEssentialVariableBillsLeftover += vb.leftover
+            }
+        }
+
+        val variableBillRuleIds = variableBills.map { it.rule.id }.toSet()
+        var postedEssentialExpenses = 0.0
+        var postedNonEssentialExpenses = 0.0
+        for (exp in scopedExpenses) {
+            if (variableBillExpenseIds.contains(exp.id)) continue
+            if (exp.variableBillId != null && variableBillRuleIds.contains(exp.variableBillId)) continue
+
+            val expClass = resolveExpenseClass(exp.expenseClass, exp.categories?.name)
+            if (expClass == EXPENSE_CLASS_ESSENTIAL) {
+                postedEssentialExpenses += exp.amount
+            } else {
+                postedNonEssentialExpenses += exp.amount
+            }
+        }
+
+        val committedEssentials =
+            essentialRecurringUnposted + essentialVariableBillsReserved + postedEssentialExpenses
+
+        // 4. Sinking Funds
+        val sinkingFundContributions = sinkingFunds
+            .filter { it.isActive }
+            .map { fund ->
+                val remaining = max(0.0, fund.targetAmount - fund.savedAmount)
+                val targetLocalDate = parseLocalDate(fund.targetDate)
+                val monthsRem = if (targetLocalDate != null) {
+                    monthsInclusive(ym, YearMonth.of(targetLocalDate.year, targetLocalDate.monthValue))
+                } else {
+                    1
+                }
+                val monthlySetAside = fund.monthlyOverride?.coerceAtLeast(0.0)
+                    ?: (remaining / max(1, monthsRem))
+
+                SinkingFundContribution(
+                    fund = fund,
+                    remainingAmount = remaining,
+                    monthsRemaining = monthsRem,
+                    monthlySetAside = monthlySetAside
+                )
+            }
+        val sinkingFundMonthly = sinkingFundContributions.sumOf { it.monthlySetAside }
+
+        // 5. Money Left -> Emergency Fund -> Wants
+        val moneyLeftToAllocate = plannedIncome - committedEssentials - sinkingFundMonthly
+        val baseAllocatablePool = moneyLeftToAllocate - essentialVariableBillsLeftover
+        val positiveBasePool = max(0.0, baseAllocatablePool)
+
+        val emergencyValue = max(0.0, budgetSettings.emergencyValue)
+        val baseEmergencyAllocation = if (budgetSettings.emergencyMode.equals("fixed", ignoreCase = true)) {
+            min(positiveBasePool, emergencyValue)
+        } else {
+            positiveBasePool * (emergencyValue / 100.0)
+        }
+
+        val emergencyAllocation = baseEmergencyAllocation + totalSpilloverToEmergency
+        val wantsAllowance =
+            baseAllocatablePool -
+                baseEmergencyAllocation -
+                nonEssentialVariableBillsLeftover +
+                totalSpilloverToWants -
+                totalVariableBillOverages
+
+        val wantsCommittedAndSpent = nonEssentialRecurringCommitted + postedNonEssentialExpenses
+        val wantsLeftMonth = wantsAllowance - wantsCommittedAndSpent
+
+        // 6. Daily / Weekly Pacing
+        val remainingDaysInMonth = if (today.year == year && today.monthValue == safeMonth) {
+            max(1, totalDays - today.dayOfMonth + 1)
+        } else {
+            totalDays
+        }
+        val wantsPerDay = wantsLeftMonth / remainingDaysInMonth
+        val wantsPerWeek = wantsLeftMonth / max(1.0, remainingDaysInMonth / 7.0)
+
+        // 7. Flexible monthly pending items
+        val flexiblePendingItems = activeRecurring
+            .filter { it.frequencyType.equals("flexible_monthly", ignoreCase = true) }
+            .map { rule ->
+                if (rule.type.equals("income", ignoreCase = true)) {
+                    val matched = scopedIncome.filter { it.recurringId == rule.id }
+                    FlexiblePendingItem(
+                        rule = rule,
+                        postedThisMonth = matched.sumOf { it.amount },
+                        isSettledThisMonth = matched.isNotEmpty()
+                    )
+                } else {
+                    val matched = scopedExpenses.filter {
+                        it.recurringId == rule.id || it.variableBillId == rule.id
+                    }
+                    FlexiblePendingItem(
+                        rule = rule,
+                        postedThisMonth = matched.sumOf { it.amount },
+                        isSettledThisMonth = matched.isNotEmpty()
+                    )
+                }
+            }
+
+        return BudgetPlanSummary(
+            year = year,
+            month = safeMonth,
+            plannedIncome = plannedIncome,
+            postedIncome = postedIncome,
+            unpostedRecurringIncome = unpostedRecurringIncome,
+            committedEssentials = committedEssentials,
+            essentialRecurringUnposted = essentialRecurringUnposted,
+            essentialVariableBillsReserved = essentialVariableBillsReserved,
+            postedEssentialExpenses = postedEssentialExpenses,
+            sinkingFundMonthly = sinkingFundMonthly,
+            sinkingFundContributions = sinkingFundContributions,
+            moneyLeftToAllocate = moneyLeftToAllocate,
+            baseEmergencyAllocation = baseEmergencyAllocation,
+            emergencyAllocation = emergencyAllocation,
+            wantsAllowance = wantsAllowance,
+            nonEssentialRecurringCommitted = nonEssentialRecurringCommitted,
+            postedNonEssentialExpenses = postedNonEssentialExpenses,
+            wantsCommittedAndSpent = wantsCommittedAndSpent,
+            wantsLeftMonth = wantsLeftMonth,
+            remainingDaysInMonth = remainingDaysInMonth,
+            wantsPerDay = wantsPerDay,
+            wantsPerWeek = wantsPerWeek,
+            variableBills = variableBills,
+            totalSpilloverToWants = totalSpilloverToWants,
+            totalSpilloverToEmergency = totalSpilloverToEmergency,
+            totalVariableBillOverages = totalVariableBillOverages,
+            flexiblePendingItems = flexiblePendingItems,
+            budgetSettings = budgetSettings
+        )
+    }
+
+    /**
      * Computes single-wallet Dashboard metrics using the primary wallet sorted by sortOrder.
+     * Preserves cumulative totalIncome/totalExpenses/netBalance for Cash on Hand AND computes
+     * periodIncome/periodExpenses for the selected month/year (or full year in ANNUAL mode).
      */
     fun computeDashboardByWallet(
         wallets: List<Wallet>,
@@ -530,7 +1048,6 @@ object FinanceMath {
             periodEnd = LocalDate.of(year, 12, 31)
         }
 
-        // Pre-parse expense dates once
         val parsedExpenses = allExpenses
             .filter { visibleIds.contains(it.walletId) }
             .mapNotNull { exp ->
@@ -573,10 +1090,16 @@ object FinanceMath {
             val totalIncome = walletInc.sumOf { it.amount }
             val totalExpenses = walletExps.sumOf { it.first.amount }
 
-            // Period category breakdown
+            val periodIncome = walletInc.sumOf { inc ->
+                val d = parseLocalDate(inc.incomeDate)
+                if (d != null && !d.isBefore(periodStart) && !d.isAfter(periodEnd)) inc.amount else 0.0
+            }
+
+            var periodExpenses = 0.0
             val catMap = linkedMapOf<String, CategorySpend>()
             walletExps.forEach { (exp, date) ->
                 if (!date.isBefore(periodStart) && !date.isAfter(periodEnd)) {
+                    periodExpenses += exp.amount
                     val key = exp.categoryId ?: "__unknown__"
                     val existing = catMap[key]
                     if (existing == null) {
@@ -593,7 +1116,6 @@ object FinanceMath {
             }
             val categorySpends = catMap.values.sortedByDescending { it.totalAmount }
 
-            // Trend data
             val trendData = trendWindows.map { (label, ym) ->
                 val total = walletExps.sumOf { (exp, date) ->
                     if (date.year == ym.year && date.monthValue == ym.monthValue) exp.amount else 0.0
@@ -601,7 +1123,6 @@ object FinanceMath {
                 TrendPoint(label = label, total = total)
             }
 
-            // Averages top 5
             val avgMap = linkedMapOf<String, CategoryAverage>()
             walletExps.forEach { (exp, date) ->
                 if (!date.isBefore(avgStart) && date.isBefore(avgEndExclusive)) {
@@ -627,14 +1148,17 @@ object FinanceMath {
                 trendData = trendData,
                 averages = topAverages,
                 totalIncome = totalIncome,
-                totalExpenses = totalExpenses
+                totalExpenses = totalExpenses,
+                periodIncome = periodIncome,
+                periodExpenses = periodExpenses
             )
         }
 
         val allTotalIncome = walletsData.sumOf { it.totalIncome }
         val allTotalExpenses = walletsData.sumOf { it.totalExpenses }
+        val periodIncome = walletsData.sumOf { it.periodIncome }
+        val periodExpenses = walletsData.sumOf { it.periodExpenses }
 
-        // Combined metrics for the single primary wallet
         val combinedCatMap = linkedMapOf<String, CategorySpend>()
         walletsData.forEach { wData ->
             wData.expenses.forEach { spend ->
@@ -676,7 +1200,7 @@ object FinanceMath {
 
         return DashboardSummary(
             walletsData = walletsData,
-            activeWalletName = primary?.name ?: "My Balance",
+            activeWalletName = primary?.name ?: "Cash on Hand",
             totalIncome = allTotalIncome,
             totalExpenses = allTotalExpenses,
             allTotalIncome = allTotalIncome,
@@ -684,7 +1208,9 @@ object FinanceMath {
             rawCategorySpends = combinedSpends,
             filteredCategorySpends = filteredCombinedSpends,
             trendData = combinedTrend,
-            averages = combinedAverages
+            averages = combinedAverages,
+            periodIncome = periodIncome,
+            periodExpenses = periodExpenses
         )
     }
 

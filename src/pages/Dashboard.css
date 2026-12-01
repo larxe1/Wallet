@@ -4,6 +4,13 @@
   margin: 0 auto;
   color: var(--text-primary, #F2F7F5);
   font-family: var(--font-sans, 'Manrope', system-ui, sans-serif);
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.dash-budget-wrap {
+  width: 100%;
 }
 
 .dash-shell-grid {
@@ -692,6 +699,16 @@
   font-weight: 600;
   color: var(--text-muted, #6E857D);
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.dash-rec-split {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--text-secondary, #98ADA6);
   font-variant-numeric: tabular-nums;
 }
 
