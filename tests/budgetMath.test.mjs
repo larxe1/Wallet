@@ -1603,3 +1603,262 @@ test('v2.3 emergency fund expense tag (use_emergency_fund) and wantsCategoryBrea
   assert.equal(cash.thisMonth.postedOutflow, 11900); // 3000 + 1200 + 800 + 900 + 4500 + 1500
   assert.equal(cash.allTime.postedOutflow, 13900); // + 2000 prior EF
 });
+
+test('v2.4 emergencySourceBreakdown: marginal sequential attribution, recurring-first stability, centavo conservation, fixed mode, and emergencyDirectItems', () => {
+  const padalaRule = {
+    id: 'r-padala',
+    type: 'income',
+    amount: 60000,
+    description: 'Padala',
+    wallet_id: 'w1',
+    frequency_type: 'monthly',
+    day_of_month: 15,
+    is_active: true,
+  };
+  const rentRule = {
+    id: 'r-rent',
+    type: 'expense',
+    amount: 40000,
+    description: 'Rent',
+    wallet_id: 'w1',
+    frequency_type: 'monthly',
+    day_of_month: 5,
+    expense_class: 'essential',
+    is_active: true,
+  };
+  const sinkingFunds = [
+    {
+      id: 'sf-1',
+      name: 'Annual Fund',
+      target_amount: 6000,
+      saved_amount: 0,
+      target_date: '2026-12-31',
+      monthly_override: 6000,
+      is_active: true,
+    },
+  ];
+  // Fixed deductions = 40,000 (Rent) + 6,000 (Sinking) + 8,000 (Grocery) = 54,000
+  const settings = {
+    emergency_mode: 'percent',
+    emergency_value: 10,
+    grocery_budget: 8000,
+  };
+
+  const oldCarryover = {
+    id: 'i-carry',
+    wallet_id: 'w1',
+    amount: 15000,
+    description: 'Old Carryover',
+    income_date: '2026-12-01',
+    budget_allocation: 'budget',
+  };
+  const minorIncome = {
+    id: 'i-minor',
+    wallet_id: 'w1',
+    amount: 1000,
+    description: 'Minor Income',
+    income_date: '2026-12-10',
+    budget_allocation: 'budget',
+  };
+  const padalaPosted = {
+    id: 'i-padala',
+    wallet_id: 'w1',
+    amount: 60000,
+    description: 'Padala',
+    income_date: '2026-12-15',
+    recurring_id: 'r-padala',
+    budget_allocation: 'budget',
+  };
+
+  // 1. Before Minor Income arrives & while Padala is still expected (unposted)
+  const beforeMinorPlan = computeBudgetPlan({
+    year: 2026,
+    month: 12,
+    monthExpenses: [],
+    monthIncome: [oldCarryover],
+    recurring: [padalaRule, rentRule],
+    budgetSettings: settings,
+    sinkingFunds,
+    todayYmd: '2026-12-05',
+  });
+  assert.equal(beforeMinorPlan.baseEmergencyAllocation, 2100);
+  assert.deepEqual(
+    beforeMinorPlan.emergencySourceBreakdown.map((s) => ({
+      label: s.label,
+      incomeAmount: s.incomeAmount,
+      allocatableAmount: s.allocatableAmount,
+      efAmount: s.efAmount,
+      kind: s.kind,
+    })),
+    [
+      { label: 'Padala', incomeAmount: 60000, allocatableAmount: 6000, efAmount: 600, kind: 'expected' },
+      { label: 'Old Carryover', incomeAmount: 15000, allocatableAmount: 15000, efAmount: 1500, kind: 'posted' },
+    ],
+  );
+
+  // 2. Minor Income arrives Dec 10 (Padala still unposted): prior sources MUST remain 600 & 1500!
+  const withMinorUnpostedPlan = computeBudgetPlan({
+    year: 2026,
+    month: 12,
+    monthExpenses: [],
+    monthIncome: [oldCarryover, minorIncome],
+    recurring: [padalaRule, rentRule],
+    budgetSettings: settings,
+    sinkingFunds,
+    todayYmd: '2026-12-10',
+  });
+  assert.equal(withMinorUnpostedPlan.baseEmergencyAllocation, 2200);
+  assert.deepEqual(
+    withMinorUnpostedPlan.emergencySourceBreakdown.map((s) => ({
+      label: s.label,
+      incomeAmount: s.incomeAmount,
+      allocatableAmount: s.allocatableAmount,
+      efAmount: s.efAmount,
+    })),
+    [
+      { label: 'Padala', incomeAmount: 60000, allocatableAmount: 6000, efAmount: 600 },
+      { label: 'Old Carryover', incomeAmount: 15000, allocatableAmount: 15000, efAmount: 1500 },
+      { label: 'Minor Income', incomeAmount: 1000, allocatableAmount: 1000, efAmount: 100 },
+    ],
+  );
+
+  // 3. Padala posts on Dec 15 (recurring_id set): ALL source EF amounts remain 100% identical!
+  const withPadalaPostedPlan = computeBudgetPlan({
+    year: 2026,
+    month: 12,
+    monthExpenses: [],
+    monthIncome: [oldCarryover, minorIncome, padalaPosted],
+    recurring: [padalaRule, rentRule],
+    budgetSettings: settings,
+    sinkingFunds,
+    todayYmd: '2026-12-15',
+  });
+  assert.equal(withPadalaPostedPlan.baseEmergencyAllocation, 2200);
+  assert.deepEqual(
+    withPadalaPostedPlan.emergencySourceBreakdown.map((s) => ({
+      label: s.label,
+      incomeAmount: s.incomeAmount,
+      allocatableAmount: s.allocatableAmount,
+      efAmount: s.efAmount,
+      kind: s.kind,
+    })),
+    [
+      { label: 'Padala', incomeAmount: 60000, allocatableAmount: 6000, efAmount: 600, kind: 'posted' },
+      { label: 'Old Carryover', incomeAmount: 15000, allocatableAmount: 15000, efAmount: 1500, kind: 'posted' },
+      { label: 'Minor Income', incomeAmount: 1000, allocatableAmount: 1000, efAmount: 100, kind: 'posted' },
+    ],
+  );
+  assert.equal(
+    withPadalaPostedPlan.incomeBreakdown.find((i) => i.label === 'Padala')?.isRecurring,
+    true,
+  );
+  assert.equal(
+    withPadalaPostedPlan.incomeBreakdown.find((i) => i.label === 'Old Carryover')?.isRecurring,
+    false,
+  );
+
+  // 4. Exact centavo conservation on awkward fractional amounts & percentage (e.g., 15% & 13%)
+  for (const pct of [10, 13, 15, 17]) {
+    const awkwardPlan = computeBudgetPlan({
+      year: 2027,
+      month: 1,
+      monthExpenses: [],
+      monthIncome: [
+        { id: 'a1', wallet_id: 'w1', amount: 12345.67, description: 'Salary', income_date: '2027-01-15', recurring_id: 'r-sal', budget_allocation: 'budget' },
+        { id: 'a2', wallet_id: 'w1', amount: 3333.33, description: 'Side Gig', income_date: '2027-01-10', budget_allocation: 'budget' },
+        { id: 'a3', wallet_id: 'w1', amount: 777.77, description: 'Refund', income_date: '2027-01-03', budget_allocation: 'budget' },
+      ],
+      allIncome: [
+        { id: 'prev-co', wallet_id: 'w1', amount: 444.44, description: 'Dec Carry', income_date: '2026-12-28', budget_allocation: 'next_month' },
+        { id: 'a1', wallet_id: 'w1', amount: 12345.67, description: 'Salary', income_date: '2027-01-15', recurring_id: 'r-sal', budget_allocation: 'budget' },
+        { id: 'a2', wallet_id: 'w1', amount: 3333.33, description: 'Side Gig', income_date: '2027-01-10', budget_allocation: 'budget' },
+        { id: 'a3', wallet_id: 'w1', amount: 777.77, description: 'Refund', income_date: '2027-01-03', budget_allocation: 'budget' },
+      ],
+      recurring: [
+        { id: 'r-sal', type: 'income', amount: 12345.67, description: 'Salary', wallet_id: 'w1', frequency_type: 'monthly', day_of_month: 15, is_active: true },
+        { id: 'r-bill', type: 'expense', amount: 13000.11, description: 'Fixed Bill', wallet_id: 'w1', frequency_type: 'monthly', day_of_month: 5, expense_class: 'essential', is_active: true },
+      ],
+      budgetSettings: { emergency_mode: 'percent', emergency_value: pct, grocery_budget: 0 },
+      todayYmd: '2027-01-20',
+    });
+
+    // Salary (12345.67) is completely absorbed by Fixed Bill (13000.11) -> efAmount = 0, allocatable = 0;
+    // Carryover from Dec (444.44) absorbs remaining 654.44 -> 444.44 absorbed, allocatable = 0;
+    // Refund (Jan 3, 777.77) absorbs remaining 210.00 -> allocatable = 567.77;
+    // Side Gig (Jan 10, 3333.33) -> allocatable = 3333.33.
+    assert.deepEqual(
+      awkwardPlan.emergencySourceBreakdown.map((s) => s.label),
+      ['Salary', 'Carryover from Dec', 'Refund', 'Side Gig'],
+    );
+    assert.equal(awkwardPlan.emergencySourceBreakdown[0].allocatableAmount, 0);
+    assert.equal(awkwardPlan.emergencySourceBreakdown[0].efAmount, 0);
+    assert.equal(awkwardPlan.emergencySourceBreakdown[1].allocatableAmount, 0);
+    assert.equal(awkwardPlan.emergencySourceBreakdown[1].efAmount, 0);
+
+    const sumEfCents = awkwardPlan.emergencySourceBreakdown.reduce(
+      (sum, s) => sum + toCents(s.efAmount),
+      0,
+    );
+    assert.equal(sumEfCents, toCents(awkwardPlan.baseEmergencyAllocation));
+  }
+
+  // 5. Fixed emergency mode sequential cap fill + emergencyDirectItems (direct + split)
+  const fixedAndDirectPlan = computeBudgetPlan({
+    year: 2027,
+    month: 2,
+    monthExpenses: [],
+    monthIncome: [
+      { id: 'f1', wallet_id: 'w1', amount: 15000, description: 'Salary', income_date: '2027-02-05', recurring_id: 'r-f1', budget_allocation: 'budget' },
+      { id: 'f2', wallet_id: 'w1', amount: 8000, description: 'Bonus', income_date: '2027-02-12', budget_allocation: 'budget' },
+      { id: 'd1', wallet_id: 'w1', amount: 2500, description: 'EF Direct', income_date: '2027-02-07', budget_allocation: 'emergency' },
+      {
+        id: 'd2',
+        wallet_id: 'w1',
+        amount: 5000,
+        description: 'Tax Refund',
+        income_date: '2027-02-14',
+        budget_allocation: 'split',
+        allocation_splits: { wants: 3000, emergency: 2000 },
+      },
+    ],
+    allIncome: [
+      { id: 'prior-ef', wallet_id: 'w1', amount: 9000, description: 'Jan EF', income_date: '2027-01-20', budget_allocation: 'emergency' },
+      { id: 'f1', wallet_id: 'w1', amount: 15000, description: 'Salary', income_date: '2027-02-05', recurring_id: 'r-f1', budget_allocation: 'budget' },
+      { id: 'f2', wallet_id: 'w1', amount: 8000, description: 'Bonus', income_date: '2027-02-12', budget_allocation: 'budget' },
+      { id: 'd1', wallet_id: 'w1', amount: 2500, description: 'EF Direct', income_date: '2027-02-07', budget_allocation: 'emergency' },
+      {
+        id: 'd2',
+        wallet_id: 'w1',
+        amount: 5000,
+        description: 'Tax Refund',
+        income_date: '2027-02-14',
+        budget_allocation: 'split',
+        allocation_splits: { wants: 3000, emergency: 2000 },
+      },
+    ],
+    recurring: [
+      { id: 'r-f1', type: 'income', amount: 15000, description: 'Salary', wallet_id: 'w1', frequency_type: 'monthly', day_of_month: 5, is_active: true },
+      { id: 'r-rent', type: 'expense', amount: 10000, description: 'Rent', wallet_id: 'w1', frequency_type: 'monthly', day_of_month: 5, expense_class: 'essential', is_active: true },
+    ],
+    budgetSettings: { emergency_mode: 'fixed', emergency_value: 7000, grocery_budget: 0 },
+    todayYmd: '2027-02-15',
+  });
+  // Salary (15k) absorbs Rent (10k) -> allocatable 5k -> takes 5k of 7k fixed cap;
+  // Bonus (8k) -> allocatable 8k -> takes remaining 2k of 7k fixed cap.
+  assert.equal(fixedAndDirectPlan.baseEmergencyAllocation, 7000);
+  assert.deepEqual(
+    fixedAndDirectPlan.emergencySourceBreakdown.map((s) => ({
+      label: s.label,
+      allocatableAmount: s.allocatableAmount,
+      efAmount: s.efAmount,
+    })),
+    [
+      { label: 'Salary', allocatableAmount: 5000, efAmount: 5000 },
+      { label: 'Bonus', allocatableAmount: 8000, efAmount: 2000 },
+    ],
+  );
+  assert.deepEqual(fixedAndDirectPlan.emergencyDirectItems, [
+    { label: 'EF Direct', amount: 2500, date: '2027-02-07' },
+    { label: 'Tax Refund', amount: 2000, date: '2027-02-14' },
+  ]);
+});

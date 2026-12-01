@@ -513,6 +513,21 @@ data class EmergencyFundSpentItem(
     val date: String = ""
 )
 
+data class EmergencySourceItem(
+    val label: String,
+    val incomeAmount: Double,
+    val allocatableAmount: Double,
+    val efAmount: Double,
+    val kind: String,
+    val date: String? = null
+)
+
+data class EmergencyDirectItem(
+    val label: String,
+    val amount: Double,
+    val date: String? = null
+)
+
 data class WantsCategoryItem(
     val categoryName: String,
     val amount: Double,
@@ -591,6 +606,8 @@ data class BudgetPlanSummary(
     val essentialBreakdown: List<BudgetBreakdownItem> = emptyList(),
     val sinkingBreakdown: List<BudgetBreakdownItem> = emptyList(),
     val emergencyBreakdown: List<BudgetBreakdownItem> = emptyList(),
+    val emergencySourceBreakdown: List<EmergencySourceItem> = emptyList(),
+    val emergencyDirectItems: List<EmergencyDirectItem> = emptyList(),
     val wantsAllowanceBreakdown: List<BudgetBreakdownItem> = emptyList(),
     val wantsSpentBreakdown: List<BudgetBreakdownItem> = emptyList(),
     val groceryBudget: Double = 0.0,

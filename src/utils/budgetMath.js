@@ -713,7 +713,15 @@ export function computeBudgetPlan({
 
     if (alloc === 'budget') {
       postedIncomeCents += amountCents;
-      incomeBreakdown.push({ label, amount, kind: 'posted', date });
+      const isRecurring = Boolean(inc.recurring_id ?? inc.recurringId);
+      incomeBreakdown.push({
+        label,
+        amount,
+        kind: 'posted',
+        date,
+        isRecurring,
+        _amountCents: amountCents,
+      });
     } else if (alloc === 'wants') {
       extraWantsIncomeCents += amountCents;
       directWantsItems.push({ id, label, amount, kind: 'direct', date });
@@ -834,6 +842,9 @@ export function computeBudgetPlan({
       label: `Carryover from ${prevMonthLabel}`,
       amount: fromCents(priorMonthCarryoverCents),
       kind: 'carryover',
+      date: '',
+      isRecurring: false,
+      _amountCents: priorMonthCarryoverCents,
     });
   }
 
@@ -851,6 +862,9 @@ export function computeBudgetPlan({
           label: rule.description || 'Recurring Income',
           amount: fromCents(amountCents),
           kind: 'expected',
+          date: '',
+          isRecurring: true,
+          _amountCents: amountCents,
         });
       }
     } else {
@@ -865,6 +879,9 @@ export function computeBudgetPlan({
           label: rule.description || 'Recurring Income',
           amount: fromCents(expectedCents),
           kind: 'expected',
+          date: '',
+          isRecurring: true,
+          _amountCents: expectedCents,
         });
       }
     }
@@ -1257,6 +1274,73 @@ export function computeBudgetPlan({
       ? Math.min(positiveBasePoolCents, toCents(emergencyValue))
       : Math.round(positiveBasePoolCents * (emergencyValue / 100));
 
+  // Marginal sequential attribution across ordered budget income sources (0.00 centavo drift)
+  const recurringSources = incomeBreakdown.filter((s) => s.isRecurring);
+  const carryoverSources = incomeBreakdown.filter((s) => !s.isRecurring && s.kind === 'carryover');
+  const nonRecurringPostedSources = incomeBreakdown
+    .filter((s) => !s.isRecurring && s.kind !== 'carryover')
+    .sort((a, b) => {
+      const da = a.date || '';
+      const db = b.date || '';
+      return da < db ? -1 : da > db ? 1 : 0;
+    });
+  const orderedEmergencySources = [
+    ...recurringSources,
+    ...carryoverSources,
+    ...nonRecurringPostedSources,
+  ];
+
+  const fixedDeductionsCents =
+    committedEssentialsCents +
+    sinkingFundMonthlyCents +
+    groceryBudgetCents +
+    essentialVariableBillsLeftoverCents;
+  let remainingDeductionsCents = Math.max(0, fixedDeductionsCents);
+  let cumAllocCents = 0;
+  let prevCumEfCents = 0;
+  const isFixedEmergency = emergencyMode === 'fixed';
+  const emergencySourceBreakdown = [];
+
+  for (const src of orderedEmergencySources) {
+    const srcCents = Math.max(0, src._amountCents ?? toCents(src.amount));
+    const absorbedCents = Math.min(srcCents, remainingDeductionsCents);
+    remainingDeductionsCents -= absorbedCents;
+    const allocatableCents = srcCents - absorbedCents;
+
+    let efCents = 0;
+    if (baseEmergencyAllocationCents > 0 && allocatableCents > 0) {
+      if (isFixedEmergency) {
+        efCents = Math.min(
+          allocatableCents,
+          Math.max(0, baseEmergencyAllocationCents - prevCumEfCents),
+        );
+        prevCumEfCents += efCents;
+      } else {
+        cumAllocCents += allocatableCents;
+        const nextCumEfCents = Math.round(cumAllocCents * (emergencyValue / 100));
+        efCents = Math.max(0, nextCumEfCents - prevCumEfCents);
+        prevCumEfCents = nextCumEfCents;
+      }
+    }
+
+    emergencySourceBreakdown.push({
+      label: src.label,
+      incomeAmount: fromCents(srcCents),
+      allocatableAmount: fromCents(allocatableCents),
+      efAmount: fromCents(efCents),
+      kind: src.kind,
+      date: src.date || null,
+    });
+  }
+
+  const emergencyDirectItems = extraAllocationItems
+    .filter((item) => item.target === 'emergency')
+    .map(({ label, amount, date }) => ({
+      label,
+      amount,
+      date: date || null,
+    }));
+
   const emergencyAllocationCents =
     baseEmergencyAllocationCents +
     totalSpilloverToEmergencyCents +
@@ -1400,6 +1484,7 @@ export function computeBudgetPlan({
   const cleanSinkingFundContributions = sinkingFundContributions.map(
     ({ _monthlySetAsideCents, ...rest }) => rest,
   );
+  const cleanIncomeBreakdown = incomeBreakdown.map(({ _amountCents, ...rest }) => rest);
 
   return {
     year: safeYear,
@@ -1454,10 +1539,12 @@ export function computeBudgetPlan({
     priorMonthAutoSweep,
     flexiblePendingItems,
     budgetSettings: { ...settings, grocery_budget: fromCents(groceryBudgetCents) },
-    incomeBreakdown,
+    incomeBreakdown: cleanIncomeBreakdown,
     essentialBreakdown,
     sinkingBreakdown,
     emergencyBreakdown,
+    emergencySourceBreakdown,
+    emergencyDirectItems,
     wantsAllowanceBreakdown,
     wantsSpentBreakdown,
   };

@@ -271,6 +271,8 @@
   border-radius: 12px;
   padding: 10px 12px;
   box-shadow: 0 18px 38px rgba(0, 0, 0, 0.6);
+  max-height: 360px;
+  overflow-y: auto;
 }
 
 .bp-wf-popover-title {
@@ -302,10 +304,54 @@
   color: var(--text-primary, #F2F7F5);
 }
 
+.bp-wf-popover-item--header {
+  font-weight: 600;
+}
+
 .bp-wf-popover-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.bp-wf-popover-name-wrap {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.bp-wf-popover-tag {
+  font-size: 0.67rem;
+  font-weight: 500;
+  color: var(--text-muted, #6E857D);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.bp-wf-popover-subblock {
+  margin: 6px 0 8px 6px;
+  padding: 4px 0 4px 10px;
+  border-left: 2px solid rgba(142, 124, 248, 0.35);
+}
+
+.bp-wf-popover-subtitle {
+  font-size: 0.64rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted, #6E857D);
+  margin-bottom: 4px;
+}
+
+.bp-wf-popover-sublist {
+  max-height: 140px;
+  gap: 3px;
+}
+
+.bp-wf-popover-subitem {
+  font-size: 0.75rem;
 }
 
 .bp-wf-popover-amt {
@@ -317,6 +363,10 @@
 
 .bp-wf-popover-amt.is-danger {
   color: #ff9ba9;
+}
+
+.bp-wf-popover-amt.is-muted {
+  color: var(--text-muted, #6E857D);
 }
 
 .bp-wf-popover-section {

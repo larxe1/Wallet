@@ -94,10 +94,11 @@ export default function BudgetPlanPanel({
     popoverTitle,
     secondaryTitle,
     secondaryItems = [],
+    customPopover = null,
   }) => {
     const hasPrimary = Array.isArray(items) && items.length > 0;
     const hasSecondary = Array.isArray(secondaryItems) && secondaryItems.length > 0;
-    const hasItems = hasPrimary || hasSecondary;
+    const hasItems = Boolean(customPopover) || hasPrimary || hasSecondary;
     const isOpen = activePopoverKey === keyId && hasItems;
 
     const formatPopoverAmt = (amt) => {
@@ -128,43 +129,49 @@ export default function BudgetPlanPanel({
 
         {isOpen && (
           <div className="bp-wf-popover" role="tooltip">
-            {hasPrimary && (
+            {customPopover ? (
+              customPopover
+            ) : (
               <>
-                <div className="bp-wf-popover-title">{popoverTitle || label}</div>
-                <ul className="bp-wf-popover-list">
-                  {items.map((item, idx) => (
-                    <li key={`${keyId}-${idx}`} className="bp-wf-popover-item">
-                      <span className="bp-wf-popover-name">{item.label}</span>
-                      <span
-                        className={`bp-wf-popover-amt tabular-nums ${
-                          Number(item.amount) < 0 ? 'is-danger' : ''
-                        }`}
-                      >
-                        {formatPopoverAmt(item.amount)}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
+                {hasPrimary && (
+                  <>
+                    <div className="bp-wf-popover-title">{popoverTitle || label}</div>
+                    <ul className="bp-wf-popover-list">
+                      {items.map((item, idx) => (
+                        <li key={`${keyId}-${idx}`} className="bp-wf-popover-item">
+                          <span className="bp-wf-popover-name">{item.label}</span>
+                          <span
+                            className={`bp-wf-popover-amt tabular-nums ${
+                              Number(item.amount) < 0 ? 'is-danger' : ''
+                            }`}
+                          >
+                            {formatPopoverAmt(item.amount)}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                )}
+                {hasSecondary && (
+                  <div className={hasPrimary ? 'bp-wf-popover-section' : ''}>
+                    <div className="bp-wf-popover-title">{secondaryTitle || 'Summary'}</div>
+                    <ul className="bp-wf-popover-list">
+                      {secondaryItems.map((item, idx) => (
+                        <li key={`${keyId}-sec-${idx}`} className="bp-wf-popover-item">
+                          <span className="bp-wf-popover-name">{item.label}</span>
+                          <span
+                            className={`bp-wf-popover-amt tabular-nums ${
+                              Number(item.amount) < 0 ? 'is-danger' : ''
+                            }`}
+                          >
+                            {formatPopoverAmt(item.amount)}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </>
-            )}
-            {hasSecondary && (
-              <div className={hasPrimary ? 'bp-wf-popover-section' : ''}>
-                <div className="bp-wf-popover-title">{secondaryTitle || 'Summary'}</div>
-                <ul className="bp-wf-popover-list">
-                  {secondaryItems.map((item, idx) => (
-                    <li key={`${keyId}-sec-${idx}`} className="bp-wf-popover-item">
-                      <span className="bp-wf-popover-name">{item.label}</span>
-                      <span
-                        className={`bp-wf-popover-amt tabular-nums ${
-                          Number(item.amount) < 0 ? 'is-danger' : ''
-                        }`}
-                      >
-                        {formatPopoverAmt(item.amount)}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
             )}
           </div>
         )}
@@ -367,6 +374,152 @@ export default function BudgetPlanPanel({
   const emergencySpentItems = Array.isArray(plan.emergencyFundSpentItems)
     ? plan.emergencyFundSpentItems
     : [];
+  const emergencySources = Array.isArray(plan.emergencySourceBreakdown)
+    ? plan.emergencySourceBreakdown
+    : [];
+  const emergencyDirectItems = Array.isArray(plan.emergencyDirectItems)
+    ? plan.emergencyDirectItems
+    : [];
+  const isFixedEmergencyMode = budgetSettings?.emergency_mode === 'fixed';
+  const baseEmergencyRowLabel = isFixedEmergencyMode
+    ? 'Fixed Emergency Allocation'
+    : `${Number(budgetSettings?.emergency_value ?? 20)}% of Left to Allocate`;
+  const baseEmergencyAmount = Number(plan.baseEmergencyAllocation ?? 0);
+  const emergencyNonBaseItems = (plan.emergencyBreakdown || []).filter(
+    (item) => item?.kind !== 'base',
+  );
+  const showBaseEmergencySection = baseEmergencyAmount > 0 || emergencySources.length > 0;
+  const hasEmergencyAdditions =
+    showBaseEmergencySection ||
+    emergencyNonBaseItems.length > 0 ||
+    emergencyDirectItems.length > 0 ||
+    monthDirectEmergency > 0;
+
+  const emergencyPopoverContent = (
+    <>
+      <div className="bp-wf-popover-title">Emergency Fund</div>
+      {showBaseEmergencySection && (
+        <>
+          <ul className="bp-wf-popover-list">
+            <li className="bp-wf-popover-item bp-wf-popover-item--header">
+              <span className="bp-wf-popover-name">{baseEmergencyRowLabel}</span>
+              <span className="bp-wf-popover-amt tabular-nums">{fmt(baseEmergencyAmount)}</span>
+            </li>
+          </ul>
+          {emergencySources.length > 0 && (
+            <div className="bp-wf-popover-subblock">
+              <div className="bp-wf-popover-subtitle">BY INCOME SOURCE</div>
+              <ul className="bp-wf-popover-list bp-wf-popover-sublist">
+                {emergencySources.map((src, idx) => {
+                  const incomeAmt = Number(src.incomeAmount) || 0;
+                  const allocAmt = Number(src.allocatableAmount) || 0;
+                  const efAmt = Number(src.efAmount) || 0;
+                  let subTag = null;
+                  if (allocAmt > 0 && allocAmt < incomeAmt) {
+                    subTag = 'after fixed bills';
+                  } else if (incomeAmt > 0 && efAmt === 0 && allocAmt === 0) {
+                    subTag = 'covered fixed bills';
+                  }
+                  return (
+                    <li
+                      key={`ef-src-${idx}`}
+                      className="bp-wf-popover-item bp-wf-popover-subitem"
+                    >
+                      <span className="bp-wf-popover-name-wrap">
+                        <span className="bp-wf-popover-name">{src.label}</span>
+                        {subTag && <span className="bp-wf-popover-tag">{subTag}</span>}
+                      </span>
+                      <span
+                        className={`bp-wf-popover-amt tabular-nums ${
+                          efAmt === 0 ? 'is-muted' : ''
+                        }`}
+                      >
+                        {fmt(efAmt)}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
+        </>
+      )}
+
+      {(emergencyNonBaseItems.length > 0 ||
+        emergencyDirectItems.length > 0 ||
+        monthDirectEmergency > 0) && (
+        <ul className="bp-wf-popover-list">
+          {emergencyNonBaseItems.map((item, idx) => (
+            <li key={`ef-extra-${idx}`} className="bp-wf-popover-item">
+              <span className="bp-wf-popover-name">{item.label}</span>
+              <span className="bp-wf-popover-amt tabular-nums">{fmt(item.amount)}</span>
+            </li>
+          ))}
+          {emergencyDirectItems.length > 0
+            ? emergencyDirectItems.map((item, idx) => (
+                <li key={`ef-dir-${idx}`} className="bp-wf-popover-item">
+                  <span className="bp-wf-popover-name">{`+ ${item.label} (Direct/Split)`}</span>
+                  <span className="bp-wf-popover-amt tabular-nums">{`+${fmt(item.amount)}`}</span>
+                </li>
+              ))
+            : monthDirectEmergency > 0 && (
+                <li className="bp-wf-popover-item">
+                  <span className="bp-wf-popover-name">+ Direct EF Income (this month)</span>
+                  <span className="bp-wf-popover-amt tabular-nums">
+                    {`+${fmt(monthDirectEmergency)}`}
+                  </span>
+                </li>
+              )}
+        </ul>
+      )}
+
+      <div className={hasEmergencyAdditions ? 'bp-wf-popover-section' : ''}>
+        <ul className="bp-wf-popover-list">
+          <li className="bp-wf-popover-item">
+            <span className="bp-wf-popover-name">Current EF Balance</span>
+            <span className="bp-wf-popover-amt tabular-nums">{fmt(emergencyBalance)}</span>
+          </li>
+          {emergencyTarget > 0 && (
+            <li className="bp-wf-popover-item">
+              <span className="bp-wf-popover-name">
+                {`Target (${emergencyPctProgress}% funded)`}
+              </span>
+              <span className="bp-wf-popover-amt tabular-nums">{fmt(emergencyTarget)}</span>
+            </li>
+          )}
+        </ul>
+      </div>
+
+      {monthEmergencySpent > 0 && (
+        <div className="bp-wf-popover-section">
+          <div className="bp-wf-popover-title">EF Used This Month</div>
+          <ul className="bp-wf-popover-list">
+            {emergencySpentItems.length > 0 ? (
+              emergencySpentItems.map((it, idx) => (
+                <li key={`ef-spent-${idx}`} className="bp-wf-popover-item">
+                  <span className="bp-wf-popover-name">
+                    {`${it.label || 'EF Expense'}${
+                      it.categoryName ? ` (${it.categoryName})` : ''
+                    }`}
+                  </span>
+                  <span className="bp-wf-popover-amt tabular-nums is-danger">
+                    {`-${fmt(Math.abs(Number(it.amount) || 0))}`}
+                  </span>
+                </li>
+              ))
+            ) : (
+              <li className="bp-wf-popover-item">
+                <span className="bp-wf-popover-name">EF Used This Month</span>
+                <span className="bp-wf-popover-amt tabular-nums is-danger">
+                  {`-${fmt(monthEmergencySpent)}`}
+                </span>
+              </li>
+            )}
+          </ul>
+        </div>
+      )}
+    </>
+  );
 
   const autoSweep = plan.priorMonthAutoSweep;
   const extraAllocationItems = Array.isArray(plan.extraAllocationItems)
@@ -541,7 +694,7 @@ export default function BudgetPlanPanel({
             {renderBudgetRow({
               keyId: 'emergency',
               label: `- Emergency Fund (${
-                budgetSettings?.emergency_mode === 'fixed'
+                isFixedEmergencyMode
                   ? 'Fixed'
                   : `${Number(budgetSettings?.emergency_value ?? 20)}%`
               })`,
@@ -549,34 +702,7 @@ export default function BudgetPlanPanel({
               noteClass: monthEmergencySpent > 0 ? 'is-violet' : '',
               value: `-${fmt(plan.emergencyAllocation)}`,
               valueClass: 'is-violet',
-              items: [
-                ...(plan.emergencyBreakdown || []),
-                { label: 'Current EF Balance', amount: emergencyBalance },
-                ...(emergencyTarget > 0
-                  ? [
-                      {
-                        label: `Target (${emergencyPctProgress}% funded)`,
-                        amount: emergencyTarget,
-                      },
-                    ]
-                  : []),
-                ...(monthDirectEmergency > 0
-                  ? [{ label: '+ Direct EF Income (this month)', amount: monthDirectEmergency }]
-                  : []),
-              ],
-              popoverTitle: 'Emergency Fund',
-              secondaryTitle: monthEmergencySpent > 0 ? 'EF Used This Month' : undefined,
-              secondaryItems:
-                monthEmergencySpent > 0
-                  ? emergencySpentItems.length > 0
-                    ? emergencySpentItems.map((it) => ({
-                        label: `${it.label || 'EF Expense'}${
-                          it.categoryName ? ` (${it.categoryName})` : ''
-                        }`,
-                        amount: -Math.abs(Number(it.amount) || 0),
-                      }))
-                    : [{ label: 'EF Used This Month', amount: -monthEmergencySpent }]
-                  : [],
+              customPopover: emergencyPopoverContent,
             })}
 
             {autoSweep?.total > 0 &&

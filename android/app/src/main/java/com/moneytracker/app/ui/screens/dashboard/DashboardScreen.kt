@@ -1336,7 +1336,12 @@ private fun MoneyLeftBreakdownCard(
     val hasEmergencyActivity = plan.monthDirectEmergencyIncome > 0.0 ||
         plan.monthEmergencyFundSpent > 0.0 ||
         plan.emergencyAllocation > 0.0
-    val canExpandEmergency = plan.emergencyBreakdown.isNotEmpty() || plan.emergencyFundSpentItems.isNotEmpty()
+    val canExpandEmergency = plan.emergencyBreakdown.isNotEmpty() ||
+        plan.emergencySourceBreakdown.isNotEmpty() ||
+        plan.emergencyDirectItems.isNotEmpty() ||
+        plan.emergencyFundSpentItems.isNotEmpty() ||
+        hasEmergencyActivity ||
+        plan.effectiveEmergencyBalance != 0.0
 
     var expandedKey by remember { mutableStateOf<String?>(null) }
 
@@ -1557,53 +1562,7 @@ private fun MoneyLeftBreakdownCard(
                 }
             }
             if (expandedKey == "emergency" && canExpandEmergency) {
-                if (plan.emergencyBreakdown.isNotEmpty()) {
-                    BudgetBreakdownList(items = plan.emergencyBreakdown, isPrivacyMode = isPrivacyMode)
-                }
-                if (plan.emergencyFundSpentItems.isNotEmpty()) {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 4.dp, bottom = 6.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        color = ObsidianColors.SkyBlue.copy(alpha = 0.08f),
-                        border = BorderStroke(1.dp, ObsidianColors.SkyBlue.copy(alpha = 0.25f))
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(
-                                text = "Used from EF this month",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = ObsidianColors.SkyBlue
-                            )
-                            plan.emergencyFundSpentItems.forEach { efItem ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "${efItem.label} (${efItem.categoryName})",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = ObsidianColors.TextPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = "-${FinanceMath.formatPhpCurrency(efItem.amount, masked = isPrivacyMode)}",
-                                        style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
-                                        color = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.Danger,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                EmergencyFundBreakdownCard(plan = plan, isPrivacyMode = isPrivacyMode)
             }
         }
 
@@ -1680,6 +1639,247 @@ private fun MoneyLeftBreakdownCard(
             },
             emphasized = true
         )
+    }
+}
+
+@Composable
+private fun EmergencyFundBreakdownCard(
+    plan: BudgetPlanSummary,
+    isPrivacyMode: Boolean
+) {
+    val baseItem = plan.emergencyBreakdown.firstOrNull { it.kind == "base" }
+    val otherItems = plan.emergencyBreakdown.filter { it.kind != "base" }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp, bottom = 6.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = ObsidianColors.JadeElevated,
+        border = BorderStroke(1.dp, ObsidianColors.Hairline)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (baseItem != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = baseItem.label,
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = ObsidianColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = FinanceMath.formatPhpCurrency(baseItem.amount, masked = isPrivacyMode),
+                        style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                        color = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.EmeraldPrimary,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            if (plan.emergencySourceBreakdown.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        text = "BY INCOME SOURCE",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.6.sp
+                        ),
+                        color = ObsidianColors.TextMuted
+                    )
+                    plan.emergencySourceBreakdown.forEach { src ->
+                        val subNote = when {
+                            src.allocatableAmount < src.incomeAmount && src.efAmount <= 0.0 && src.allocatableAmount <= 0.0 ->
+                                "covered fixed bills"
+                            src.allocatableAmount < src.incomeAmount && src.allocatableAmount > 0.0 ->
+                                "after fixed bills"
+                            else -> null
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = src.label,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ObsidianColors.TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (subNote != null) {
+                                    Text(
+                                        text = subNote,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ObsidianColors.TextMuted,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = FinanceMath.formatPhpCurrency(src.efAmount, masked = isPrivacyMode),
+                                style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                                color = if (src.efAmount > 0.0 && !isPrivacyMode) {
+                                    ObsidianColors.EmeraldPrimary
+                                } else {
+                                    ObsidianColors.TextSecondary
+                                },
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (plan.emergencyDirectItems.isNotEmpty()) {
+                plan.emergencyDirectItems.forEach { direct ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "+ ${direct.label} (Direct/Split)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ObsidianColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (isPrivacyMode) {
+                                "••••••"
+                            } else {
+                                "+${FinanceMath.formatPhpCurrency(direct.amount)}"
+                            },
+                            style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                            color = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.EmeraldPrimary,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            otherItems.forEach { item ->
+                val kindTag = when (item.kind) {
+                    "spillover" -> "Saved"
+                    "autosweep" -> "Auto-Sweep"
+                    else -> ""
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = item.label,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ObsidianColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (kindTag.isNotEmpty()) {
+                            Text(
+                                text = kindTag,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ObsidianColors.TextMuted
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = FinanceMath.formatPhpCurrency(item.amount, masked = isPrivacyMode),
+                        style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                        color = ObsidianColors.TextSecondary,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            if (plan.emergencyFundSpentItems.isNotEmpty()) {
+                HorizontalDivider(color = ObsidianColors.Hairline, thickness = 1.dp)
+                Text(
+                    text = "Used from EF this month",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = ObsidianColors.SkyBlue
+                )
+                plan.emergencyFundSpentItems.forEach { efItem ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${efItem.label} (${efItem.categoryName})",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ObsidianColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "-${FinanceMath.formatPhpCurrency(efItem.amount, masked = isPrivacyMode)}",
+                            style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                            color = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.Danger,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(color = ObsidianColors.Hairline, thickness = 1.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Current EF Balance",
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = ObsidianColors.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = FinanceMath.formatPhpCurrency(plan.effectiveEmergencyBalance, masked = isPrivacyMode),
+                    style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                    color = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.SkyBlue,
+                    maxLines = 1
+                )
+            }
+        }
     }
 }
 

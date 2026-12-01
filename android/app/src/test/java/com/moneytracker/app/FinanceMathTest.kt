@@ -1715,4 +1715,193 @@ class FinanceMathTest {
         assertEquals("Entertainment", plan.wantsCategoryBreakdown.first().categoryName)
         assertEquals(1000.0, plan.wantsCategoryBreakdown.first().amount, 1e-6)
     }
+
+    @Test
+    fun emergencySourceBreakdown_marginalAttributionStabilityCentavoConservationFixedModeAndDirectItems() {
+        val recurringPadala = RecurringTransaction(
+            id = "r-padala",
+            type = "income",
+            amount = 60000.0,
+            description = "Padala",
+            walletId = "w1",
+            frequencyType = "monthly",
+            dayOfMonth = 15
+        )
+        val recurringBills = RecurringTransaction(
+            id = "r-bills",
+            type = "expense",
+            amount = 40000.0,
+            description = "Rent & Utilities",
+            walletId = "w1",
+            frequencyType = "monthly",
+            dayOfMonth = 5,
+            expenseClass = "essential"
+        )
+        val sinkingFund = SinkingFund(
+            id = "sf-1",
+            name = "Annual Insurance",
+            targetAmount = 6000.0,
+            savedAmount = 0.0,
+            targetDate = "2026-12-31",
+            monthlyOverride = 6000.0
+        )
+        // Total fixed deductions = 40000 (essentials) + 6000 (sinking) + 8000 (grocery) = 54000
+        val settingsPct10 = BudgetSettings(
+            emergencyMode = "percent",
+            emergencyValue = 10.0,
+            groceryBudget = 8000.0
+        )
+
+        val oldCarryover = Income(
+            id = "i-carryover",
+            walletId = "w1",
+            amount = 15000.0,
+            description = "Old Carryover",
+            incomeDate = "2026-12-01",
+            budgetAllocation = "budget"
+        )
+        val minorIncome = Income(
+            id = "i-minor",
+            walletId = "w1",
+            amount = 1000.0,
+            description = "Minor Income",
+            incomeDate = "2026-12-10",
+            budgetAllocation = "budget"
+        )
+        val postedPadala = Income(
+            id = "i-padala",
+            walletId = "w1",
+            amount = 60000.0,
+            description = "Padala",
+            incomeDate = "2026-12-15",
+            recurringId = "r-padala",
+            budgetAllocation = "budget"
+        )
+
+        // 1. Before Minor Income arrives (Padala still expected)
+        val planBeforeMinor = FinanceMath.computeBudgetPlan(
+            year = 2026,
+            month = 12,
+            monthExpenses = emptyList(),
+            monthIncome = listOf(oldCarryover),
+            recurring = listOf(recurringPadala, recurringBills),
+            budgetSettings = settingsPct10,
+            sinkingFunds = listOf(sinkingFund),
+            today = LocalDate.of(2026, 12, 5)
+        )
+        assertEquals(2, planBeforeMinor.emergencySourceBreakdown.size)
+        assertEquals("Padala", planBeforeMinor.emergencySourceBreakdown[0].label)
+        assertEquals(6000.0, planBeforeMinor.emergencySourceBreakdown[0].allocatableAmount, 1e-6)
+        assertEquals(600.0, planBeforeMinor.emergencySourceBreakdown[0].efAmount, 1e-6)
+        assertEquals("Old Carryover", planBeforeMinor.emergencySourceBreakdown[1].label)
+        assertEquals(15000.0, planBeforeMinor.emergencySourceBreakdown[1].allocatableAmount, 1e-6)
+        assertEquals(1500.0, planBeforeMinor.emergencySourceBreakdown[1].efAmount, 1e-6)
+
+        // 2. Minor Income added mid-month (even passed before Old Carryover in input order) -> prior sources unchanged!
+        val planWithMinorUnpostedPadala = FinanceMath.computeBudgetPlan(
+            year = 2026,
+            month = 12,
+            monthExpenses = emptyList(),
+            monthIncome = listOf(minorIncome, oldCarryover),
+            recurring = listOf(recurringPadala, recurringBills),
+            budgetSettings = settingsPct10,
+            sinkingFunds = listOf(sinkingFund),
+            today = LocalDate.of(2026, 12, 10)
+        )
+        assertEquals(3, planWithMinorUnpostedPadala.emergencySourceBreakdown.size)
+        assertEquals("Padala", planWithMinorUnpostedPadala.emergencySourceBreakdown[0].label)
+        assertEquals(6000.0, planWithMinorUnpostedPadala.emergencySourceBreakdown[0].allocatableAmount, 1e-6)
+        assertEquals(600.0, planWithMinorUnpostedPadala.emergencySourceBreakdown[0].efAmount, 1e-6)
+        assertEquals("Old Carryover", planWithMinorUnpostedPadala.emergencySourceBreakdown[1].label)
+        assertEquals(1500.0, planWithMinorUnpostedPadala.emergencySourceBreakdown[1].efAmount, 1e-6)
+        assertEquals("Minor Income", planWithMinorUnpostedPadala.emergencySourceBreakdown[2].label)
+        assertEquals(1000.0, planWithMinorUnpostedPadala.emergencySourceBreakdown[2].allocatableAmount, 1e-6)
+        assertEquals(100.0, planWithMinorUnpostedPadala.emergencySourceBreakdown[2].efAmount, 1e-6)
+        assertEquals(2200.0, planWithMinorUnpostedPadala.baseEmergencyAllocation, 1e-6)
+        assertEquals(
+            planWithMinorUnpostedPadala.baseEmergencyAllocation,
+            planWithMinorUnpostedPadala.emergencySourceBreakdown.sumOf { it.efAmount },
+            1e-6
+        )
+
+        // 3. Padala transitions from expected -> posted (recurringId set): per-source EF remains identical!
+        val planPostedPadala = FinanceMath.computeBudgetPlan(
+            year = 2026,
+            month = 12,
+            monthExpenses = emptyList(),
+            monthIncome = listOf(oldCarryover, minorIncome, postedPadala),
+            recurring = listOf(recurringPadala, recurringBills),
+            budgetSettings = settingsPct10,
+            sinkingFunds = listOf(sinkingFund),
+            today = LocalDate.of(2026, 12, 15)
+        )
+        assertEquals(3, planPostedPadala.emergencySourceBreakdown.size)
+        assertEquals("Padala", planPostedPadala.emergencySourceBreakdown[0].label)
+        assertEquals(600.0, planPostedPadala.emergencySourceBreakdown[0].efAmount, 1e-6)
+        assertEquals("Old Carryover", planPostedPadala.emergencySourceBreakdown[1].label)
+        assertEquals(1500.0, planPostedPadala.emergencySourceBreakdown[1].efAmount, 1e-6)
+        assertEquals("Minor Income", planPostedPadala.emergencySourceBreakdown[2].label)
+        assertEquals(100.0, planPostedPadala.emergencySourceBreakdown[2].efAmount, 1e-6)
+        assertEquals(2200.0, planPostedPadala.baseEmergencyAllocation, 1e-6)
+
+        // 4. Exact centavo conservation on awkward fractional rate (15% on non-round allocatable amounts)
+        val awkwardPlan = FinanceMath.computeBudgetPlan(
+            year = 2026,
+            month = 12,
+            monthExpenses = emptyList(),
+            monthIncome = listOf(
+                Income(id = "a1", walletId = "w1", amount = 1000.03, description = "Base", incomeDate = "2026-12-01", recurringId = "r-a", budgetAllocation = "budget"),
+                Income(id = "a2", walletId = "w1", amount = 333.37, description = "Freelance 1", incomeDate = "2026-12-03", budgetAllocation = "budget"),
+                Income(id = "a3", walletId = "w1", amount = 111.13, description = "Freelance 2", incomeDate = "2026-12-07", budgetAllocation = "budget")
+            ),
+            recurring = emptyList(),
+            budgetSettings = BudgetSettings(emergencyMode = "percent", emergencyValue = 15.0, groceryBudget = 500.01),
+            today = LocalDate.of(2026, 12, 10)
+        )
+        val sumCents = awkwardPlan.emergencySourceBreakdown.sumOf { FinanceMath.toCents(it.efAmount) }
+        assertEquals(FinanceMath.toCents(awkwardPlan.baseEmergencyAllocation), sumCents)
+
+        // 5. Fixed mode sequential cap fill + emergencyDirectItems (direct + split)
+        val fixedAndDirectPlan = FinanceMath.computeBudgetPlan(
+            year = 2026,
+            month = 12,
+            monthExpenses = emptyList(),
+            monthIncome = listOf(
+                postedPadala,
+                oldCarryover,
+                minorIncome,
+                Income(
+                    id = "i-dir-ef",
+                    walletId = "w1",
+                    amount = 2500.0,
+                    description = "Bonus EF",
+                    incomeDate = "2026-12-05",
+                    budgetAllocation = "emergency"
+                ),
+                Income(
+                    id = "i-split-ef",
+                    walletId = "w1",
+                    amount = 4000.0,
+                    description = "Side Hustle",
+                    incomeDate = "2026-12-08",
+                    budgetAllocation = "split",
+                    allocationSplits = IncomeAllocationSplits(wants = 2500.0, emergency = 1500.0)
+                )
+            ),
+            recurring = listOf(recurringPadala, recurringBills),
+            budgetSettings = BudgetSettings(emergencyMode = "fixed", emergencyValue = 10000.0, groceryBudget = 8000.0),
+            sinkingFunds = listOf(sinkingFund),
+            today = LocalDate.of(2026, 12, 15)
+        )
+        // Allocatable: Padala 6000, Old Carryover 15000, Minor Income 1000; fixed cap 10000 -> 6000, 4000, 0
+        assertEquals(6000.0, fixedAndDirectPlan.emergencySourceBreakdown[0].efAmount, 1e-6)
+        assertEquals(4000.0, fixedAndDirectPlan.emergencySourceBreakdown[1].efAmount, 1e-6)
+        assertEquals(0.0, fixedAndDirectPlan.emergencySourceBreakdown[2].efAmount, 1e-6)
+        assertEquals(10000.0, fixedAndDirectPlan.baseEmergencyAllocation, 1e-6)
+        assertEquals(2, fixedAndDirectPlan.emergencyDirectItems.size)
+        assertEquals("Bonus EF", fixedAndDirectPlan.emergencyDirectItems[0].label)
+        assertEquals(2500.0, fixedAndDirectPlan.emergencyDirectItems[0].amount, 1e-6)
+        assertEquals("Side Hustle", fixedAndDirectPlan.emergencyDirectItems[1].label)
+        assertEquals(1500.0, fixedAndDirectPlan.emergencyDirectItems[1].amount, 1e-6)
+    }
 }
