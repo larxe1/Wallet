@@ -28,6 +28,34 @@ function defaultDateForViewedMonth(year, month1Based) {
   return formatYmd(year, month1Based, 1);
 }
 
+const SHORT_MONTHS = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
+function formatWeekRangeLabel(startYmd, endYmd) {
+  if (!startYmd || !endYmd) return '';
+  const [, sm, sd] = String(startYmd).split('-').map(Number);
+  const [, em, ed] = String(endYmd).split('-').map(Number);
+  if (!sm || !sd || !em || !ed) return '';
+  const sMon = SHORT_MONTHS[sm - 1] || '';
+  const eMon = SHORT_MONTHS[em - 1] || '';
+  if (sm === em) {
+    return sd === ed ? `${sMon} ${sd}` : `${sMon} ${sd}–${ed}`;
+  }
+  return `${sMon} ${sd}–${eMon} ${ed}`;
+}
+
 const CADENCE_LABELS = {
   one_time: 'One-time',
   semi_annual: 'Semi-Annual',
@@ -299,6 +327,54 @@ export default function BudgetPlanPanel({
   };
 
   const wantsNegative = plan.wantsLeftMonth < 0;
+  const isCurrentMonth = Boolean(plan.isCurrentMonth);
+  const wantsSpentToday = Number(plan.wantsSpentToday) || 0;
+  const todaySafeBudget = Number(plan.todaySafeBudget) || 0;
+  const todayWantsRemaining = Number(plan.todayWantsRemaining) || 0;
+  const isOverToday = Boolean(plan.isOverToday);
+  const wantsTodayItems = Array.isArray(plan.wantsTodayItems) ? plan.wantsTodayItems : [];
+  const hasTodayItems = isCurrentMonth && wantsTodayItems.length > 0;
+  const isTodayPopoverOpen = activePopoverKey === 'today-wants' && hasTodayItems;
+
+  const wantsSpentThisWeek = Number(plan.wantsSpentThisWeek) || 0;
+  const weekSafeBudget = Number(plan.weekSafeBudget) || 0;
+  const wantsLeftThisWeek = Number(plan.wantsLeftThisWeek) || 0;
+  const isOverThisWeek = Boolean(plan.isOverThisWeek);
+  const weekRangeLabel = formatWeekRangeLabel(plan.weekStartYmd, plan.weekEndYmd);
+
+  const remainingDaysAfterToday = Number(plan.remainingDaysAfterToday) || 0;
+  const wantsPerDayAfterToday = Number(plan.wantsPerDayAfterToday) || 0;
+
+  const formatSigned = (val) => {
+    const n = Number(val) || 0;
+    return n < 0 ? `-${fmt(Math.abs(n))}` : fmt(n);
+  };
+
+  let wantsStatusText = 'On Track';
+  let wantsStatusClass = 'is-emerald';
+  if (wantsNegative) {
+    wantsStatusText = 'Over Wants';
+    wantsStatusClass = 'is-danger';
+  } else if (isCurrentMonth && isOverThisWeek) {
+    wantsStatusText = 'Over This Week';
+    wantsStatusClass = 'is-danger';
+  } else if (isCurrentMonth && isOverToday) {
+    wantsStatusText = 'Over Today';
+    wantsStatusClass = 'is-warning';
+  }
+
+  const todayBarRatio =
+    todaySafeBudget <= 0
+      ? wantsSpentToday > 0
+        ? 1
+        : 0
+      : Math.min(1, Math.max(0, wantsSpentToday / Math.max(todaySafeBudget, 1)));
+  const weekBarRatio =
+    weekSafeBudget <= 0
+      ? wantsSpentThisWeek > 0
+        ? 1
+        : 0
+      : Math.min(1, Math.max(0, wantsSpentThisWeek / Math.max(weekSafeBudget, 1)));
   const groceryBudget = Number(plan.groceryBudget ?? budgetSettings?.grocery_budget ?? 8000);
   const extraGroceryIncome = Number(plan.extraGroceryIncome ?? 0);
   const effectiveGroceryBudget = Number(
@@ -580,8 +656,8 @@ export default function BudgetPlanPanel({
                 </p>
               </div>
             </div>
-            <span className={`bp-status-pill ${wantsNegative ? 'is-danger' : 'is-emerald'}`}>
-              {wantsNegative ? 'Over Wants' : 'On Track'}
+            <span className={`bp-status-pill ${wantsStatusClass}`}>
+              {wantsStatusText}
             </span>
           </div>
 
@@ -595,20 +671,128 @@ export default function BudgetPlanPanel({
               </span>
             </div>
 
-            <div className="bp-hero-pacing-grid">
-              <div className="bp-pacing-tile">
-                <span className="bp-metric-label">Safe / Day</span>
-                <span className={`bp-pacing-val tabular-nums ${wantsNegative ? 'is-danger' : ''}`}>
-                  {fmt(plan.wantsPerDay)}
-                </span>
+            {isCurrentMonth ? (
+              <div className="bp-hero-pacing-grid">
+                <div
+                  className={`bp-pacing-tile ${hasTodayItems ? 'bp-pacing-tile--interactive' : ''}`}
+                  tabIndex={hasTodayItems ? 0 : undefined}
+                  onMouseEnter={hasTodayItems ? () => setActivePopoverKey('today-wants') : undefined}
+                  onMouseLeave={
+                    hasTodayItems
+                      ? () => setActivePopoverKey((prev) => (prev === 'today-wants' ? null : prev))
+                      : undefined
+                  }
+                  onFocus={hasTodayItems ? () => setActivePopoverKey('today-wants') : undefined}
+                  onBlur={
+                    hasTodayItems
+                      ? () => setActivePopoverKey((prev) => (prev === 'today-wants' ? null : prev))
+                      : undefined
+                  }
+                  onClick={
+                    hasTodayItems
+                      ? () =>
+                          setActivePopoverKey((prev) =>
+                            prev === 'today-wants' ? null : 'today-wants',
+                          )
+                      : undefined
+                  }
+                >
+                  <div className="bp-pacing-tile-head">
+                    <span className="bp-metric-label">Today</span>
+                    <span
+                      className={`bp-tile-badge tabular-nums ${
+                        isOverToday ? 'is-danger' : 'is-emerald'
+                      }`}
+                    >
+                      {isOverToday
+                        ? `Over ${fmt(Math.abs(todayWantsRemaining))}`
+                        : `${fmt(todayWantsRemaining)} left`}
+                    </span>
+                  </div>
+                  <span
+                    className={`bp-pacing-val tabular-nums ${
+                      todayWantsRemaining < 0 ? 'is-danger' : 'is-emerald'
+                    }`}
+                  >
+                    {formatSigned(todayWantsRemaining)}
+                  </span>
+                  <div className="bp-tile-bar" aria-hidden="true">
+                    <div
+                      className={`bp-tile-bar-fill ${isOverToday ? 'is-danger' : 'is-emerald'}`}
+                      style={{ width: `${Math.round(todayBarRatio * 1000) / 10}%` }}
+                    />
+                  </div>
+                  <span className="bp-tile-sub tabular-nums">
+                    Spent {fmt(wantsSpentToday)} of {fmt(todaySafeBudget)} limit
+                  </span>
+
+                  {isTodayPopoverOpen && (
+                    <div className="bp-wf-popover" role="tooltip">
+                      <div className="bp-wf-popover-title">Today&apos;s Wants Spend</div>
+                      <ul className="bp-wf-popover-list">
+                        {wantsTodayItems.map((item, idx) => (
+                          <li key={`today-want-${idx}`} className="bp-wf-popover-item">
+                            <span className="bp-wf-popover-name-wrap">
+                              <span className="bp-wf-popover-name">{item.label}</span>
+                              {item.categoryName && (
+                                <span className="bp-wf-popover-tag">{item.categoryName}</span>
+                              )}
+                            </span>
+                            <span className="bp-wf-popover-amt tabular-nums">
+                              {fmt(item.amount)}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+
+                <div className="bp-pacing-tile">
+                  <div className="bp-pacing-tile-head">
+                    <span className="bp-metric-label">This Week</span>
+                    {isOverThisWeek ? (
+                      <span className="bp-tile-badge is-danger">Over</span>
+                    ) : (
+                      weekRangeLabel && (
+                        <span className="bp-tile-badge is-muted tabular-nums">{weekRangeLabel}</span>
+                      )
+                    )}
+                  </div>
+                  <span
+                    className={`bp-pacing-val tabular-nums ${
+                      wantsLeftThisWeek < 0 ? 'is-danger' : 'is-emerald'
+                    }`}
+                  >
+                    {formatSigned(wantsLeftThisWeek)}
+                  </span>
+                  <div className="bp-tile-bar" aria-hidden="true">
+                    <div
+                      className={`bp-tile-bar-fill ${isOverThisWeek ? 'is-danger' : 'is-emerald'}`}
+                      style={{ width: `${Math.round(weekBarRatio * 1000) / 10}%` }}
+                    />
+                  </div>
+                  <span className="bp-tile-sub tabular-nums">
+                    Spent {fmt(wantsSpentThisWeek)} of {fmt(weekSafeBudget)} wk limit
+                  </span>
+                </div>
               </div>
-              <div className="bp-pacing-tile">
-                <span className="bp-metric-label">Safe / Week</span>
-                <span className={`bp-pacing-val tabular-nums ${wantsNegative ? 'is-danger' : ''}`}>
-                  {fmt(plan.wantsPerWeek)}
-                </span>
+            ) : (
+              <div className="bp-hero-pacing-grid">
+                <div className="bp-pacing-tile">
+                  <span className="bp-metric-label">Safe / Day</span>
+                  <span className={`bp-pacing-val tabular-nums ${wantsNegative ? 'is-danger' : ''}`}>
+                    {fmt(plan.wantsPerDay)}
+                  </span>
+                </div>
+                <div className="bp-pacing-tile">
+                  <span className="bp-metric-label">Safe / Week</span>
+                  <span className={`bp-pacing-val tabular-nums ${wantsNegative ? 'is-danger' : ''}`}>
+                    {fmt(plan.wantsPerWeek)}
+                  </span>
+                </div>
               </div>
-            </div>
+            )}
           </div>
 
           <div className="bp-hero-foot">
@@ -620,6 +804,16 @@ export default function BudgetPlanPanel({
               <span>Non-Essential Scheduled & Spent</span>
               <strong className="tabular-nums">{fmt(plan.wantsCommittedAndSpent)}</strong>
             </div>
+            {isCurrentMonth && remainingDaysAfterToday > 0 && (
+              <div className="bp-foot-stat">
+                <span>Tomorrow+ Pace</span>
+                <strong
+                  className={`tabular-nums ${wantsPerDayAfterToday < 0 ? 'is-danger' : ''}`}
+                >
+                  {formatSigned(wantsPerDayAfterToday)}/day
+                </strong>
+              </div>
+            )}
           </div>
         </article>
 

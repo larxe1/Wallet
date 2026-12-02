@@ -1862,3 +1862,193 @@ test('v2.4 emergencySourceBreakdown: marginal sequential attribution, recurring-
     { label: 'Tax Refund', amount: 2000, date: '2027-02-14' },
   ]);
 });
+
+test('Feature 3 Wants pacing: under-limit today, overspend today, overspend week, Mon-Sun clamping, non-Wants exclusion, non-current month, negative invariant', () => {
+  const baseSettings = { emergency_mode: 'fixed', emergency_value: 0, grocery_budget: 5000 };
+  const baseIncome = [
+    // 36,000 - 5,000 grocery = 31,000 Wants allowance for Dec 2026 (31 days) -> 1,000/day
+    { id: 'i-base', wallet_id: 'w1', amount: 36000, income_date: '2026-12-01', budget_allocation: 'budget' },
+  ];
+
+  // 1. Under-limit today (Dec 2, 2026, Wednesday: remainingDaysInMonth = 30, wantsLeftStartOfToday = 31000? Wait: use 35000 income -> 30000 Wants -> 1000/day!)
+  const income35k = [
+    { id: 'i-35k', wallet_id: 'w1', amount: 35000, income_date: '2026-12-01', budget_allocation: 'budget' },
+  ];
+  const underLimitPlan = computeBudgetPlan({
+    year: 2026,
+    month: 12,
+    monthExpenses: [
+      { id: 'e-coffee', wallet_id: 'w1', amount: 350, description: 'Coffee', expense_date: '2026-12-02', categories: { name: 'Dining' } },
+    ],
+    monthIncome: income35k,
+    budgetSettings: baseSettings,
+    todayYmd: '2026-12-02',
+  });
+  // wantsLeftStartOfToday = 30000, remainingDaysInMonth = 30 -> todaySafeBudget = 1000 (anchored!)
+  assert.equal(underLimitPlan.isCurrentMonth, true);
+  assert.equal(underLimitPlan.todaySafeBudget, 1000);
+  assert.equal(underLimitPlan.wantsSpentToday, 350);
+  assert.equal(underLimitPlan.todayWantsRemaining, 650);
+  assert.equal(underLimitPlan.isOverToday, false);
+  assert.deepEqual(underLimitPlan.wantsTodayItems, [
+    { label: 'Coffee', amount: 350, categoryName: 'Dining', date: '2026-12-02' },
+  ]);
+  // Dec 2, 2026 (Wed) -> Mon-Sun clamped to month start Dec 1..Dec 6 (6 days of 31 remaining)
+  assert.equal(underLimitPlan.weekStartYmd, '2026-12-01');
+  assert.equal(underLimitPlan.weekEndYmd, '2026-12-06');
+  assert.equal(underLimitPlan.weekDaysInMonth, 6);
+  // weekSafeBudget = round(30000 * 6 / 31) = round(5806.4516) = 5806.45
+  assert.equal(underLimitPlan.weekSafeBudget, 5806.45);
+  assert.equal(underLimitPlan.wantsSpentThisWeek, 350);
+  assert.equal(underLimitPlan.wantsLeftThisWeek, 5456.45);
+  assert.equal(underLimitPlan.isOverThisWeek, false);
+  assert.equal(underLimitPlan.remainingDaysAfterToday, 29);
+  assertNear(underLimitPlan.wantsPerDayAfterToday, 29650 / 29);
+
+  // 2. Overspending today (spent 1500 when todaySafeBudget = 1000)
+  const overTodayPlan = computeBudgetPlan({
+    year: 2026,
+    month: 12,
+    monthExpenses: [
+      { id: 'e-splurge', wallet_id: 'w1', amount: 1500, description: 'Gadget', expense_date: '2026-12-02', categories: { name: 'Shopping' } },
+    ],
+    monthIncome: income35k,
+    budgetSettings: baseSettings,
+    todayYmd: '2026-12-02',
+  });
+  assert.equal(overTodayPlan.todaySafeBudget, 1000);
+  assert.equal(overTodayPlan.wantsSpentToday, 1500);
+  assert.equal(overTodayPlan.todayWantsRemaining, -500);
+  assert.equal(overTodayPlan.isOverToday, true);
+  // wantsLeftThisWeek reduced by exact overspend relative to underLimitPlan (1500 - 350 = 1150)
+  assert.equal(overTodayPlan.weekSafeBudget, 5806.45);
+  assert.equal(overTodayPlan.wantsLeftThisWeek, 5806.45 - 1500);
+  assert.equal(overTodayPlan.isOverThisWeek, false);
+  // wantsPerDayAfterToday lowered: (30000 - 1500) / 29 = 28500 / 29 < 29650 / 29
+  assertNear(overTodayPlan.wantsPerDayAfterToday, 28500 / 29);
+  assert.ok(overTodayPlan.wantsPerDayAfterToday < underLimitPlan.wantsPerDayAfterToday);
+
+  // 3. Overspending entire week (spend 7000 this week against 5806.45 weekSafeBudget)
+  const overWeekPlan = computeBudgetPlan({
+    year: 2026,
+    month: 12,
+    monthExpenses: [
+      { id: 'e-wk1', wallet_id: 'w1', amount: 4000, description: 'Shoes', expense_date: '2026-12-01', categories: { name: 'Shopping' } },
+      { id: 'e-wk2', wallet_id: 'w1', amount: 3000, description: 'Dinner', expense_date: '2026-12-02', categories: { name: 'Dining' } },
+    ],
+    monthIncome: income35k,
+    budgetSettings: baseSettings,
+    todayYmd: '2026-12-02',
+  });
+  assert.equal(overWeekPlan.wantsSpentThisWeek, 7000);
+  assert.equal(overWeekPlan.weekSafeBudget, 5806.45);
+  assert.equal(overWeekPlan.wantsLeftThisWeek, -1193.55);
+  assert.equal(overWeekPlan.isOverThisWeek, true);
+  assert.equal(overWeekPlan.isOverToday, true);
+
+  // 4. Mon-Sun week clamping at month end (Dec 31, 2026 -> Thursday, Mon Dec 28..Thu Dec 31)
+  const monthEndPlan = computeBudgetPlan({
+    year: 2026,
+    month: 12,
+    monthExpenses: [],
+    monthIncome: income35k,
+    budgetSettings: baseSettings,
+    todayYmd: '2026-12-31',
+  });
+  assert.equal(monthEndPlan.isCurrentMonth, true);
+  assert.equal(monthEndPlan.weekStartYmd, '2026-12-28');
+  assert.equal(monthEndPlan.weekEndYmd, '2026-12-31');
+  assert.equal(monthEndPlan.weekDaysInMonth, 4);
+  assert.equal(monthEndPlan.remainingDaysAfterToday, 0);
+  assert.equal(monthEndPlan.wantsPerDayAfterToday, 0);
+
+  // 5. Non-Wants expenses logged today (Grocery, Essential Recurring, Emergency Fund) do NOT count toward wantsSpentToday
+  const nonWantsTodayPlan = computeBudgetPlan({
+    year: 2026,
+    month: 12,
+    monthExpenses: [
+      { id: 'e-groc', wallet_id: 'w1', amount: 1200, description: 'Supermarket', expense_date: '2026-12-02', categories: { name: 'Grocery' } },
+      { id: 'e-rent', wallet_id: 'w1', amount: 8000, description: 'Rent', expense_date: '2026-12-02', recurring_id: 'r-rent', expense_class: 'essential', categories: { name: 'Rent' } },
+      { id: 'e-ef', wallet_id: 'w1', amount: 2500, description: 'ER Visit', expense_date: '2026-12-02', use_emergency_fund: true, categories: { name: 'Healthcare' } },
+      { id: 'e-want', wallet_id: 'w1', amount: 200, description: 'Matcha', expense_date: '2026-12-02', categories: { name: 'Cafe' } },
+    ],
+    monthIncome: income35k,
+    recurring: [
+      { id: 'r-rent', type: 'expense', amount: 8000, description: 'Rent', wallet_id: 'w1', frequency_type: 'monthly', day_of_month: 2, expense_class: 'essential', is_active: true },
+    ],
+    budgetSettings: baseSettings,
+    todayYmd: '2026-12-02',
+  });
+  assert.equal(nonWantsTodayPlan.wantsSpentToday, 200);
+  assert.equal(nonWantsTodayPlan.wantsSpentThisWeek, 200);
+  assert.deepEqual(nonWantsTodayPlan.wantsTodayItems, [
+    { label: 'Matcha', amount: 200, categoryName: 'Cafe', date: '2026-12-02' },
+  ]);
+
+  // 6. Non-current month fallback (viewing Jan 2027 while today is Dec 2, 2026)
+  const nonCurrentMonthPlan = computeBudgetPlan({
+    year: 2027,
+    month: 1,
+    monthExpenses: [
+      { id: 'e-jan', wallet_id: 'w1', amount: 500, description: 'New Year', expense_date: '2027-01-01', categories: { name: 'Dining' } },
+    ],
+    monthIncome: [
+      { id: 'i-jan', wallet_id: 'w1', amount: 36000, income_date: '2027-01-01', budget_allocation: 'budget' },
+    ],
+    budgetSettings: baseSettings,
+    todayYmd: '2026-12-02',
+  });
+  assert.equal(nonCurrentMonthPlan.isCurrentMonth, false);
+  assert.equal(nonCurrentMonthPlan.wantsSpentToday, 0);
+  assert.deepEqual(nonCurrentMonthPlan.wantsTodayItems, []);
+  assert.equal(nonCurrentMonthPlan.isOverToday, false);
+  assert.equal(nonCurrentMonthPlan.wantsSpentThisWeek, 0);
+  assert.equal(nonCurrentMonthPlan.isOverThisWeek, false);
+  assert.equal(nonCurrentMonthPlan.weekStartYmd, '');
+  assert.equal(nonCurrentMonthPlan.weekEndYmd, '');
+  assert.equal(nonCurrentMonthPlan.weekDaysInMonth, 0);
+  assert.equal(nonCurrentMonthPlan.remainingDaysAfterToday, 0);
+  assert.equal(nonCurrentMonthPlan.wantsPerDayAfterToday, 0);
+  // wantsLeftMonth = 36000 - 5000 - 500 = 30500, remainingDaysInMonth = 31
+  assert.equal(nonCurrentMonthPlan.todaySafeBudget, Math.round(3050000 / 31) / 100);
+  assert.equal(nonCurrentMonthPlan.todayWantsRemaining, nonCurrentMonthPlan.todaySafeBudget);
+  assert.equal(nonCurrentMonthPlan.weekSafeBudget, Math.round(3050000 / (31 / 7)) / 100);
+  assert.equal(
+    nonCurrentMonthPlan.wantsLeftThisWeek,
+    Math.min(nonCurrentMonthPlan.weekSafeBudget, nonCurrentMonthPlan.wantsLeftMonth),
+  );
+
+  // 7. Invariant: wantsLeftThisWeek <= wantsLeftMonth even when wantsLeftMonth is negative
+  const negativeWantsPlan = computeBudgetPlan({
+    year: 2026,
+    month: 12,
+    monthExpenses: [
+      { id: 'e-huge-earlier', wallet_id: 'w1', amount: 33000, description: 'Prior Month Week Overspend', expense_date: '2026-12-01', categories: { name: 'Travel' } },
+    ],
+    monthIncome: income35k,
+    budgetSettings: baseSettings,
+    todayYmd: '2026-12-15', // Week is Dec 14..20 (0 spent this week, weekSafeBudget would be 0, wantsLeftMonth = -3000)
+  });
+  assert.equal(negativeWantsPlan.wantsLeftMonth, -3000);
+  assert.equal(negativeWantsPlan.weekSafeBudget, 0);
+  assert.equal(negativeWantsPlan.wantsLeftThisWeek, -3000);
+  assert.ok(negativeWantsPlan.wantsLeftThisWeek <= negativeWantsPlan.wantsLeftMonth);
+  assert.equal(negativeWantsPlan.isOverThisWeek, true);
+
+  // Also verify invariant in non-current month when wantsLeftMonth < 0
+  const negativeNonCurrentPlan = computeBudgetPlan({
+    year: 2027,
+    month: 1,
+    monthExpenses: [
+      { id: 'e-neg-jan', wallet_id: 'w1', amount: 35000, description: 'Overspend', expense_date: '2027-01-05', categories: { name: 'Travel' } },
+    ],
+    monthIncome: [
+      { id: 'i-neg-jan', wallet_id: 'w1', amount: 36000, income_date: '2027-01-01', budget_allocation: 'budget' },
+    ],
+    budgetSettings: baseSettings,
+    todayYmd: '2026-12-02',
+  });
+  assert.equal(negativeNonCurrentPlan.wantsLeftMonth, -4000);
+  assert.equal(negativeNonCurrentPlan.wantsLeftThisWeek, -4000);
+  assert.ok(negativeNonCurrentPlan.wantsLeftThisWeek <= negativeNonCurrentPlan.wantsLeftMonth);
+});

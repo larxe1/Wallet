@@ -443,6 +443,7 @@ fun KpiStatTile(
     badge: String? = null,
     icon: ImageVector,
     iconTint: Color,
+    subtitle: String? = null,
     modifier: Modifier = Modifier
 ) {
     ObsidianSurfaceCard(
@@ -509,6 +510,17 @@ fun KpiStatTile(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
+
+        if (!subtitle.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = ObsidianColors.TextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 

@@ -534,6 +534,13 @@ data class WantsCategoryItem(
     val count: Int
 )
 
+data class WantsTodayItem(
+    val label: String,
+    val amount: Double,
+    val categoryName: String = "Uncategorized",
+    val date: String = ""
+)
+
 data class SinkingFundContribution(
     val fund: SinkingFund,
     val remainingAmount: Double,
@@ -597,6 +604,21 @@ data class BudgetPlanSummary(
     val remainingDaysInMonth: Int,
     val wantsPerDay: Double,
     val wantsPerWeek: Double,
+    val isCurrentMonth: Boolean = false,
+    val remainingDaysAfterToday: Int = 0,
+    val wantsSpentToday: Double = 0.0,
+    val todaySafeBudget: Double = 0.0,
+    val todayWantsRemaining: Double = 0.0,
+    val isOverToday: Boolean = false,
+    val wantsTodayItems: List<WantsTodayItem> = emptyList(),
+    val wantsSpentThisWeek: Double = 0.0,
+    val weekSafeBudget: Double = 0.0,
+    val wantsLeftThisWeek: Double = 0.0,
+    val isOverThisWeek: Boolean = false,
+    val weekStartYmd: String = "",
+    val weekEndYmd: String = "",
+    val weekDaysInMonth: Int = 0,
+    val wantsPerDayAfterToday: Double = 0.0,
     val variableBills: List<VariableBillStatus>,
     val totalSpilloverToWants: Double,
     val totalSpilloverToEmergency: Double,
@@ -657,6 +679,9 @@ data class WidgetSnapshot(
     val totalExpenses: Double = 0.0,
     val thisMonthSpent: Double = 0.0,
     val todaySpent: Double = 0.0,
+    val lastExpenseLabel: String? = null,
+    val lastExpenseAmount: Double? = null,
+    val lastExpenseDate: String? = null,
     val updatedAtEpochMs: Long = 0L,
     val userEmail: String? = null
 ) {

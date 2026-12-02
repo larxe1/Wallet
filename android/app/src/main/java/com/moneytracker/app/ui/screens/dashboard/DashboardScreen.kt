@@ -122,6 +122,7 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -165,18 +166,29 @@ fun DashboardScreen(
     val isAnnual = state.timeframe == DashboardTimeframe.ANNUAL
     val budgetPlan = state.budgetPlan
 
-    val incomeBadge = remember(periodIncome, periodExpenses) {
-        if (periodIncome > 0.0) {
-            val savedPct = (((periodIncome - periodExpenses) / periodIncome) * 100.0).roundToInt()
+    val hasCashOnHandData = state.cashOnHand.thisMonth.inflow > 0.0 ||
+        state.cashOnHand.thisMonth.postedInflow > 0.0 ||
+        state.cashOnHand.thisMonth.hasUnpostedRecurring
+    val displayedPeriodIncome = if (!isAnnual) {
+        if (summary != null && hasCashOnHandData) state.cashOnHand.thisMonth.inflow else periodIncome
+    } else {
+        periodIncome
+    }
+    val postedPeriodIncome = state.cashOnHand.thisMonth.postedInflow
+    val scheduledPeriodIncome = state.cashOnHand.thisMonth.unpostedRecurringInflow
+
+    val incomeBadge = remember(displayedPeriodIncome, periodExpenses) {
+        if (displayedPeriodIncome > 0.0) {
+            val savedPct = (((displayedPeriodIncome - periodExpenses) / displayedPeriodIncome) * 100.0).roundToInt()
             if (savedPct >= 0) "+$savedPct% net" else "$savedPct% net"
         } else {
             null
         }
     }
 
-    val expenseBadge = remember(periodIncome, periodExpenses) {
-        if (periodIncome > 0.0) {
-            "${((periodExpenses / periodIncome) * 100.0).roundToInt()}% outflow"
+    val expenseBadge = remember(displayedPeriodIncome, periodExpenses) {
+        if (displayedPeriodIncome > 0.0) {
+            "${((periodExpenses / displayedPeriodIncome) * 100.0).roundToInt()}% outflow"
         } else {
             null
         }
@@ -309,6 +321,11 @@ fun DashboardScreen(
 
             // Selected-period Income & Spent KPI Tiles (no duplicated cumulative figures)
             item(key = "kpi_row") {
+                val incomeSubtitle = if (!isAnnual && scheduledPeriodIncome > 0.0) {
+                    "${FinanceMath.formatPhpCurrency(postedPeriodIncome, compact = true, masked = state.isPrivacyMode)} posted · ${FinanceMath.formatPhpCurrency(scheduledPeriodIncome, compact = true, masked = state.isPrivacyMode)} sched."
+                } else {
+                    null
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -316,14 +333,15 @@ fun DashboardScreen(
                     KpiStatTile(
                         label = if (isAnnual) "Annual Income" else "Monthly Income",
                         value = FinanceMath.formatPhpCurrency(
-                            amount = periodIncome,
-                            compact = periodIncome >= 1_000_000.0,
+                            amount = displayedPeriodIncome,
+                            compact = displayedPeriodIncome >= 1_000_000.0,
                             masked = state.isPrivacyMode
                         ),
                         valueColor = ObsidianColors.EmeraldPrimary,
                         badge = incomeBadge,
                         icon = Icons.Rounded.ArrowDownward,
                         iconTint = ObsidianColors.EmeraldPrimary,
+                        subtitle = incomeSubtitle,
                         modifier = Modifier.weight(1f)
                     )
                     KpiStatTile(
@@ -1192,6 +1210,12 @@ private fun WantsBudgetHeroCard(
     } else {
         0f
     }
+    val (statusLabel, statusColor) = when {
+        plan.wantsLeftMonth < 0.0 -> "Over Wants" to ObsidianColors.Danger
+        plan.isCurrentMonth && plan.isOverThisWeek -> "Over This Week" to ObsidianColors.Danger
+        plan.isCurrentMonth && plan.isOverToday -> "Over Today" to ObsidianColors.Warning
+        else -> "On Track" to ObsidianColors.EmeraldPrimary
+    }
 
     ObsidianSurfaceCard(
         modifier = Modifier.fillMaxWidth(),
@@ -1206,19 +1230,42 @@ private fun WantsBudgetHeroCard(
             Text(
                 text = "Wants Budget",
                 style = MaterialTheme.typography.titleLarge,
-                color = ObsidianColors.TextPrimary
+                color = ObsidianColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
             )
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(ObsidianColors.JadeElevated)
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            Spacer(modifier = Modifier.width(8.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "${plan.remainingDaysInMonth}d remaining",
-                    style = MonoStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
-                    color = ObsidianColors.TextSecondary
-                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(statusColor.copy(alpha = 0.16f))
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = statusLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = statusColor,
+                        maxLines = 1
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(ObsidianColors.JadeElevated)
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "${plan.remainingDaysInMonth}d remaining",
+                        style = MonoStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                        color = ObsidianColors.TextSecondary,
+                        maxLines = 1
+                    )
+                }
             }
         }
 
@@ -1261,23 +1308,183 @@ private fun WantsBudgetHeroCard(
         HorizontalDivider(color = ObsidianColors.Hairline, thickness = 1.dp)
         Spacer(modifier = Modifier.height(12.dp))
 
+        if (plan.isCurrentMonth) {
+            val todayChipText = if (plan.isOverToday) {
+                "Over ${FinanceMath.formatPhpCurrency(abs(plan.todayWantsRemaining), compact = true, masked = isPrivacyMode)}"
+            } else {
+                "${FinanceMath.formatPhpCurrency(plan.todayWantsRemaining, compact = true, masked = isPrivacyMode)} left"
+            }
+            val todayChipColor = if (plan.isOverToday) ObsidianColors.Danger else ObsidianColors.EmeraldPrimary
+            val todayProgress = when {
+                plan.todaySafeBudget <= 0.0 && plan.wantsSpentToday > 0.0 -> 1f
+                plan.todaySafeBudget > 0.0 -> (plan.wantsSpentToday / plan.todaySafeBudget).toFloat().coerceIn(0f, 1f)
+                else -> 0f
+            }
+            val todayCaption = "Spent ${FinanceMath.formatPhpCurrency(plan.wantsSpentToday, compact = true, masked = isPrivacyMode)} of ${FinanceMath.formatPhpCurrency(plan.todaySafeBudget, compact = true, masked = isPrivacyMode)} limit"
+
+            val weekRangeLabel = remember(plan.weekStartYmd, plan.weekEndYmd) {
+                val start = FinanceMath.parseLocalDate(plan.weekStartYmd)
+                val end = FinanceMath.parseLocalDate(plan.weekEndYmd)
+                if (start != null && end != null) {
+                    val startMon = start.format(DateTimeFormatter.ofPattern("MMM", Locale.US))
+                    if (start.month == end.month) {
+                        "$startMon ${start.dayOfMonth}–${end.dayOfMonth}"
+                    } else {
+                        val endMon = end.format(DateTimeFormatter.ofPattern("MMM", Locale.US))
+                        "$startMon ${start.dayOfMonth}–$endMon ${end.dayOfMonth}"
+                    }
+                } else {
+                    "Mon–Sun"
+                }
+            }
+            val weekChipText = if (plan.isOverThisWeek) "Over" else weekRangeLabel
+            val weekChipColor = if (plan.isOverThisWeek) ObsidianColors.Danger else ObsidianColors.TextSecondary
+            val weekProgress = when {
+                plan.weekSafeBudget <= 0.0 && plan.wantsSpentThisWeek > 0.0 -> 1f
+                plan.weekSafeBudget > 0.0 -> (plan.wantsSpentThisWeek / plan.weekSafeBudget).toFloat().coerceIn(0f, 1f)
+                else -> 0f
+            }
+            val weekCaption = "Spent ${FinanceMath.formatPhpCurrency(plan.wantsSpentThisWeek, compact = true, masked = isPrivacyMode)} of ${FinanceMath.formatPhpCurrency(plan.weekSafeBudget, compact = true, masked = isPrivacyMode)} wk limit"
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                WantsPacingTile(
+                    title = "Today",
+                    chipText = todayChipText,
+                    chipColor = todayChipColor,
+                    remainingAmount = plan.todayWantsRemaining,
+                    progress = todayProgress,
+                    isOver = plan.isOverToday,
+                    caption = todayCaption,
+                    isPrivacyMode = isPrivacyMode,
+                    modifier = Modifier.weight(1f)
+                )
+                WantsPacingTile(
+                    title = "This Week",
+                    chipText = weekChipText,
+                    chipColor = weekChipColor,
+                    remainingAmount = plan.wantsLeftThisWeek,
+                    progress = weekProgress,
+                    isOver = plan.isOverThisWeek,
+                    caption = weekCaption,
+                    isPrivacyMode = isPrivacyMode,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            if (plan.remainingDaysAfterToday > 0) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "Tomorrow+ Pace: ${FinanceMath.formatPhpCurrency(plan.wantsPerDayAfterToday, masked = isPrivacyMode)}/day",
+                    style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                    color = when {
+                        isPrivacyMode -> ObsidianColors.TextSecondary
+                        plan.wantsPerDayAfterToday < 0.0 -> ObsidianColors.Danger
+                        else -> ObsidianColors.TextSecondary
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                PacingMiniMetric(
+                    label = "Safe / Day",
+                    amount = plan.wantsPerDay,
+                    isPrivacyMode = isPrivacyMode,
+                    modifier = Modifier.weight(1f)
+                )
+                PacingMiniMetric(
+                    label = "Safe / Week",
+                    amount = plan.wantsPerWeek,
+                    isPrivacyMode = isPrivacyMode,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WantsPacingTile(
+    title: String,
+    chipText: String,
+    chipColor: Color,
+    remainingAmount: Double,
+    progress: Float,
+    isOver: Boolean,
+    caption: String,
+    isPrivacyMode: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(ObsidianColors.JadeElevated)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            PacingMiniMetric(
-                label = "Safe / Day",
-                amount = plan.wantsPerDay,
-                isPrivacyMode = isPrivacyMode,
-                modifier = Modifier.weight(1f)
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelSmall,
+                color = ObsidianColors.TextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
             )
-            PacingMiniMetric(
-                label = "Safe / Week",
-                amount = plan.wantsPerWeek,
-                isPrivacyMode = isPrivacyMode,
-                modifier = Modifier.weight(1f)
-            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(chipColor.copy(alpha = 0.16f))
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = chipText,
+                    style = MonoStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                    color = chipColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
+        Text(
+            text = FinanceMath.formatPhpCurrency(remainingAmount, masked = isPrivacyMode),
+            style = MonoStyle.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold),
+            color = when {
+                isPrivacyMode -> ObsidianColors.TextSecondary
+                isOver || remainingAmount < 0.0 -> ObsidianColors.Danger
+                else -> ObsidianColors.TextPrimary
+            },
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        LinearProgressIndicator(
+            progress = { progress },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(4.dp)
+                .clip(RoundedCornerShape(999.dp)),
+            color = if (isOver) ObsidianColors.Danger else ObsidianColors.EmeraldPrimary,
+            trackColor = ObsidianColors.JadeSurface
+        )
+        Text(
+            text = caption,
+            style = MaterialTheme.typography.labelSmall,
+            color = ObsidianColors.TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

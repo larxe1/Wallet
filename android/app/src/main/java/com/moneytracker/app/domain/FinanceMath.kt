@@ -34,6 +34,7 @@ import com.moneytracker.app.data.model.VariableBillStatus
 import com.moneytracker.app.data.model.Wallet
 import com.moneytracker.app.data.model.WalletDashboardData
 import com.moneytracker.app.data.model.WantsCategoryItem
+import com.moneytracker.app.data.model.WantsTodayItem
 import java.text.DecimalFormat
 import java.text.DecimalFormatSymbols
 import java.time.LocalDate
@@ -959,6 +960,17 @@ object FinanceMath {
         val monthStart = ym.atDay(1).format(ISO_DATE)
         val monthEnd = ym.atEndOfMonth().format(ISO_DATE)
 
+        val todayYmd = today.format(ISO_DATE)
+        val isCurrentMonth = (today.year == year && today.monthValue == safeMonth)
+        val isoDow = today.dayOfWeek.value
+        val weekStartDay = if (isCurrentMonth) max(1, today.dayOfMonth - (isoDow - 1)) else 0
+        val weekEndDay = if (isCurrentMonth) min(totalDays, today.dayOfMonth + (7 - isoDow)) else 0
+        val weekStartYmd = if (isCurrentMonth) LocalDate.of(year, safeMonth, weekStartDay).format(ISO_DATE) else ""
+        val weekEndYmd = if (isCurrentMonth) LocalDate.of(year, safeMonth, weekEndDay).format(ISO_DATE) else ""
+        val weekDaysInMonth = if (isCurrentMonth) weekEndDay - weekStartDay + 1 else 0
+        val daysFromWeekStartToMonthEnd = if (isCurrentMonth) totalDays - weekStartDay + 1 else 0
+        val remainingDaysAfterToday = if (isCurrentMonth) max(0, totalDays - today.dayOfMonth) else 0
+
         val prevYm = ym.minusMonths(1)
         val prevYear = prevYm.year
         val prevMonth = prevYm.monthValue
@@ -1334,6 +1346,10 @@ object FinanceMath {
         var postedNonEssentialExpensesCents = 0L
         var grocerySpentCents = 0L
         var monthEmergencyFundSpentCents = 0L
+        var wantsSpentTodayCents = 0L
+        var wantsSpentThisWeekCents = 0L
+        var wantsSpentFromWeekStartOnwardCents = 0L
+        val wantsTodayItems = mutableListOf<WantsTodayItem>()
         val emergencyFundSpentItems = mutableListOf<EmergencyFundSpentItem>()
 
         for (exp in scopedExpenses) {
@@ -1374,6 +1390,26 @@ object FinanceMath {
                     postedNonEssentialExpensesCents += amountCents
                     wantsSpentBreakdown.add(BudgetBreakdownItem(label = label, amount = amount, kind = "posted"))
                     recordWantsCategory(catName, amountCents, 1)
+                    if (isCurrentMonth) {
+                        val expDate = exp.expenseDate.take(10)
+                        if (expDate == todayYmd) {
+                            wantsSpentTodayCents += amountCents
+                            wantsTodayItems.add(
+                                WantsTodayItem(
+                                    label = label,
+                                    amount = amount,
+                                    categoryName = catName ?: "Uncategorized",
+                                    date = expDate
+                                )
+                            )
+                        }
+                        if (expDate >= weekStartYmd && expDate <= weekEndYmd) {
+                            wantsSpentThisWeekCents += amountCents
+                        }
+                        if (expDate >= weekStartYmd) {
+                            wantsSpentFromWeekStartOnwardCents += amountCents
+                        }
+                    }
                 }
             }
         }
@@ -1502,7 +1538,6 @@ object FinanceMath {
             }
 
         // 5b. Unified Month-End Auto-Sweep (Grocery + Unsettled Variable Bills -> 50/50 Wants / EF)
-        val todayYmd = today.format(ISO_DATE)
         val autoSweepItems = mutableListOf<AutoSweepItem>()
         var autoSweepToWantsCents = 0L
         var autoSweepToEmergencyCents = 0L
@@ -1703,13 +1738,52 @@ object FinanceMath {
         val wantsLeftMonth = fromCents(wantsLeftMonthCents)
 
         // 6. Daily / Weekly Pacing
-        val remainingDaysInMonth = if (today.year == year && today.monthValue == safeMonth) {
+        val remainingDaysInMonth = if (isCurrentMonth) {
             max(1, totalDays - today.dayOfMonth + 1)
         } else {
             totalDays
         }
         val wantsPerDay = wantsLeftMonth / remainingDaysInMonth
         val wantsPerWeek = wantsLeftMonth / max(1.0, remainingDaysInMonth / 7.0)
+
+        val todaySafeBudgetCents: Long
+        val todayWantsRemainingCents: Long
+        val isOverToday: Boolean
+        val weekSafeBudgetCents: Long
+        val wantsLeftThisWeekCents: Long
+        val isOverThisWeek: Boolean
+        val wantsPerDayAfterToday: Double
+
+        if (isCurrentMonth) {
+            val wantsLeftStartOfTodayCents = wantsLeftMonthCents + wantsSpentTodayCents
+            todaySafeBudgetCents = max(0L, (wantsLeftStartOfTodayCents.toDouble() / remainingDaysInMonth).roundToLong())
+            todayWantsRemainingCents = todaySafeBudgetCents - wantsSpentTodayCents
+            isOverToday = todayWantsRemainingCents < 0L
+
+            val wantsLeftAtWeekStartCents = wantsLeftMonthCents + wantsSpentFromWeekStartOnwardCents
+            weekSafeBudgetCents = max(
+                0L,
+                ((wantsLeftAtWeekStartCents.toDouble() * weekDaysInMonth) / daysFromWeekStartToMonthEnd).roundToLong()
+            )
+            wantsLeftThisWeekCents = min(weekSafeBudgetCents - wantsSpentThisWeekCents, wantsLeftMonthCents)
+            isOverThisWeek = wantsLeftThisWeekCents < 0L
+            wantsPerDayAfterToday = if (remainingDaysAfterToday > 0) {
+                fromCents(wantsLeftMonthCents) / remainingDaysAfterToday
+            } else {
+                0.0
+            }
+        } else {
+            wantsSpentTodayCents = 0L
+            wantsTodayItems.clear()
+            todaySafeBudgetCents = max(0L, (wantsLeftMonthCents.toDouble() / remainingDaysInMonth).roundToLong())
+            todayWantsRemainingCents = todaySafeBudgetCents
+            isOverToday = false
+            wantsSpentThisWeekCents = 0L
+            weekSafeBudgetCents = max(0L, (wantsLeftMonthCents.toDouble() / max(1.0, remainingDaysInMonth / 7.0)).roundToLong())
+            wantsLeftThisWeekCents = min(weekSafeBudgetCents, wantsLeftMonthCents)
+            isOverThisWeek = false
+            wantsPerDayAfterToday = 0.0
+        }
 
         // 7. Flexible monthly pending items
         val flexiblePendingItems = activeRecurring
@@ -1783,6 +1857,21 @@ object FinanceMath {
             remainingDaysInMonth = remainingDaysInMonth,
             wantsPerDay = wantsPerDay,
             wantsPerWeek = wantsPerWeek,
+            isCurrentMonth = isCurrentMonth,
+            remainingDaysAfterToday = remainingDaysAfterToday,
+            wantsSpentToday = fromCents(wantsSpentTodayCents),
+            todaySafeBudget = fromCents(todaySafeBudgetCents),
+            todayWantsRemaining = fromCents(todayWantsRemainingCents),
+            isOverToday = isOverToday,
+            wantsTodayItems = wantsTodayItems.toList(),
+            wantsSpentThisWeek = fromCents(wantsSpentThisWeekCents),
+            weekSafeBudget = fromCents(weekSafeBudgetCents),
+            wantsLeftThisWeek = fromCents(wantsLeftThisWeekCents),
+            isOverThisWeek = isOverThisWeek,
+            weekStartYmd = weekStartYmd,
+            weekEndYmd = weekEndYmd,
+            weekDaysInMonth = weekDaysInMonth,
+            wantsPerDayAfterToday = wantsPerDayAfterToday,
             variableBills = variableBills,
             totalSpilloverToWants = fromCents(totalSpilloverToWantsCents),
             totalSpilloverToEmergency = totalSpilloverToEmergency,

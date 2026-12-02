@@ -376,6 +376,20 @@ const Dashboard = () => {
 
   const periodIncome = Number(dashboardData?.periodIncome) || 0;
   const periodExpenses = Number(dashboardData?.periodExpenses) || 0;
+  const cashOnHand = dashboardData?.cashOnHand ?? null;
+  const isMonthlyTimeframe = timeframe === 'monthly';
+  const displayedPeriodIncome =
+    isMonthlyTimeframe && cashOnHand?.thisMonth
+      ? Number(cashOnHand.thisMonth.inflow) || 0
+      : periodIncome;
+  const postedPeriodIncome =
+    isMonthlyTimeframe && cashOnHand?.thisMonth
+      ? Number(cashOnHand.thisMonth.postedInflow) || 0
+      : periodIncome;
+  const scheduledPeriodIncome =
+    isMonthlyTimeframe && cashOnHand?.thisMonth
+      ? Number(cashOnHand.thisMonth.unpostedRecurringInflow) || 0
+      : 0;
 
   // Spending Pace sparkline & delta
   const paceSummary = useMemo(() => {
@@ -405,21 +419,23 @@ const Dashboard = () => {
 
   // KPI Pill Badges (period-scoped)
   const incomeBadgeText = useMemo(() => {
-    if (periodIncome <= 0) return timeframe === 'annual' ? 'Year' : 'Month';
-    if (periodIncome >= periodExpenses) {
-      const netRate = Math.round(((periodIncome - periodExpenses) / periodIncome) * 100);
+    if (displayedPeriodIncome <= 0) return timeframe === 'annual' ? 'Year' : 'Month';
+    if (displayedPeriodIncome >= periodExpenses) {
+      const netRate = Math.round(
+        ((displayedPeriodIncome - periodExpenses) / displayedPeriodIncome) * 100,
+      );
       return `+${netRate}% net`;
     }
     return 'Inflow';
-  }, [periodIncome, periodExpenses, timeframe]);
+  }, [displayedPeriodIncome, periodExpenses, timeframe]);
 
   const expenseBadgeText = useMemo(() => {
-    if (periodIncome > 0) {
-      const ratio = Math.round((periodExpenses / periodIncome) * 100);
+    if (displayedPeriodIncome > 0) {
+      const ratio = Math.round((periodExpenses / displayedPeriodIncome) * 100);
       return `${ratio}% of income`;
     }
     return 'Outflow';
-  }, [periodIncome, periodExpenses]);
+  }, [displayedPeriodIncome, periodExpenses]);
 
   const defaultQuickDate = useMemo(() => {
     const now = new Date();
@@ -995,14 +1011,25 @@ const Dashboard = () => {
                 </div>
                 <div className="dash-kpi-value">
                   <AnimatedNumber
-                    value={periodIncome}
+                    value={displayedPeriodIncome}
                     masked={isPrivacyMode}
                   />
                 </div>
-                <p className="dash-kpi-subtitle">
+                <p
+                  className="dash-kpi-subtitle"
+                  title={
+                    timeframe === 'annual'
+                      ? `${selectedYear} posted inflow`
+                      : scheduledPeriodIncome > 0
+                        ? `${formatCurrency(postedPeriodIncome, { masked: isPrivacyMode })} posted · ${formatCurrency(scheduledPeriodIncome, { masked: isPrivacyMode })} scheduled`
+                        : format(new Date(selectedYear, selectedMonth, 1), 'MMMM yyyy')
+                  }
+                >
                   {timeframe === 'annual'
                     ? `${selectedYear} posted inflow`
-                    : format(new Date(selectedYear, selectedMonth, 1), 'MMMM yyyy')}
+                    : scheduledPeriodIncome > 0
+                      ? `${formatCurrency(postedPeriodIncome, { masked: isPrivacyMode })} posted · ${formatCurrency(scheduledPeriodIncome, { masked: isPrivacyMode })} scheduled`
+                      : format(new Date(selectedYear, selectedMonth, 1), 'MMMM yyyy')}
                 </p>
               </div>
 

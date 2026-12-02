@@ -486,6 +486,7 @@
   font-size: 0.76rem;
   font-weight: 500;
   color: var(--text-muted, #6E857D);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

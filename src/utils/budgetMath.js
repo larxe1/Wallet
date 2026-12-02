@@ -607,6 +607,19 @@ export function computeBudgetPlan({
   const monthStart = formatYmd(safeYear, safeMonth, 1);
   const monthEnd = formatYmd(safeYear, safeMonth, totalDays);
 
+  const today = parseYmd(todayYmd) || parseYmd(todayLocalYmd());
+  const todayStr = formatYmd(today.year, today.month, today.day);
+  const isCurrentMonth = today.year === safeYear && today.month === safeMonth;
+  const dowUtc = new Date(Date.UTC(today.year, today.month - 1, today.day)).getUTCDay();
+  const isoDow = dowUtc === 0 ? 7 : dowUtc;
+  const weekStartDay = isCurrentMonth ? Math.max(1, today.day - (isoDow - 1)) : 0;
+  const weekEndDay = isCurrentMonth ? Math.min(totalDays, today.day + (7 - isoDow)) : 0;
+  const weekStartYmd = isCurrentMonth ? formatYmd(safeYear, safeMonth, weekStartDay) : '';
+  const weekEndYmd = isCurrentMonth ? formatYmd(safeYear, safeMonth, weekEndDay) : '';
+  const weekDaysInMonth = isCurrentMonth ? weekEndDay - weekStartDay + 1 : 0;
+  const daysFromWeekStartToMonthEnd = isCurrentMonth ? totalDays - weekStartDay + 1 : 0;
+  const remainingDaysAfterToday = isCurrentMonth ? Math.max(0, totalDays - today.day) : 0;
+
   const prevYear = safeMonth === 1 ? safeYear - 1 : safeYear;
   const prevMonth = safeMonth === 1 ? 12 : safeMonth - 1;
   const prevMonthStart = formatYmd(prevYear, prevMonth, 1);
@@ -1050,6 +1063,10 @@ export function computeBudgetPlan({
   let postedEssentialExpensesCents = 0;
   let postedNonEssentialExpensesCents = 0;
   let grocerySpentCents = 0;
+  let wantsSpentTodayCents = 0;
+  let wantsSpentThisWeekCents = 0;
+  let wantsSpentFromWeekStartOnwardCents = 0;
+  const wantsTodayItems = [];
   for (const exp of scopedExpenses) {
     if (isEmergencyFundExpense(exp)) continue;
     if ((exp.id != null && variableBillExpenseIds.has(exp.id)) || variableBillExpenseRefs.has(exp)) {
@@ -1077,6 +1094,25 @@ export function computeBudgetPlan({
       postedNonEssentialExpensesCents += amountCents;
       wantsSpentBreakdown.push({ label, amount, kind: 'posted' });
       addWantsCategory(catName, amountCents, 1);
+
+      if (isCurrentMonth) {
+        const expDate = String(exp.expense_date || '').slice(0, 10);
+        if (expDate === todayStr) {
+          wantsSpentTodayCents += amountCents;
+          wantsTodayItems.push({
+            label,
+            amount,
+            categoryName: catName || 'Uncategorized',
+            date: expDate,
+          });
+        }
+        if (expDate >= weekStartYmd && expDate <= weekEndYmd) {
+          wantsSpentThisWeekCents += amountCents;
+        }
+        if (expDate >= weekStartYmd) {
+          wantsSpentFromWeekStartOnwardCents += amountCents;
+        }
+      }
     }
   }
 
@@ -1148,8 +1184,6 @@ export function computeBudgetPlan({
   const groceryOverageCents = Math.max(0, grocerySpentCents - effectiveGroceryBudgetCents);
 
   // 5b. Unified Month-End Auto-Sweep (Grocery + Unsettled Variable Bills from prevMonth -> Wants & EF)
-  const today = parseYmd(todayYmd) || parseYmd(todayLocalYmd());
-  const todayStr = formatYmd(today.year, today.month, today.day);
   let priorMonthAutoSweepToWantsCents = 0;
   let priorMonthAutoSweepToEmergencyCents = 0;
   let prevGroceryLeftoverCents = 0;
@@ -1436,13 +1470,49 @@ export function computeBudgetPlan({
   const wantsLeftMonthCents = wantsAllowanceCents - wantsCommittedAndSpentCents;
 
   // 7. Daily / Weekly pacing
-  const remainingDaysInMonth =
-    today.year === safeYear && today.month === safeMonth
-      ? Math.max(1, totalDays - today.day + 1)
-      : totalDays;
+  const remainingDaysInMonth = isCurrentMonth
+    ? Math.max(1, totalDays - today.day + 1)
+    : totalDays;
   const wantsLeftMonth = fromCents(wantsLeftMonthCents);
   const wantsPerDay = wantsLeftMonth / remainingDaysInMonth;
   const wantsPerWeek = wantsLeftMonth / Math.max(1, remainingDaysInMonth / 7);
+
+  let todaySafeBudgetCents = 0;
+  let todayWantsRemainingCents = 0;
+  let isOverToday = false;
+  let weekSafeBudgetCents = 0;
+  let wantsLeftThisWeekCents = 0;
+  let isOverThisWeek = false;
+  let wantsPerDayAfterToday = 0;
+
+  if (isCurrentMonth) {
+    const wantsLeftStartOfTodayCents = wantsLeftMonthCents + wantsSpentTodayCents;
+    todaySafeBudgetCents = Math.max(0, Math.round(wantsLeftStartOfTodayCents / remainingDaysInMonth));
+    todayWantsRemainingCents = todaySafeBudgetCents - wantsSpentTodayCents;
+    isOverToday = todayWantsRemainingCents < 0;
+
+    const wantsLeftAtWeekStartCents = wantsLeftMonthCents + wantsSpentFromWeekStartOnwardCents;
+    weekSafeBudgetCents = Math.max(
+      0,
+      Math.round((wantsLeftAtWeekStartCents * weekDaysInMonth) / daysFromWeekStartToMonthEnd),
+    );
+    wantsLeftThisWeekCents = Math.min(
+      weekSafeBudgetCents - wantsSpentThisWeekCents,
+      wantsLeftMonthCents,
+    );
+    isOverThisWeek = wantsLeftThisWeekCents < 0;
+
+    wantsPerDayAfterToday =
+      remainingDaysAfterToday > 0 ? fromCents(wantsLeftMonthCents) / remainingDaysAfterToday : 0;
+  } else {
+    todaySafeBudgetCents = Math.max(0, Math.round(wantsLeftMonthCents / remainingDaysInMonth));
+    todayWantsRemainingCents = todaySafeBudgetCents;
+    weekSafeBudgetCents = Math.max(
+      0,
+      Math.round(wantsLeftMonthCents / Math.max(1, remainingDaysInMonth / 7)),
+    );
+    wantsLeftThisWeekCents = Math.min(weekSafeBudgetCents, wantsLeftMonthCents);
+  }
 
   // 8. Flexible monthly pending items
   const flexiblePendingItems = activeRecurring
@@ -1532,6 +1602,21 @@ export function computeBudgetPlan({
     remainingDaysInMonth,
     wantsPerDay,
     wantsPerWeek,
+    isCurrentMonth,
+    remainingDaysAfterToday,
+    wantsSpentToday: fromCents(wantsSpentTodayCents),
+    todaySafeBudget: fromCents(todaySafeBudgetCents),
+    todayWantsRemaining: fromCents(todayWantsRemainingCents),
+    isOverToday,
+    wantsTodayItems,
+    wantsSpentThisWeek: fromCents(wantsSpentThisWeekCents),
+    weekSafeBudget: fromCents(weekSafeBudgetCents),
+    wantsLeftThisWeek: fromCents(wantsLeftThisWeekCents),
+    isOverThisWeek,
+    weekStartYmd,
+    weekEndYmd,
+    weekDaysInMonth,
+    wantsPerDayAfterToday,
     variableBills: cleanVariableBills,
     totalSpilloverToWants: fromCents(totalSpilloverToWantsCents),
     totalSpilloverToEmergency: fromCents(totalSpilloverToEmergencyCents),

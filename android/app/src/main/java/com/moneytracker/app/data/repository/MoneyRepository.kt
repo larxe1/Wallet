@@ -1158,6 +1158,21 @@ class MoneyRepository(
             today = today
         )
 
+        val lastExpense = allExpenses
+            .filter { visibleIds.contains(it.walletId) }
+            .maxWithOrNull(
+                compareBy<Expense>(
+                    { it.createdAt?.takeIf { s -> s.isNotBlank() } ?: "" },
+                    { it.expenseDate.take(10) },
+                    { it.id }
+                )
+            )
+        val lastExpenseLabel = lastExpense?.description?.trim()?.takeIf { it.isNotEmpty() }
+            ?: lastExpense?.categories?.name?.trim()?.takeIf { it.isNotEmpty() }
+            ?: lastExpense?.let { "Expense" }
+        val lastExpenseAmount = lastExpense?.amount
+        val lastExpenseDate = lastExpense?.expenseDate?.take(10)
+
         val walletBalances = visibleWallets.map { w ->
             WidgetWalletBalance(
                 id = w.id,
@@ -1181,6 +1196,9 @@ class MoneyRepository(
             totalExpenses = totalExp,
             thisMonthSpent = thisMonthSpent,
             todaySpent = todaySpent,
+            lastExpenseLabel = lastExpenseLabel,
+            lastExpenseAmount = lastExpenseAmount,
+            lastExpenseDate = lastExpenseDate,
             updatedAtEpochMs = System.currentTimeMillis(),
             userEmail = session?.user?.email
         )

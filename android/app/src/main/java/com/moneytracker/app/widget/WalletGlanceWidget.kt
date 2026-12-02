@@ -47,6 +47,9 @@ import com.moneytracker.app.R
 import com.moneytracker.app.data.local.WidgetSnapshotStore
 import com.moneytracker.app.data.model.WidgetSnapshot
 import com.moneytracker.app.domain.FinanceMath
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 private val WIDGET_BG = Color(0xFF101715)
 private val WIDGET_ELEVATED = Color(0xFF18221F)
@@ -189,7 +192,7 @@ private fun WalletWidgetContent(snapshot: WidgetSnapshot) {
 
         Spacer(modifier = GlanceModifier.height(if (isCompactHeight) 6.dp else 10.dp))
 
-        // Today spent readout + This month caption (tapping opens MainActivity)
+        // Today spent readout + last expense caption (tapping opens MainActivity)
         Column(
             modifier = GlanceModifier
                 .fillMaxWidth()
@@ -208,14 +211,34 @@ private fun WalletWidgetContent(snapshot: WidgetSnapshot) {
                 maxLines = 1
             )
             Spacer(modifier = GlanceModifier.height(2.dp))
+            val lastCaptionText = if (snapshot.lastExpenseAmount != null) {
+                val rawLabel = snapshot.lastExpenseLabel ?: "Expense"
+                val shortLabel = if (rawLabel.length > 18) rawLabel.take(17) + "…" else rawLabel
+                val formattedAmt = FinanceMath.formatPhpCurrency(
+                    amount = snapshot.lastExpenseAmount,
+                    masked = snapshot.isPrivacyMasked
+                )
+                val todayStr = LocalDate.now().toString()
+                val dateSuffix = if (snapshot.lastExpenseDate == todayStr) {
+                    ""
+                } else {
+                    val parsedDate = FinanceMath.parseLocalDate(snapshot.lastExpenseDate)
+                    if (parsedDate != null) {
+                        " · ${parsedDate.format(DateTimeFormatter.ofPattern("MMM d", Locale.US))}"
+                    } else {
+                        ""
+                    }
+                }
+                if (snapshot.isPrivacyMasked) {
+                    "Last: $shortLabel · $formattedAmt"
+                } else {
+                    "Last: $shortLabel · -$formattedAmt$dateSuffix"
+                }
+            } else {
+                "No expenses logged yet"
+            }
             Text(
-                text = "This month: ${
-                    FinanceMath.formatPhpCurrency(
-                        amount = snapshot.thisMonthSpent,
-                        compact = true,
-                        masked = snapshot.isPrivacyMasked
-                    )
-                }",
+                text = lastCaptionText,
                 style = TextStyle(
                     color = ColorProvider(WIDGET_TEXT_SECONDARY),
                     fontSize = 11.sp

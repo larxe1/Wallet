@@ -1904,4 +1904,340 @@ class FinanceMathTest {
         assertEquals("Side Hustle", fixedAndDirectPlan.emergencyDirectItems[1].label)
         assertEquals(1500.0, fixedAndDirectPlan.emergencyDirectItems[1].amount, 1e-6)
     }
+
+    @Test
+    fun widgetSnapshot_lastExpenseFieldsAndLegacyJsonCompatibility() {
+        val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        val legacyPayload = """
+            {
+              "isAuthenticated": true,
+              "isPrivacyMasked": false,
+              "selectedWalletIndex": 0,
+              "totalNetBalance": 5000.0,
+              "thisMonthSpent": 1200.0,
+              "todaySpent": 250.0
+            }
+        """.trimIndent()
+        val decodedLegacy = json.decodeFromString<WidgetSnapshot>(legacyPayload)
+        assertEquals(1200.0, decodedLegacy.thisMonthSpent, 1e-6)
+        assertEquals(250.0, decodedLegacy.todaySpent, 1e-6)
+        assertNull(decodedLegacy.lastExpenseLabel)
+        assertNull(decodedLegacy.lastExpenseAmount)
+        assertNull(decodedLegacy.lastExpenseDate)
+
+        val updated = decodedLegacy.copy(
+            lastExpenseLabel = "Grab Food",
+            lastExpenseAmount = 250.0,
+            lastExpenseDate = "2026-12-02"
+        )
+        val roundtrip = json.decodeFromString<WidgetSnapshot>(json.encodeToString(updated))
+        assertEquals(updated, roundtrip)
+    }
+
+    @Test
+    fun wantsBudget_todayAndWeekPacing_allSevenCases() {
+        val zeroSettings = BudgetSettings(
+            emergencyMode = "percent",
+            emergencyValue = 0.0,
+            groceryBudget = 0.0
+        )
+
+        // 1. Under-limit today (todaySafeBudget anchored, remaining > 0, isOverToday == false)
+        val underLimitPlan = FinanceMath.computeBudgetPlan(
+            year = 2026,
+            month = 12,
+            monthExpenses = listOf(
+                Expense(
+                    id = "e-today-1",
+                    walletId = "w1",
+                    amount = 300.0,
+                    description = "Iced Latte",
+                    expenseDate = "2026-12-10",
+                    categories = CategorySummaryRef("Restaurant", "restaurant")
+                )
+            ),
+            monthIncome = listOf(
+                Income(id = "i1", walletId = "w1", amount = 22000.0, incomeDate = "2026-12-01", budgetAllocation = "budget")
+            ),
+            recurring = emptyList(),
+            budgetSettings = zeroSettings,
+            today = LocalDate.of(2026, 12, 10)
+        )
+        assertTrue(underLimitPlan.isCurrentMonth)
+        assertEquals(22, underLimitPlan.remainingDaysInMonth)
+        assertEquals(21, underLimitPlan.remainingDaysAfterToday)
+        assertEquals(1000.0, underLimitPlan.todaySafeBudget, 1e-6)
+        assertEquals(300.0, underLimitPlan.wantsSpentToday, 1e-6)
+        assertEquals(700.0, underLimitPlan.todayWantsRemaining, 1e-6)
+        assertFalse(underLimitPlan.isOverToday)
+        assertEquals(1, underLimitPlan.wantsTodayItems.size)
+        assertEquals("Iced Latte", underLimitPlan.wantsTodayItems[0].label)
+        assertEquals("2026-12-07", underLimitPlan.weekStartYmd)
+        assertEquals("2026-12-13", underLimitPlan.weekEndYmd)
+        assertEquals(7, underLimitPlan.weekDaysInMonth)
+        assertEquals(6160.0, underLimitPlan.weekSafeBudget, 1e-6)
+        assertEquals(300.0, underLimitPlan.wantsSpentThisWeek, 1e-6)
+        assertEquals(5860.0, underLimitPlan.wantsLeftThisWeek, 1e-6)
+        assertFalse(underLimitPlan.isOverThisWeek)
+        assertEquals(21700.0 / 21.0, underLimitPlan.wantsPerDayAfterToday, 1e-6)
+
+        // 2. Overspending today (todaySafeBudget anchored, todayWantsRemaining < 0, week reduced, tomorrow+ lowered)
+        val zeroSpentBaseline = FinanceMath.computeBudgetPlan(
+            year = 2026,
+            month = 12,
+            monthExpenses = emptyList(),
+            monthIncome = listOf(
+                Income(id = "i1", walletId = "w1", amount = 22000.0, incomeDate = "2026-12-01", budgetAllocation = "budget")
+            ),
+            recurring = emptyList(),
+            budgetSettings = zeroSettings,
+            today = LocalDate.of(2026, 12, 10)
+        )
+        val overTodayPlan = FinanceMath.computeBudgetPlan(
+            year = 2026,
+            month = 12,
+            monthExpenses = listOf(
+                Expense(
+                    id = "e-over-today",
+                    walletId = "w1",
+                    amount = 1500.0,
+                    description = "Dinner Out",
+                    expenseDate = "2026-12-10",
+                    categories = CategorySummaryRef("Restaurant", "restaurant")
+                )
+            ),
+            monthIncome = listOf(
+                Income(id = "i1", walletId = "w1", amount = 22000.0, incomeDate = "2026-12-01", budgetAllocation = "budget")
+            ),
+            recurring = emptyList(),
+            budgetSettings = zeroSettings,
+            today = LocalDate.of(2026, 12, 10)
+        )
+        assertTrue(overTodayPlan.isOverToday)
+        assertEquals(1000.0, overTodayPlan.todaySafeBudget, 1e-6)
+        assertEquals(-500.0, overTodayPlan.todayWantsRemaining, 1e-6)
+        assertEquals(zeroSpentBaseline.wantsLeftThisWeek - 1500.0, overTodayPlan.wantsLeftThisWeek, 1e-6)
+        assertEquals(20500.0 / 21.0, overTodayPlan.wantsPerDayAfterToday, 1e-6)
+        assertTrue(overTodayPlan.wantsPerDayAfterToday < zeroSpentBaseline.wantsPerDayAfterToday)
+
+        // 3. Overspending entire week (isOverThisWeek == true)
+        val overWeekPlan = FinanceMath.computeBudgetPlan(
+            year = 2026,
+            month = 12,
+            monthExpenses = listOf(
+                Expense(
+                    id = "e-week-1",
+                    walletId = "w1",
+                    amount = 6500.0,
+                    description = "Gadget",
+                    expenseDate = "2026-12-08",
+                    categories = CategorySummaryRef("Technology", "tech")
+                ),
+                Expense(
+                    id = "e-week-2",
+                    walletId = "w1",
+                    amount = 500.0,
+                    description = "Snacks",
+                    expenseDate = "2026-12-10",
+                    categories = CategorySummaryRef("Restaurant", "restaurant")
+                )
+            ),
+            monthIncome = listOf(
+                Income(id = "i1", walletId = "w1", amount = 22000.0, incomeDate = "2026-12-01", budgetAllocation = "budget")
+            ),
+            recurring = emptyList(),
+            budgetSettings = zeroSettings,
+            today = LocalDate.of(2026, 12, 10)
+        )
+        assertTrue(overWeekPlan.isOverThisWeek)
+        assertEquals(6160.0, overWeekPlan.weekSafeBudget, 1e-6)
+        assertEquals(7000.0, overWeekPlan.wantsSpentThisWeek, 1e-6)
+        assertEquals(-840.0, overWeekPlan.wantsLeftThisWeek, 1e-6)
+
+        // 4. Mon-Sun week clamping at month start (Dec 2, 2026 -> Dec 1..6) and month end (Dec 31, 2026)
+        val monthStartPlan = FinanceMath.computeBudgetPlan(
+            year = 2026,
+            month = 12,
+            monthExpenses = emptyList(),
+            monthIncome = listOf(
+                Income(id = "i1", walletId = "w1", amount = 31000.0, incomeDate = "2026-12-01", budgetAllocation = "budget")
+            ),
+            recurring = emptyList(),
+            budgetSettings = zeroSettings,
+            today = LocalDate.of(2026, 12, 2)
+        )
+        assertEquals("2026-12-01", monthStartPlan.weekStartYmd)
+        assertEquals("2026-12-06", monthStartPlan.weekEndYmd)
+        assertEquals(6, monthStartPlan.weekDaysInMonth)
+        assertEquals(6000.0, monthStartPlan.weekSafeBudget, 1e-6)
+        assertEquals(29, monthStartPlan.remainingDaysAfterToday)
+
+        val monthEndPlan = FinanceMath.computeBudgetPlan(
+            year = 2026,
+            month = 12,
+            monthExpenses = emptyList(),
+            monthIncome = listOf(
+                Income(id = "i1", walletId = "w1", amount = 31000.0, incomeDate = "2026-12-01", budgetAllocation = "budget")
+            ),
+            recurring = emptyList(),
+            budgetSettings = zeroSettings,
+            today = LocalDate.of(2026, 12, 31)
+        )
+        assertEquals("2026-12-28", monthEndPlan.weekStartYmd)
+        assertEquals("2026-12-31", monthEndPlan.weekEndYmd)
+        assertEquals(4, monthEndPlan.weekDaysInMonth)
+        assertEquals(1, monthEndPlan.remainingDaysInMonth)
+        assertEquals(0, monthEndPlan.remainingDaysAfterToday)
+        assertEquals(0.0, monthEndPlan.wantsPerDayAfterToday, 1e-6)
+        assertEquals(31000.0, monthEndPlan.todaySafeBudget, 1e-6)
+        assertEquals(31000.0, monthEndPlan.weekSafeBudget, 1e-6)
+
+        // 5. Non-Wants expenses logged today (Grocery, Essential Recurring, Emergency Fund) do NOT count toward wantsSpentToday
+        val mixedTodayPlan = FinanceMath.computeBudgetPlan(
+            year = 2026,
+            month = 12,
+            monthExpenses = listOf(
+                Expense(
+                    id = "e-groc",
+                    walletId = "w1",
+                    amount = 2000.0,
+                    description = "Supermarket",
+                    expenseDate = "2026-12-10",
+                    categories = CategorySummaryRef("Grocery", "grocery")
+                ),
+                Expense(
+                    id = "e-ess",
+                    walletId = "w1",
+                    amount = 10000.0,
+                    description = "Rent",
+                    expenseDate = "2026-12-10",
+                    isRecurring = true,
+                    recurringId = "r-rent",
+                    expenseClass = "essential"
+                ),
+                Expense(
+                    id = "e-ef",
+                    walletId = "w1",
+                    amount = 3000.0,
+                    description = "ER Visit",
+                    expenseDate = "2026-12-10",
+                    useEmergencyFund = true,
+                    categories = CategorySummaryRef("Healthcare", "health")
+                ),
+                Expense(
+                    id = "e-want",
+                    walletId = "w1",
+                    amount = 400.0,
+                    description = "Movie",
+                    expenseDate = "2026-12-10",
+                    categories = CategorySummaryRef("Subscription", "subscription")
+                )
+            ),
+            monthIncome = listOf(
+                Income(id = "i1", walletId = "w1", amount = 37000.0, incomeDate = "2026-12-01", budgetAllocation = "budget")
+            ),
+            recurring = listOf(
+                RecurringTransaction(
+                    id = "r-rent",
+                    type = "expense",
+                    amount = 10000.0,
+                    description = "Rent",
+                    walletId = "w1",
+                    frequencyType = "monthly",
+                    dayOfMonth = 10,
+                    expenseClass = "essential"
+                )
+            ),
+            budgetSettings = BudgetSettings(emergencyMode = "percent", emergencyValue = 0.0, groceryBudget = 5000.0),
+            today = LocalDate.of(2026, 12, 10)
+        )
+        assertEquals(400.0, mixedTodayPlan.wantsSpentToday, 1e-6)
+        assertEquals(1, mixedTodayPlan.wantsTodayItems.size)
+        assertEquals("Movie", mixedTodayPlan.wantsTodayItems[0].label)
+
+        // 6. Non-current month fallback (isCurrentMonth == false)
+        val futureMonthPlan = FinanceMath.computeBudgetPlan(
+            year = 2027,
+            month = 1,
+            monthExpenses = listOf(
+                Expense(
+                    id = "e-fut",
+                    walletId = "w1",
+                    amount = 1000.0,
+                    description = "Dining",
+                    expenseDate = "2027-01-10",
+                    categories = CategorySummaryRef("Restaurant", "restaurant")
+                )
+            ),
+            monthIncome = listOf(
+                Income(id = "i1", walletId = "w1", amount = 32000.0, incomeDate = "2027-01-01", budgetAllocation = "budget")
+            ),
+            recurring = emptyList(),
+            budgetSettings = zeroSettings,
+            today = LocalDate.of(2026, 12, 10)
+        )
+        assertFalse(futureMonthPlan.isCurrentMonth)
+        assertEquals(0.0, futureMonthPlan.wantsSpentToday, 1e-6)
+        assertTrue(futureMonthPlan.wantsTodayItems.isEmpty())
+        assertEquals(0.0, futureMonthPlan.wantsSpentThisWeek, 1e-6)
+        assertFalse(futureMonthPlan.isOverToday)
+        assertFalse(futureMonthPlan.isOverThisWeek)
+        assertEquals("", futureMonthPlan.weekStartYmd)
+        assertEquals("", futureMonthPlan.weekEndYmd)
+        assertEquals(0, futureMonthPlan.weekDaysInMonth)
+        assertEquals(0, futureMonthPlan.remainingDaysAfterToday)
+        assertEquals(0.0, futureMonthPlan.wantsPerDayAfterToday, 1e-6)
+        assertEquals(1000.0, futureMonthPlan.todaySafeBudget, 1e-6)
+        assertEquals(1000.0, futureMonthPlan.todayWantsRemaining, 1e-6)
+
+        // 7. Invariant: wantsLeftThisWeek <= wantsLeftMonth even when wantsLeftMonth is negative
+        val negativeMonthCurrentPlan = FinanceMath.computeBudgetPlan(
+            year = 2026,
+            month = 12,
+            monthExpenses = listOf(
+                Expense(
+                    id = "e-huge-early",
+                    walletId = "w1",
+                    amount = 8000.0,
+                    description = "Flight",
+                    expenseDate = "2026-12-01",
+                    categories = CategorySummaryRef("Service", "service")
+                )
+            ),
+            monthIncome = listOf(
+                Income(id = "i1", walletId = "w1", amount = 5000.0, incomeDate = "2026-12-01", budgetAllocation = "budget")
+            ),
+            recurring = emptyList(),
+            budgetSettings = zeroSettings,
+            today = LocalDate.of(2026, 12, 15)
+        )
+        assertEquals(-3000.0, negativeMonthCurrentPlan.wantsLeftMonth, 1e-6)
+        assertTrue(negativeMonthCurrentPlan.wantsLeftThisWeek <= negativeMonthCurrentPlan.wantsLeftMonth)
+        assertEquals(-3000.0, negativeMonthCurrentPlan.wantsLeftThisWeek, 1e-6)
+        assertTrue(negativeMonthCurrentPlan.isOverThisWeek)
+
+        val negativeMonthFuturePlan = FinanceMath.computeBudgetPlan(
+            year = 2027,
+            month = 1,
+            monthExpenses = listOf(
+                Expense(
+                    id = "e-huge-fut",
+                    walletId = "w1",
+                    amount = 8000.0,
+                    description = "Flight",
+                    expenseDate = "2027-01-01",
+                    categories = CategorySummaryRef("Service", "service")
+                )
+            ),
+            monthIncome = listOf(
+                Income(id = "i1", walletId = "w1", amount = 5000.0, incomeDate = "2027-01-01", budgetAllocation = "budget")
+            ),
+            recurring = emptyList(),
+            budgetSettings = zeroSettings,
+            today = LocalDate.of(2026, 12, 15)
+        )
+        assertEquals(-3000.0, negativeMonthFuturePlan.wantsLeftMonth, 1e-6)
+        assertTrue(negativeMonthFuturePlan.wantsLeftThisWeek <= negativeMonthFuturePlan.wantsLeftMonth)
+        assertEquals(-3000.0, negativeMonthFuturePlan.wantsLeftThisWeek, 1e-6)
+    }
 }
