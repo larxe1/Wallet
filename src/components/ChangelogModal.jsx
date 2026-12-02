@@ -5,6 +5,16 @@ import './ChangelogModal.css';
 
 const CHANGELOG = [
   {
+    version: 'v1.4.2',
+    date: '2026-12-02',
+    changes: [
+      'Included scheduled recurring income in Monthly Income KPI with posted and scheduled breakdown',
+      'Added real Today and This Week (Mon-Sun) Wants Budget pacing with overspend flagging and Tomorrow+ pace',
+      'Updated Android home-screen widget to remove monthly spend and show your most recent logged expense',
+      'Added grocery budget slider, windfall income splits, month-end auto-sweep, and per-source Emergency Fund breakdowns',
+    ],
+  },
+  {
     version: 'v1.4.1',
     date: '2026-12-01',
     changes: [
