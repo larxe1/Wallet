@@ -1,5 +1,6 @@
 package com.moneytracker.app
 
+import com.moneytracker.app.data.model.BucketTransfer
 import com.moneytracker.app.data.model.BudgetSettings
 import com.moneytracker.app.data.model.CategorySummaryRef
 import com.moneytracker.app.data.model.DashboardTimeframe
@@ -2239,5 +2240,275 @@ class FinanceMathTest {
         assertEquals(-3000.0, negativeMonthFuturePlan.wantsLeftMonth, 1e-6)
         assertTrue(negativeMonthFuturePlan.wantsLeftThisWeek <= negativeMonthFuturePlan.wantsLeftMonth)
         assertEquals(-3000.0, negativeMonthFuturePlan.wantsLeftThisWeek, 1e-6)
+    }
+
+    @Test
+    fun computeBudgetPlan_efOption1bAndLockMonthlyEf() {
+        val settings = BudgetSettings(
+            emergencyMode = "percent",
+            emergencyValue = 20.0,
+            emergencyCurrentBalance = 10000.0,
+            emergencyTarget = 50000.0,
+            groceryBudget = 5000.0
+        )
+        val income = listOf(
+            Income(id = "i1", walletId = "w1", amount = 25000.0, incomeDate = "2026-12-05", budgetAllocation = "budget")
+        )
+        // Left to allocate = 25000 - 5000 = 20000; 20% EF = 4000; Wants = 16000
+        val unlockedPlan = FinanceMath.computeBudgetPlan(
+            year = 2026,
+            month = 12,
+            monthExpenses = emptyList(),
+            monthIncome = income,
+            recurring = emptyList(),
+            budgetSettings = settings,
+            today = LocalDate.of(2026, 12, 10)
+        )
+        assertEquals(4000.0, unlockedPlan.emergencyAllocation, 1e-6)
+        assertEquals(10000.0, unlockedPlan.settledEmergencyBalance, 1e-6)
+        assertEquals(10000.0, unlockedPlan.effectiveEmergencyBalance, 1e-6)
+        assertEquals(0.0, unlockedPlan.monthEfLockedFromPlan, 1e-6)
+        assertEquals(4000.0, unlockedPlan.monthEmergencyPlanRemaining, 1e-6)
+        assertEquals(14000.0, unlockedPlan.projectedEmergencyBalance, 1e-6)
+
+        // Lock 2500 from monthly_ef_plan -> emergency, plus 1500 transfer from wants -> emergency
+        val transfers = listOf(
+            BucketTransfer(
+                id = "bt-1",
+                transferDate = "2026-12-10",
+                fromBucket = FinanceMath.BUCKET_MONTHLY_EF_PLAN,
+                toBucket = FinanceMath.BUCKET_EMERGENCY,
+                amount = 2500.0,
+                note = "Partial lock"
+            ),
+            BucketTransfer(
+                id = "bt-2",
+                transferDate = "2026-12-11",
+                fromBucket = FinanceMath.BUCKET_WANTS,
+                toBucket = FinanceMath.BUCKET_EMERGENCY,
+                amount = 1500.0
+            ),
+            // Pre-ledger transfer must be ignored
+            BucketTransfer(
+                id = "bt-old",
+                transferDate = "2026-11-30",
+                fromBucket = FinanceMath.BUCKET_WANTS,
+                toBucket = FinanceMath.BUCKET_EMERGENCY,
+                amount = 9999.0
+            )
+        )
+        val lockedPlan = FinanceMath.computeBudgetPlan(
+            year = 2026,
+            month = 12,
+            monthExpenses = emptyList(),
+            monthIncome = income,
+            recurring = emptyList(),
+            budgetSettings = settings,
+            today = LocalDate.of(2026, 12, 12),
+            bucketTransfers = transfers
+        )
+        assertEquals(4000.0, lockedPlan.allTimeEfNetTransfer, 1e-6)
+        assertEquals(14000.0, lockedPlan.settledEmergencyBalance, 1e-6)
+        assertEquals(14000.0, lockedPlan.effectiveEmergencyBalance, 1e-6)
+        assertEquals(2500.0, lockedPlan.monthEfLockedFromPlan, 1e-6)
+        assertEquals(1500.0, lockedPlan.monthEmergencyPlanRemaining, 1e-6)
+        assertEquals(15500.0, lockedPlan.projectedEmergencyBalance, 1e-6)
+        assertEquals(-1500.0, lockedPlan.monthWantsTransferNet, 1e-6)
+        assertEquals(14500.0, lockedPlan.wantsAllowance, 1e-6)
+        assertEquals(2, lockedPlan.monthBucketTransfers.size)
+        assertEquals(2, lockedPlan.monthEfTransferItems.size)
+    }
+
+    @Test
+    fun computeBudgetPlan_bucketTransfersUpdateGroceryUtilitiesWantsAndSinkingFunds() {
+        val settings = BudgetSettings(
+            emergencyMode = "percent",
+            emergencyValue = 0.0,
+            emergencyCurrentBalance = 20000.0,
+            groceryBudget = 5000.0,
+            utilitiesBudget = 3000.0
+        )
+        val sinkingFunds = listOf(
+            SinkingFund(
+                id = "sf-travel",
+                name = "Travel",
+                targetAmount = 10000.0,
+                savedAmount = 2000.0,
+                targetDate = "2027-02-01",
+                isActive = true
+            )
+        )
+        val income = listOf(
+            Income(id = "i1", walletId = "w1", amount = 20000.0, incomeDate = "2026-12-01", budgetAllocation = "budget")
+        )
+        val transfers = listOf(
+            BucketTransfer(
+                id = "t1",
+                transferDate = "2026-12-02",
+                fromBucket = FinanceMath.BUCKET_EMERGENCY,
+                toBucket = FinanceMath.BUCKET_GROCERY,
+                amount = 1000.0
+            ),
+            BucketTransfer(
+                id = "t2",
+                transferDate = "2026-12-03",
+                fromBucket = FinanceMath.BUCKET_WANTS,
+                toBucket = FinanceMath.BUCKET_SINKING,
+                toSinkingFundId = "sf-travel",
+                amount = 2000.0
+            ),
+            BucketTransfer(
+                id = "t3",
+                transferDate = "2026-12-04",
+                fromBucket = FinanceMath.BUCKET_GROCERY,
+                toBucket = FinanceMath.BUCKET_UTILITIES,
+                amount = 500.0
+            )
+        )
+
+        val plan = FinanceMath.computeBudgetPlan(
+            year = 2026,
+            month = 12,
+            monthExpenses = emptyList(),
+            monthIncome = income,
+            recurring = emptyList(),
+            budgetSettings = settings,
+            sinkingFunds = sinkingFunds,
+            today = LocalDate.of(2026, 12, 10),
+            bucketTransfers = transfers
+        )
+        // EF: 20000 - 1000 = 19000
+        assertEquals(19000.0, plan.settledEmergencyBalance, 1e-6)
+        // Sinking fund: 2000 + 2000 = 4000 saved; remaining = 6000 over 3 months (Dec, Jan, Feb) -> 2000/mo
+        assertEquals(4000.0, plan.sinkingFundContributions[0].effectiveSaved, 1e-6)
+        assertEquals(2000.0, plan.sinkingFundMonthly, 1e-6)
+        // Grocery: 5000 + 1000 - 500 = 5500
+        assertEquals(500.0, plan.monthGroceryTransferNet, 1e-6)
+        assertEquals(5500.0, plan.effectiveGroceryBudget, 1e-6)
+        // Utilities: 3000 + 500 = 3500
+        assertEquals(500.0, plan.monthUtilitiesTransferNet, 1e-6)
+        assertEquals(3500.0, plan.effectiveUtilitiesBudget, 1e-6)
+        // Left to allocate = 20000 - 2000 (sinking) - 5000 (grocery) - 3000 (utilities) = 10000
+        // Wants allowance = 10000 - 2000 (transfer to sinking) = 8000
+        assertEquals(10000.0, plan.moneyLeftToAllocate, 1e-6)
+        assertEquals(-2000.0, plan.monthWantsTransferNet, 1e-6)
+        assertEquals(8000.0, plan.wantsAllowance, 1e-6)
+    }
+
+    @Test
+    fun computeBudgetPlan_utilitiesBudgetOption4aActiveInactiveOverageVariableBillPrecedenceAndAutoSweep() {
+        val income = listOf(
+            Income(id = "i1", walletId = "w1", amount = 20000.0, incomeDate = "2026-12-01", budgetAllocation = "budget")
+        )
+        val unlinkedBill = Expense(
+            id = "e-bill",
+            walletId = "w1",
+            categoryId = "cat-bills",
+            amount = 1200.0,
+            description = "Water Bill",
+            expenseDate = "2026-12-05",
+            categories = CategorySummaryRef("Bills", "bills")
+        )
+        val linkedVarBillRule = RecurringTransaction(
+            id = "rec-elec",
+            type = "expense",
+            amount = 4000.0,
+            description = "Meralco",
+            walletId = "w1",
+            categoryId = "cat-elec",
+            categories = CategorySummaryRef("Utilities", "bills"),
+            frequencyType = "monthly",
+            dayOfMonth = 20,
+            expenseClass = "essential",
+            isVariableBill = true,
+            isActive = true
+        )
+        val linkedVarBillExpense = Expense(
+            id = "e-elec",
+            walletId = "w1",
+            categoryId = "cat-elec",
+            amount = 3500.0,
+            description = "Meralco Dec",
+            expenseDate = "2026-12-20",
+            variableBillId = "rec-elec",
+            expenseClass = "essential",
+            categories = CategorySummaryRef("Utilities", "bills")
+        )
+
+        // 1. Inactive when utilitiesBudget == 0 and no utilities income/transfer: unlinked Bills stay in Wants
+        val inactivePlan = FinanceMath.computeBudgetPlan(
+            year = 2026,
+            month = 12,
+            monthExpenses = listOf(unlinkedBill, linkedVarBillExpense),
+            monthIncome = income,
+            recurring = listOf(linkedVarBillRule),
+            budgetSettings = BudgetSettings(emergencyValue = 0.0, groceryBudget = 5000.0, utilitiesBudget = 0.0),
+            today = LocalDate.of(2026, 12, 10)
+        )
+        assertFalse(inactivePlan.utilitiesBudgetActive)
+        assertEquals(0.0, inactivePlan.utilitiesSpent, 1e-6)
+        assertEquals(1200.0, inactivePlan.postedNonEssentialExpenses, 1e-6)
+        assertEquals(4000.0, inactivePlan.committedEssentials, 1e-6)
+
+        // 2. Active with utilitiesBudget = 1000 -> unlinked bill 1200 causes 200 overage cut from Wants;
+        //    variable bill stays in committedEssentials (precedence)
+        val activeOverPlan = FinanceMath.computeBudgetPlan(
+            year = 2026,
+            month = 12,
+            monthExpenses = listOf(unlinkedBill, linkedVarBillExpense),
+            monthIncome = income,
+            recurring = listOf(linkedVarBillRule),
+            budgetSettings = BudgetSettings(emergencyValue = 0.0, groceryBudget = 5000.0, utilitiesBudget = 1000.0),
+            today = LocalDate.of(2026, 12, 10)
+        )
+        assertTrue(activeOverPlan.utilitiesBudgetActive)
+        assertEquals(1000.0, activeOverPlan.effectiveUtilitiesBudget, 1e-6)
+        assertEquals(1200.0, activeOverPlan.utilitiesSpent, 1e-6)
+        assertEquals(0.0, activeOverPlan.utilitiesRemaining, 1e-6)
+        assertEquals(200.0, activeOverPlan.utilitiesOverage, 1e-6)
+        assertEquals(0.0, activeOverPlan.postedNonEssentialExpenses, 1e-6)
+        assertEquals(4000.0, activeOverPlan.committedEssentials, 1e-6)
+        // Left to allocate = 20000 - 4000 - 5000 - 1000 = 10000; Wants allowance = 10000 - 200 overage = 9800
+        assertEquals(10000.0, activeOverPlan.moneyLeftToAllocate, 1e-6)
+        assertEquals(9800.0, activeOverPlan.wantsAllowance, 1e-6)
+
+        // 3. Prior-month auto-sweep in Jan 2027 sweeps Dec 2026 leftover from Utilities + Grocery
+        val decExpense = Expense(
+            id = "e-dec-util",
+            walletId = "w1",
+            amount = 1000.0,
+            description = "Internet",
+            expenseDate = "2026-12-10",
+            categories = CategorySummaryRef("Utilities", "bills")
+        )
+        val janPlan = FinanceMath.computeBudgetPlan(
+            year = 2027,
+            month = 1,
+            monthExpenses = emptyList(),
+            monthIncome = listOf(
+                Income(id = "i-jan", walletId = "w1", amount = 20000.0, incomeDate = "2027-01-01", budgetAllocation = "budget")
+            ),
+            recurring = emptyList(),
+            budgetSettings = BudgetSettings(
+                emergencyMode = "percent",
+                emergencyValue = 0.0,
+                defaultSpilloverWantsPct = 50.0,
+                groceryBudget = 5000.0,
+                utilitiesBudget = 3000.0
+            ),
+            today = LocalDate.of(2027, 1, 5),
+            allIncome = listOf(
+                Income(id = "i-dec", walletId = "w1", amount = 20000.0, incomeDate = "2026-12-01", budgetAllocation = "budget"),
+                Income(id = "i-jan", walletId = "w1", amount = 20000.0, incomeDate = "2027-01-01", budgetAllocation = "budget")
+            ),
+            allExpenses = listOf(decExpense)
+        )
+        // Dec leftovers: Grocery 5000 + Utilities (3000 - 1000 = 2000) = 7000 -> 3500 Wants / 3500 EF
+        assertEquals(5000.0, janPlan.priorMonthAutoSweep.groceryLeftover, 1e-6)
+        assertEquals(2000.0, janPlan.priorMonthAutoSweep.utilitiesLeftover, 1e-6)
+        assertEquals(7000.0, janPlan.priorMonthAutoSweep.total, 1e-6)
+        assertEquals(3500.0, janPlan.priorMonthAutoSweep.toWants, 1e-6)
+        assertEquals(3500.0, janPlan.priorMonthAutoSweep.toEmergency, 1e-6)
+        assertEquals(3500.0, janPlan.emergencyAllocation, 1e-6)
     }
 }

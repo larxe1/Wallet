@@ -1,5 +1,6 @@
 package com.moneytracker.app
 
+import com.moneytracker.app.data.model.BucketTransfer
 import com.moneytracker.app.data.model.BudgetPlanSummary
 import com.moneytracker.app.data.model.BudgetSettings
 import com.moneytracker.app.data.model.CashOnHandPeriod
@@ -357,5 +358,98 @@ class AiFinanceExportTest {
         assertTrue(emptyMd.contains("No active recurring commitments."))
         assertTrue(emptyMd.contains("No active sinking funds."))
         assertTrue(emptyMd.contains("## Suggested Prompt for Gemini"))
+    }
+
+    @Test
+    fun buildMarkdownReport_includesUtilitiesSettledVsProjectedEfAndBucketTransfers() {
+        val settings = BudgetSettings(
+            emergencyMode = "percent",
+            emergencyValue = 20.0,
+            emergencyCurrentBalance = 50000.0,
+            emergencyTarget = 100000.0,
+            groceryBudget = 6000.0,
+            utilitiesBudget = 3500.0
+        )
+        val transfer = BucketTransfer(
+            id = "bt-1",
+            transferDate = "2026-12-08",
+            fromBucket = "wants",
+            toBucket = "utilities",
+            amount = 500.0,
+            note = "Cover fiber bill"
+        )
+        val plan = BudgetPlanSummary(
+            year = 2026,
+            month = 12,
+            plannedIncome = 40000.0,
+            postedIncome = 40000.0,
+            unpostedRecurringIncome = 0.0,
+            committedEssentials = 10000.0,
+            essentialRecurringUnposted = 0.0,
+            essentialVariableBillsReserved = 0.0,
+            postedEssentialExpenses = 10000.0,
+            sinkingFundMonthly = 2000.0,
+            sinkingFundContributions = emptyList(),
+            moneyLeftToAllocate = 18500.0,
+            baseEmergencyAllocation = 3700.0,
+            emergencyAllocation = 3700.0,
+            settledEmergencyBalance = 51000.0,
+            effectiveEmergencyBalance = 51000.0,
+            monthEfLockedFromPlan = 1000.0,
+            monthEmergencyPlanRemaining = 2700.0,
+            projectedEmergencyBalance = 53700.0,
+            monthBucketTransfers = listOf(transfer),
+            groceryBudget = 6000.0,
+            effectiveGroceryBudget = 6000.0,
+            utilitiesBudget = 3500.0,
+            utilitiesBudgetActive = true,
+            monthUtilitiesTransferNet = 500.0,
+            effectiveUtilitiesBudget = 4000.0,
+            utilitiesSpent = 2800.0,
+            utilitiesRemaining = 1200.0,
+            wantsAllowance = 14300.0,
+            nonEssentialRecurringCommitted = 0.0,
+            postedNonEssentialExpenses = 0.0,
+            wantsCommittedAndSpent = 0.0,
+            wantsLeftMonth = 14300.0,
+            remainingDaysInMonth = 20,
+            wantsPerDay = 715.0,
+            wantsPerWeek = 5005.0,
+            variableBills = emptyList(),
+            totalSpilloverToWants = 0.0,
+            totalSpilloverToEmergency = 0.0,
+            totalVariableBillOverages = 0.0,
+            flexiblePendingItems = emptyList(),
+            budgetSettings = settings
+        )
+
+        val md = AiFinanceExport.buildMarkdownReport(
+            periodLabel = "December 2026",
+            generatedDate = "2026-12-12",
+            plan = plan,
+            budgetSettings = settings,
+            cashOnHand = CashOnHandSummary(),
+            categories = listOf(Category(id = "cat-u", name = "Utilities")),
+            monthExpenses = listOf(
+                Expense(
+                    id = "e-u",
+                    walletId = "w1",
+                    categoryId = "cat-u",
+                    amount = 2800.0,
+                    description = "Converge Fiber",
+                    expenseDate = "2026-12-09"
+                )
+            )
+        )
+
+        assertTrue(md.contains("Base Utilities / Bills Budget Cap"))
+        assertTrue(md.contains("Utilities / Bills Budget Cap"))
+        assertTrue(md.contains("Settled EF Balance"))
+        assertTrue(md.contains("₱51,000.00"))
+        assertTrue(md.contains("Projected EF Balance (After Monthly Plan)"))
+        assertTrue(md.contains("₱53,700.00"))
+        assertTrue(md.contains("### Bucket Transfers (This Month)"))
+        assertTrue(md.contains("Cover fiber bill"))
+        assertTrue(md.contains("| Utilities | ₱2,800.00 | 100.0% | 1 | Utilities Budget |"))
     }
 }

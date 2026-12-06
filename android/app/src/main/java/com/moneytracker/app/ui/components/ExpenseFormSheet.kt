@@ -120,6 +120,7 @@ fun ExpenseFormSheet(
     categories: List<Category>,
     paymentMethods: List<PaymentMethod>,
     variableBillRules: List<RecurringTransaction> = emptyList(),
+    utilitiesBudgetActive: Boolean = false,
     defaultDate: String? = null,
     onDismiss: () -> Unit,
     onSave: (
@@ -371,11 +372,21 @@ fun ExpenseFormSheet(
             Spacer(modifier = Modifier.height(14.dp))
 
             // Date Selector
-            Text(
-                text = "Date",
-                style = MaterialTheme.typography.labelLarge,
-                color = ObsidianColors.TextSecondary
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Date",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = ObsidianColors.TextSecondary
+                )
+                QuickDatePills(
+                    selectedDateStr = dateStr,
+                    onSelectDate = { dateStr = it }
+                )
+            }
             Spacer(modifier = Modifier.height(6.dp))
             Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -661,7 +672,8 @@ fun ExpenseFormSheet(
                 selectedVariableBill,
                 selectedCategory,
                 isLinkedRecurring,
-                effectiveExpenseClass
+                effectiveExpenseClass,
+                utilitiesBudgetActive
             ) {
                 when {
                     useEmergencyFund ->
@@ -674,6 +686,8 @@ fun ExpenseFormSheet(
                     }
                     FinanceMath.isGroceryCategory(selectedCategory?.name) ->
                         "Counts toward your Grocery Budget" to ObsidianColors.EmeraldBright
+                    utilitiesBudgetActive && FinanceMath.isUtilitiesCategory(selectedCategory?.name) ->
+                        "Counts toward your Utilities / Bills Budget" to ObsidianColors.EmeraldBright
                     isLinkedRecurring && effectiveExpenseClass == FinanceMath.EXPENSE_CLASS_ESSENTIAL ->
                         "Counts toward Essential Commitments (Recurring)" to ObsidianColors.EmeraldBright
                     else ->

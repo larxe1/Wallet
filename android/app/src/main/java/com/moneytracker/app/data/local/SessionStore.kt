@@ -37,6 +37,20 @@ class SessionStore(context: Context) {
         _sessionFlow.value = null
     }
 
+    fun getExcludedCategoryIds(): Set<String> {
+        return prefs.getStringSet(KEY_EXCLUDED_CATEGORY_IDS, emptySet())?.toSet() ?: emptySet()
+    }
+
+    fun setExcludedCategoryIds(ids: Set<String>) {
+        prefs.edit().apply {
+            if (ids.isEmpty()) {
+                remove(KEY_EXCLUDED_CATEGORY_IDS)
+            } else {
+                putStringSet(KEY_EXCLUDED_CATEGORY_IDS, ids.toSet())
+            }
+        }.apply()
+    }
+
     private fun readSessionInternal(): AuthSession? {
         val raw = prefs.getString(KEY_SESSION, null) ?: return null
         return runCatching { json.decodeFromString<AuthSession>(raw) }.getOrNull()
@@ -63,5 +77,6 @@ class SessionStore(context: Context) {
         private const val PREFS_NAME_ENCRYPTED = "money_tracker_secure_session"
         private const val PREFS_NAME_FALLBACK = "money_tracker_session_fallback"
         private const val KEY_SESSION = "auth_session_json"
+        private const val KEY_EXCLUDED_CATEGORY_IDS = "excluded_category_ids"
     }
 }

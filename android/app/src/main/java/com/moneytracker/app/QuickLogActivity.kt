@@ -75,6 +75,7 @@ import com.moneytracker.app.domain.FinanceMath
 import com.moneytracker.app.ui.components.CategoryIcon
 import com.moneytracker.app.ui.components.EmeraldPrimaryButton
 import com.moneytracker.app.ui.components.ObsidianSegmentedPill
+import com.moneytracker.app.ui.components.QuickDatePills
 import com.moneytracker.app.ui.theme.MonoStyle
 import com.moneytracker.app.ui.theme.MoneyTrackerTheme
 import com.moneytracker.app.ui.theme.ObsidianColors
@@ -581,6 +582,7 @@ private fun QuickLogOverlaySheet(
                             FinanceMath.INCOME_ALLOC_WANTS to "Wants",
                             FinanceMath.INCOME_ALLOC_EMERGENCY to "Emergency",
                             FinanceMath.INCOME_ALLOC_GROCERY to "Grocery",
+                            FinanceMath.INCOME_ALLOC_UTILITIES to "Utilities",
                             FinanceMath.INCOME_ALLOC_SINKING to "Sinking",
                             FinanceMath.INCOME_ALLOC_NEXT_MONTH to "Next Month",
                             FinanceMath.INCOME_ALLOC_EXCLUDE to "Decide Later",
@@ -646,7 +648,7 @@ private fun QuickLogOverlaySheet(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // Date Picker Trigger + Optional Installment Toggle
+                // Date Picker Trigger + Today/Yesterday Pills + Optional Installment Toggle
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -662,9 +664,9 @@ private fun QuickLogOverlaySheet(
                         border = BorderStroke(1.dp, ObsidianColors.Hairline)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.CalendarMonth,
@@ -682,27 +684,35 @@ private fun QuickLogOverlaySheet(
                         }
                     }
 
-                    if (isExpense) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = "Installment",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = ObsidianColors.TextSecondary
+                    QuickDatePills(
+                        selectedDateStr = state.dateStr,
+                        onSelectDate = { viewModel.setDate(it) }
+                    )
+                }
+
+                if (isExpense) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Installment",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = ObsidianColors.TextSecondary
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = state.isInstallment,
+                            onCheckedChange = { viewModel.setInstallment(it) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = ObsidianColors.TextOnAccent,
+                                checkedTrackColor = ObsidianColors.EmeraldPrimary,
+                                uncheckedThumbColor = ObsidianColors.TextSecondary,
+                                uncheckedTrackColor = ObsidianColors.JadeMuted
                             )
-                            Switch(
-                                checked = state.isInstallment,
-                                onCheckedChange = { viewModel.setInstallment(it) },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = ObsidianColors.TextOnAccent,
-                                    checkedTrackColor = ObsidianColors.EmeraldPrimary,
-                                    uncheckedThumbColor = ObsidianColors.TextSecondary,
-                                    uncheckedTrackColor = ObsidianColors.JadeMuted
-                                )
-                            )
-                        }
+                        )
                     }
                 }
 

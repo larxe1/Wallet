@@ -176,6 +176,50 @@
   gap: 12px;
 }
 
+.ww-inc-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 22px;
+}
+
+.ww-inc-date-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ww-inc-date-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: var(--bg-canvas, #09110F);
+  color: var(--text-secondary, #98B3AA);
+  font-family: var(--font-sans, 'Manrope', system-ui, sans-serif);
+  font-size: 0.7rem;
+  font-weight: 600;
+  line-height: 1.35;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.ww-inc-date-pill:hover {
+  border-color: rgba(255, 255, 255, 0.22);
+  color: var(--text-primary, #EEF6F1);
+}
+
+.ww-inc-date-pill.active {
+  background: rgba(40, 201, 145, 0.18);
+  border-color: #28C991;
+  color: #35D49A;
+}
+
+.ww-inc-date-pill:focus-visible {
+  outline: 2px solid var(--accent-emerald, #28C991);
+  outline-offset: 1px;
+}
+
 .ww-inc-actions {
   display: flex;
   justify-content: flex-end;

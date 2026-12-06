@@ -58,6 +58,13 @@
   flex-wrap: wrap;
 }
 
+.bp-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .bp-card-title-group {
   display: flex;
   align-items: center;
@@ -190,6 +197,10 @@
   gap: 5px;
 }
 
+.bp-pacing-tile.is-popover-open {
+  z-index: 40;
+}
+
 .bp-pacing-tile--interactive {
   cursor: pointer;
   transition: border-color 140ms ease, background-color 140ms ease;
@@ -320,6 +331,10 @@
   transition: background-color 140ms ease;
 }
 
+.bp-wf-row.is-popover-open {
+  z-index: 40;
+}
+
 .bp-wf-row--interactive {
   cursor: pointer;
 }
@@ -357,8 +372,37 @@
   backdrop-filter: blur(16px);
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 12px;
-  padding: 10px 12px;
   box-shadow: 0 18px 38px rgba(0, 0, 0, 0.6);
+}
+
+.bp-wf-popover::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -10px;
+  height: 10px;
+  background: transparent;
+}
+
+.bp-wf-popover--up {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
+
+.bp-wf-popover--up::before {
+  top: auto;
+  bottom: -10px;
+  height: 10px;
+}
+
+.bp-wf-popover--today {
+  min-width: min(280px, calc(100vw - 48px));
+  right: auto;
+}
+
+.bp-wf-popover-scroll {
+  padding: 10px 12px;
   max-height: 360px;
   overflow-y: auto;
 }
@@ -394,6 +438,67 @@
 
 .bp-wf-popover-item--header {
   font-weight: 600;
+}
+
+.bp-wf-popover-item--total {
+  margin-top: 4px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  font-weight: 700;
+}
+
+.bp-popover-lock-btn {
+  margin-top: 8px;
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: rgba(40, 201, 145, 0.16);
+  border: 1px solid rgba(40, 201, 145, 0.35);
+  color: #35D49A;
+  font-size: 0.75rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.bp-popover-lock-btn:hover:not(:disabled) {
+  background: rgba(40, 201, 145, 0.24);
+  border-color: rgba(40, 201, 145, 0.55);
+}
+
+.bp-popover-lock-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.bp-popover-footer-actions {
+  margin-top: 6px;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.bp-popover-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: rgba(142, 124, 248, 0.12);
+  border: 1px solid rgba(142, 124, 248, 0.28);
+  color: #B4A8FC;
+  font-size: 0.72rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.bp-popover-link-btn:hover {
+  background: rgba(142, 124, 248, 0.2);
+  border-color: rgba(142, 124, 248, 0.48);
 }
 
 .bp-wf-popover-name {
@@ -769,7 +874,7 @@
 }
 
 .bp-slider-row .bp-slider-num {
-  width: 108px;
+  width: 92px;
   flex-shrink: 0;
   font-family: var(--font-mono, 'JetBrains Mono', monospace);
 }
@@ -927,6 +1032,11 @@
 .bp-windfall-pill.is-grocery {
   background: rgba(56, 189, 248, 0.14);
   color: #38BDF8;
+}
+
+.bp-windfall-pill.is-utilities {
+  background: rgba(240, 180, 74, 0.16);
+  color: #F0B44A;
 }
 
 .bp-windfall-pill.is-emergency {

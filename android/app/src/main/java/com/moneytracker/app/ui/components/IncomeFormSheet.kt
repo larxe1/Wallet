@@ -82,6 +82,7 @@ private enum class IncomePreset(val label: String, val allocKey: String) {
     WANTS("Wants", FinanceMath.INCOME_ALLOC_WANTS),
     EMERGENCY("Emergency", FinanceMath.INCOME_ALLOC_EMERGENCY),
     GROCERY("Grocery", FinanceMath.INCOME_ALLOC_GROCERY),
+    UTILITIES("Utilities / Bills", FinanceMath.INCOME_ALLOC_UTILITIES),
     SINKING("Sinking Fund", FinanceMath.INCOME_ALLOC_SINKING),
     CUSTOM_SPLIT("Custom Split", FinanceMath.INCOME_ALLOC_SPLIT),
     NEXT_MONTH("Next Month", FinanceMath.INCOME_ALLOC_NEXT_MONTH),
@@ -96,6 +97,7 @@ private fun isExactHalfSplit(amount: Double, splits: IncomeAllocationSplits?): B
     val wantsCents = FinanceMath.toCents(splits.wants)
     val efCents = FinanceMath.toCents(splits.emergency)
     val otherCents = FinanceMath.toCents(splits.grocery) +
+        FinanceMath.toCents(splits.utilities) +
         FinanceMath.toCents(splits.sinking) +
         FinanceMath.toCents(splits.nextMonth)
     return otherCents == 0L &&
@@ -116,6 +118,7 @@ private fun initialPresetForIncome(income: Income?): IncomePreset {
         FinanceMath.INCOME_ALLOC_WANTS -> IncomePreset.WANTS
         FinanceMath.INCOME_ALLOC_EMERGENCY -> IncomePreset.EMERGENCY
         FinanceMath.INCOME_ALLOC_GROCERY -> IncomePreset.GROCERY
+        FinanceMath.INCOME_ALLOC_UTILITIES -> IncomePreset.UTILITIES
         FinanceMath.INCOME_ALLOC_SINKING -> IncomePreset.SINKING
         FinanceMath.INCOME_ALLOC_NEXT_MONTH -> IncomePreset.NEXT_MONTH
         FinanceMath.INCOME_ALLOC_BUDGET -> IncomePreset.MONTHLY_BUDGET
@@ -212,6 +215,12 @@ fun IncomeFormSheet(
     var splitGroceryText by remember(editingIncome?.id) {
         mutableStateOf(
             editingIncome?.allocationSplits?.grocery?.takeIf { it > 0.0 }
+                ?.let { formatIncomeEditableDecimal(it) }.orEmpty()
+        )
+    }
+    var splitUtilitiesText by remember(editingIncome?.id) {
+        mutableStateOf(
+            editingIncome?.allocationSplits?.utilities?.takeIf { it > 0.0 }
                 ?.let { formatIncomeEditableDecimal(it) }.orEmpty()
         )
     }
@@ -386,11 +395,21 @@ fun IncomeFormSheet(
             Spacer(modifier = Modifier.height(14.dp))
 
             // Date Selector
-            Text(
-                text = "Date",
-                style = MaterialTheme.typography.labelLarge,
-                color = ObsidianColors.TextSecondary
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Date",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = ObsidianColors.TextSecondary
+                )
+                QuickDatePills(
+                    selectedDateStr = dateStr,
+                    onSelectDate = { dateStr = it }
+                )
+            }
             Spacer(modifier = Modifier.height(6.dp))
             Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -543,10 +562,11 @@ fun IncomeFormSheet(
                 val totalCents = max(0L, FinanceMath.toCents(amountText.toDoubleOrNull() ?: 0.0))
                 val wantsCents = max(0L, FinanceMath.toCents(splitWantsText.toDoubleOrNull() ?: 0.0))
                 val groceryCents = max(0L, FinanceMath.toCents(splitGroceryText.toDoubleOrNull() ?: 0.0))
+                val utilitiesCents = max(0L, FinanceMath.toCents(splitUtilitiesText.toDoubleOrNull() ?: 0.0))
                 val efCents = max(0L, FinanceMath.toCents(splitEmergencyText.toDoubleOrNull() ?: 0.0))
                 val sinkingCents = max(0L, FinanceMath.toCents(splitSinkingText.toDoubleOrNull() ?: 0.0))
                 val nextMonthCents = max(0L, FinanceMath.toCents(splitNextMonthText.toDoubleOrNull() ?: 0.0))
-                val assignedCents = wantsCents + groceryCents + efCents + sinkingCents + nextMonthCents
+                val assignedCents = wantsCents + groceryCents + utilitiesCents + efCents + sinkingCents + nextMonthCents
                 val remainingCents = totalCents - assignedCents
 
                 Surface(
@@ -620,6 +640,21 @@ fun IncomeFormSheet(
                                 modifier = Modifier.weight(1f)
                             )
                             SplitBucketField(
+                                label = "Utilities",
+                                value = splitUtilitiesText,
+                                onValueChange = {
+                                    validationError = null
+                                    splitUtilitiesText = sanitizeIncomeAmountInput(it)
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            SplitBucketField(
                                 label = "Sinking Fund",
                                 value = splitSinkingText,
                                 onValueChange = {
@@ -628,17 +663,16 @@ fun IncomeFormSheet(
                                 },
                                 modifier = Modifier.weight(1f)
                             )
+                            SplitBucketField(
+                                label = "Next Month",
+                                value = splitNextMonthText,
+                                onValueChange = {
+                                    validationError = null
+                                    splitNextMonthText = sanitizeIncomeAmountInput(it)
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
                         }
-
-                        SplitBucketField(
-                            label = "Next Month",
-                            value = splitNextMonthText,
-                            onValueChange = {
-                                validationError = null
-                                splitNextMonthText = sanitizeIncomeAmountInput(it)
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        )
 
                         if (sinkingCents > 0L) {
                             Text(
@@ -865,10 +899,11 @@ fun IncomeFormSheet(
                             selectedPreset == IncomePreset.CUSTOM_SPLIT -> {
                                 val wantsCents = max(0L, FinanceMath.toCents(splitWantsText.toDoubleOrNull() ?: 0.0))
                                 val groceryCents = max(0L, FinanceMath.toCents(splitGroceryText.toDoubleOrNull() ?: 0.0))
+                                val utilitiesCents = max(0L, FinanceMath.toCents(splitUtilitiesText.toDoubleOrNull() ?: 0.0))
                                 val efCents = max(0L, FinanceMath.toCents(splitEmergencyText.toDoubleOrNull() ?: 0.0))
                                 val sinkingCents = max(0L, FinanceMath.toCents(splitSinkingText.toDoubleOrNull() ?: 0.0))
                                 val nextMonthCents = max(0L, FinanceMath.toCents(splitNextMonthText.toDoubleOrNull() ?: 0.0))
-                                val sumCents = wantsCents + groceryCents + efCents + sinkingCents + nextMonthCents
+                                val sumCents = wantsCents + groceryCents + utilitiesCents + efCents + sinkingCents + nextMonthCents
                                 when {
                                     sumCents <= 0L -> {
                                         validationError = "Allocate at least ₱0.01 or choose Decide Later"
@@ -890,6 +925,7 @@ fun IncomeFormSheet(
                                             IncomeAllocationSplits(
                                                 wants = FinanceMath.fromCents(wantsCents),
                                                 grocery = FinanceMath.fromCents(groceryCents),
+                                                utilities = FinanceMath.fromCents(utilitiesCents),
                                                 emergency = FinanceMath.fromCents(efCents),
                                                 sinking = FinanceMath.fromCents(sinkingCents),
                                                 sinkingFundId = if (sinkingCents > 0L) splitSinkingFundId.takeIf { it.isNotBlank() } else null,

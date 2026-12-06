@@ -102,6 +102,7 @@ data class Expense(
 data class IncomeAllocationSplits(
     val wants: Double = 0.0,
     val grocery: Double = 0.0,
+    val utilities: Double = 0.0,
     val emergency: Double = 0.0,
     val sinking: Double = 0.0,
     @SerialName("sinking_fund_id") val sinkingFundId: String? = null,
@@ -160,6 +161,7 @@ data class BudgetSettings(
     @SerialName("emergency_target") val emergencyTarget: Double = 0.0,
     @SerialName("default_spillover_wants_pct") val defaultSpilloverWantsPct: Double = 50.0,
     @SerialName("grocery_budget") val groceryBudget: Double = 8000.0,
+    @SerialName("utilities_budget") val utilitiesBudget: Double = 0.0,
     @SerialName("updated_at") val updatedAt: String? = null
 )
 
@@ -186,6 +188,20 @@ data class VariableBillMonth(
     val month: Int,
     @SerialName("is_settled") val isSettled: Boolean = false,
     @SerialName("settled_at") val settledAt: String? = null
+)
+
+@Serializable
+data class BucketTransfer(
+    val id: String,
+    @SerialName("user_id") val userId: String = "",
+    @SerialName("transfer_date") val transferDate: String,
+    @SerialName("from_bucket") val fromBucket: String,
+    @SerialName("from_sinking_fund_id") val fromSinkingFundId: String? = null,
+    @SerialName("to_bucket") val toBucket: String,
+    @SerialName("to_sinking_fund_id") val toSinkingFundId: String? = null,
+    val amount: Double,
+    val note: String? = null,
+    @SerialName("created_at") val createdAt: String? = null
 )
 
 // --- Mutation Payloads ---
@@ -318,6 +334,7 @@ data class BudgetSettingsUpsert(
     @SerialName("emergency_target") val emergencyTarget: Double = 0.0,
     @SerialName("default_spillover_wants_pct") val defaultSpilloverWantsPct: Double = 50.0,
     @SerialName("grocery_budget") val groceryBudget: Double = 8000.0,
+    @SerialName("utilities_budget") val utilitiesBudget: Double = 0.0,
     @SerialName("updated_at") val updatedAt: String? = null
 )
 
@@ -352,6 +369,18 @@ data class VariableBillMonthUpsert(
     val month: Int,
     @SerialName("is_settled") val isSettled: Boolean,
     @SerialName("settled_at") val settledAt: String? = null
+)
+
+@Serializable
+data class BucketTransferInsert(
+    @SerialName("user_id") val userId: String,
+    @SerialName("transfer_date") val transferDate: String,
+    @SerialName("from_bucket") val fromBucket: String,
+    @SerialName("from_sinking_fund_id") val fromSinkingFundId: String? = null,
+    @SerialName("to_bucket") val toBucket: String,
+    @SerialName("to_sinking_fund_id") val toSinkingFundId: String? = null,
+    val amount: Double,
+    val note: String? = null
 )
 
 // --- Domain & UI Aggregation Models ---
@@ -501,6 +530,7 @@ data class PriorMonthAutoSweep(
     val toWants: Double = 0.0,
     val toEmergency: Double = 0.0,
     val groceryLeftover: Double = 0.0,
+    val utilitiesLeftover: Double = 0.0,
     val billsLeftover: Double = 0.0,
     val items: List<AutoSweepItem> = emptyList()
 )
@@ -586,6 +616,25 @@ data class BudgetPlanSummary(
     val allTimeEmergencyFundSpent: Double = 0.0,
     val emergencyFundSpentItems: List<EmergencyFundSpentItem> = emptyList(),
     val effectiveEmergencyBalance: Double = 0.0,
+    val settledEmergencyBalance: Double = 0.0,
+    val monthEfLockedFromPlan: Double = 0.0,
+    val monthEmergencyPlanRemaining: Double = 0.0,
+    val projectedEmergencyBalance: Double = 0.0,
+    val allTimeEfNetTransfer: Double = 0.0,
+    val monthEfTransferItems: List<BucketTransfer> = emptyList(),
+    val monthBucketTransfers: List<BucketTransfer> = emptyList(),
+    val extraUtilitiesIncome: Double = 0.0,
+    val directUtilitiesItems: List<BudgetBreakdownItem> = emptyList(),
+    val monthUtilitiesTransferNet: Double = 0.0,
+    val effectiveUtilitiesBudget: Double = 0.0,
+    val utilitiesBudget: Double = 0.0,
+    val utilitiesBudgetActive: Boolean = false,
+    val utilitiesSpent: Double = 0.0,
+    val utilitiesRemaining: Double = 0.0,
+    val utilitiesOverage: Double = 0.0,
+    val utilitiesSpentItems: List<BudgetBreakdownItem> = emptyList(),
+    val monthGroceryTransferNet: Double = 0.0,
+    val monthWantsTransferNet: Double = 0.0,
     val wantsCategoryBreakdown: List<WantsCategoryItem> = emptyList(),
     val committedEssentials: Double,
     val essentialRecurringUnposted: Double,

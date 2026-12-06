@@ -16,7 +16,6 @@ import {
   RefreshCw,
   Plus,
   CalendarClock,
-  Sparkles,
 } from 'lucide-react';
 import { useDashboard } from '../hooks/useDashboard';
 import { useExpenses } from '../hooks/useExpenses';
@@ -49,9 +48,22 @@ import MonthSelector from '../components/MonthSelector';
 import CategoryFilter from '../components/CategoryFilter';
 import ExpenseForm from '../components/ExpenseForm';
 import IncomeForm from '../components/IncomeForm';
-import AiExportModal from '../components/AiExportModal';
 import CategoryIcon from '../components/CategoryIcon';
 import './Dashboard.css';
+
+const EXCLUDED_CATEGORIES_STORAGE_KEY = 'wallet_watch_excluded_category_ids';
+
+function loadExcludedCategoryIds() {
+  try {
+    const raw = window.localStorage.getItem(EXCLUDED_CATEGORIES_STORAGE_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((id) => typeof id === 'string' || typeof id === 'number'));
+  } catch {
+    return new Set();
+  }
+}
 
 function startOfLocalDay(date) {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate());
@@ -136,13 +148,12 @@ const Dashboard = () => {
   const [selectedYear, setSelectedYear] = useState(initialPeriod.year);
   const [timeframe, setTimeframe] = useState('monthly'); // 'monthly' | 'annual'
   const [isPrivacyMode, setIsPrivacyMode] = useState(false);
-  const [excludedCategoryIds, setExcludedCategoryIds] = useState(new Set());
+  const [excludedCategoryIds, setExcludedCategoryIds] = useState(loadExcludedCategoryIds);
   const [activeChartView, setActiveChartView] = useState('trend'); // 'trend' | 'categories' | 'averages'
   const [isCatFilterOpen, setIsCatFilterOpen] = useState(false);
 
   const [quickAddType, setQuickAddType] = useState(null); // 'expense' | 'income' | null
   const [editingIncome, setEditingIncome] = useState(null);
-  const [showAiExport, setShowAiExport] = useState(false);
 
   const catPopoverRef = useRef(null);
   const shouldReduceMotion = useReducedMotion();
@@ -159,12 +170,15 @@ const Dashboard = () => {
   const {
     budgetSettings,
     sinkingFunds,
+    bucketTransfers,
     schemaMigrationRequired,
     loading: budgetSaving,
     saveBudgetSettings,
     addSinkingFund,
     updateSinkingFund,
     deleteSinkingFund,
+    addBucketTransfer,
+    deleteBucketTransfer,
     setVariableBillSettled,
     computePlan,
   } = useBudgetPlan(selectedMonth, selectedYear);
@@ -176,6 +190,17 @@ const Dashboard = () => {
   useEffect(() => {
     fetchDashboardData(selectedMonth, selectedYear, timeframe);
   }, [selectedMonth, selectedYear, timeframe, fetchDashboardData]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        EXCLUDED_CATEGORIES_STORAGE_KEY,
+        JSON.stringify(Array.from(excludedCategoryIds)),
+      );
+    } catch {
+      // Ignore storage errors in restricted environments
+    }
+  }, [excludedCategoryIds]);
 
   useEffect(() => {
     if (!isCatFilterOpen) return;
@@ -262,10 +287,27 @@ const Dashboard = () => {
   const filteredCategoryExpenses = useMemo(
     () =>
       aggregated.rawCategoryExpenses.filter(
-        (item) => !excludedCategoryIds.has(item.category_id)
+        (item) => !excludedCategoryIds.has(item.category_id || item.name || item.categoryName)
       ),
     [aggregated.rawCategoryExpenses, excludedCategoryIds]
   );
+
+  const handleToggleExcludeCategory = (categoryId) => {
+    if (categoryId === null || categoryId === undefined || categoryId === '') return;
+    setExcludedCategoryIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(categoryId)) {
+        next.delete(categoryId);
+      } else {
+        next.add(categoryId);
+      }
+      return next;
+    });
+  };
+
+  const handleResetCategoryFilter = () => {
+    setExcludedCategoryIds(new Set());
+  };
 
   // Recent transactions for selected month
   const recentTransactions = useMemo(() => {
@@ -600,6 +642,28 @@ const Dashboard = () => {
     return res;
   };
 
+  const handleAddBucketTransfer = async (transfer) => {
+    const res = await addBucketTransfer(transfer);
+    if (res?.error) {
+      showToast(res.error, 'error');
+    } else {
+      showToast('Bucket transfer saved', 'success');
+    }
+    return res;
+  };
+
+  const handleDeleteBucketTransfer = async (idOrTransfer) => {
+    const transferId = typeof idOrTransfer === 'string' ? idOrTransfer : idOrTransfer?.id;
+    if (!transferId) return { error: 'Missing transfer ID' };
+    const res = await deleteBucketTransfer(transferId);
+    if (res?.error) {
+      showToast(res.error, 'error');
+    } else {
+      showToast('Bucket transfer removed', 'success');
+    }
+    return res;
+  };
+
   const handleLogFlexibleRecurring = async (rule, amount, dateStr) => {
     const walletId = rule.wallet_id || getPrimaryWalletId(wallets);
     if (!walletId) {
@@ -759,17 +823,6 @@ const Dashboard = () => {
             </div>
 
             <div className="dash-header-controls">
-              <button
-                type="button"
-                className="dash-privacy-btn"
-                onClick={() => setShowAiExport(true)}
-                aria-label="Export financial snapshot for AI"
-                title="Export for AI"
-              >
-                <Sparkles size={15} />
-                <span>Export for AI</span>
-              </button>
-
               <button
                 type="button"
                 className={`dash-privacy-btn ${isPrivacyMode ? 'is-masked' : ''}`}
@@ -990,6 +1043,10 @@ const Dashboard = () => {
           <div className="dash-bottom-split">
             <CategoryPieChart
               data={filteredCategoryExpenses}
+              allCategories={aggregated.rawCategoryExpenses}
+              excludedCategoryIds={excludedCategoryIds}
+              onToggleExcludeCategory={handleToggleExcludeCategory}
+              onResetFilter={handleResetCategoryFilter}
               title="Category Breakdown"
               isPrivacyMode={isPrivacyMode}
               hasActiveFilter={excludedCategoryIds.size > 0}
@@ -1284,6 +1341,7 @@ const Dashboard = () => {
         <BudgetPlanPanel
           plan={budgetPlan}
           budgetSettings={budgetSettings}
+          bucketTransfers={bucketTransfers}
           schemaMigrationRequired={schemaMigrationRequired}
           isPrivacyMode={isPrivacyMode}
           saving={budgetSaving}
@@ -1291,6 +1349,8 @@ const Dashboard = () => {
           onAddSinkingFund={handleAddSinkingFund}
           onUpdateSinkingFund={handleUpdateSinkingFund}
           onDeleteSinkingFund={handleDeleteSinkingFund}
+          onAddBucketTransfer={handleAddBucketTransfer}
+          onDeleteBucketTransfer={handleDeleteBucketTransfer}
           onToggleVariableBillSettled={handleToggleVariableBillSettled}
           onLogFlexibleRecurring={handleLogFlexibleRecurring}
           onAssignIncome={handleAssignIncome}
@@ -1307,6 +1367,9 @@ const Dashboard = () => {
         paymentMethods={paymentMethods}
         variableBills={variableBills}
         defaultDate={defaultQuickDate}
+        utilitiesBudgetActive={Boolean(
+          budgetPlan?.utilitiesBudgetActive || Number(budgetSettings?.utilities_budget) > 0,
+        )}
       />
 
       <IncomeForm
@@ -1320,20 +1383,6 @@ const Dashboard = () => {
         wallets={wallets}
         sinkingFunds={sinkingFunds}
         defaultDate={defaultQuickDate}
-      />
-
-      <AiExportModal
-        isOpen={showAiExport}
-        onClose={() => setShowAiExport(false)}
-        periodLabel={monthLabel}
-        plan={budgetPlan}
-        budgetSettings={budgetSettings}
-        cashOnHand={dashboardData?.cashOnHand}
-        recurring={recurring}
-        sinkingFunds={sinkingFunds}
-        monthExpenses={expenses}
-        monthIncome={income}
-        categories={categories}
       />
     </div>
   );

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useId, useMemo } from 'react';
-import { format } from 'date-fns';
+import { format, subDays } from 'date-fns';
 import { motion, AnimatePresence } from 'motion/react';
 import { X, Calculator, Layers, ShieldCheck, Sparkles, AlertTriangle, Gauge } from 'lucide-react';
 import { parseLocalDate } from '../utils/format';
@@ -7,6 +7,7 @@ import { getPrimaryWalletId } from '../utils/ledgerStart';
 import {
   isGroceryCategory,
   isLinkedRecurringExpense,
+  isUtilitiesBudgetExpense,
   resolveExpenseClass,
   resolveRecurringExpenseClass,
 } from '../utils/budgetMath';
@@ -23,6 +24,7 @@ const ExpenseForm = ({
   paymentMethods = [],
   variableBills = [],
   defaultDate,
+  utilitiesBudgetActive = false,
 }) => {
   const uid = useId();
   const titleId = `expense-modal-title-${uid}`;
@@ -100,7 +102,9 @@ const ExpenseForm = ({
 
   const routingHint = (() => {
     if (useEmergencyFund) {
-      return "Deducts from your Emergency Fund (won't affect Wants or Grocery)";
+      return utilitiesBudgetActive
+        ? "Deducts from your Emergency Fund (won't affect Wants, Grocery, or Utilities)"
+        : "Deducts from your Emergency Fund (won't affect Wants or Grocery)";
     }
     if (variableBillId) {
       const billName =
@@ -109,6 +113,19 @@ const ExpenseForm = ({
     }
     if (isGroceryCategory(selectedCategory?.name)) {
       return 'Counts toward your Grocery Budget';
+    }
+    if (
+      utilitiesBudgetActive &&
+      isUtilitiesBudgetExpense(
+        {
+          use_emergency_fund: useEmergencyFund,
+          variable_bill_id: variableBillId,
+          is_recurring: isLinkedToRecurringRule,
+        },
+        selectedCategory?.name,
+      )
+    ) {
+      return 'Counts toward your Utilities / Bills Budget';
     }
     if (isLinkedToRecurringRule && effectiveExpenseClass === 'essential') {
       return 'Counts toward Essential Commitments (Recurring)';
@@ -265,6 +282,8 @@ const ExpenseForm = ({
   };
 
   const isArchivedDate = Boolean(date && date < '2026-12-01');
+  const todayStr = format(new Date(), 'yyyy-MM-dd');
+  const yesterdayStr = format(subDays(new Date(), 1), 'yyyy-MM-dd');
 
   return (
     <AnimatePresence>
@@ -563,7 +582,27 @@ const ExpenseForm = ({
                 </div>
 
                 <div className="ww-field">
-                  <label htmlFor={dateFieldId}>Date</label>
+                  <div className="ww-field-label-row">
+                    <label htmlFor={dateFieldId}>Date</label>
+                    <div className="ww-date-pills" role="group" aria-label="Quick date shortcuts">
+                      <button
+                        type="button"
+                        className={`ww-date-pill ${date === todayStr ? 'active' : ''}`}
+                        onClick={() => setDate(todayStr)}
+                        aria-pressed={date === todayStr}
+                      >
+                        Today
+                      </button>
+                      <button
+                        type="button"
+                        className={`ww-date-pill ${date === yesterdayStr ? 'active' : ''}`}
+                        onClick={() => setDate(yesterdayStr)}
+                        aria-pressed={date === yesterdayStr}
+                      >
+                        Yesterday
+                      </button>
+                    </div>
+                  </div>
                   <input
                     id={dateFieldId}
                     type="date"

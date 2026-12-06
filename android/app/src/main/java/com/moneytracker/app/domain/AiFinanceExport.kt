@@ -20,6 +20,7 @@ object AiFinanceExport {
         FinanceMath.INCOME_ALLOC_BUDGET to "Monthly Budget",
         FinanceMath.INCOME_ALLOC_WANTS to "Wants",
         FinanceMath.INCOME_ALLOC_GROCERY to "Grocery",
+        FinanceMath.INCOME_ALLOC_UTILITIES to "Utilities / Bills",
         FinanceMath.INCOME_ALLOC_EMERGENCY to "Emergency Fund",
         FinanceMath.INCOME_ALLOC_SINKING to "Sinking Fund",
         FinanceMath.INCOME_ALLOC_NEXT_MONTH to "Next Month",
@@ -30,9 +31,19 @@ object AiFinanceExport {
     private val TARGET_LABELS: Map<String, String> = mapOf(
         "wants" to "Wants",
         "grocery" to "Grocery",
+        "utilities" to "Utilities / Bills",
         "emergency" to "Emergency Fund",
         "sinking" to "Sinking Fund",
         "next_month" to "Next Month"
+    )
+
+    private val BUCKET_LABELS: Map<String, String> = mapOf(
+        FinanceMath.BUCKET_EMERGENCY to "Emergency Fund",
+        FinanceMath.BUCKET_GROCERY to "Grocery",
+        FinanceMath.BUCKET_UTILITIES to "Utilities / Bills",
+        FinanceMath.BUCKET_WANTS to "Wants",
+        FinanceMath.BUCKET_SINKING to "Sinking Fund",
+        FinanceMath.BUCKET_MONTHLY_EF_PLAN to "This Month's Planned EF"
     )
 
     fun buildMarkdownReport(
@@ -78,11 +89,16 @@ object AiFinanceExport {
             "${formatCleanNumber(efValue)}% of Left to Allocate"
         }
         val baseGroceryCap = max(0.0, plan?.groceryBudget ?: settings.groceryBudget)
+        val baseUtilitiesCap = max(0.0, plan?.utilitiesBudget ?: settings.utilitiesBudget)
+        val utilitiesBudgetActive = plan?.utilitiesBudgetActive ?: (baseUtilitiesCap > 0.0)
         val defaultSpilloverWants = max(0.0, settings.defaultSpilloverWantsPct)
         val efTarget = max(0.0, settings.emergencyTarget)
 
         lines += "- **Emergency Fund Rule:** $efModeDesc"
         lines += "- **Base Grocery Budget Cap:** ${formatPhp(baseGroceryCap)}"
+        if (utilitiesBudgetActive || baseUtilitiesCap > 0.0) {
+            lines += "- **Base Utilities / Bills Budget Cap:** ${formatPhp(baseUtilitiesCap)}"
+        }
         lines += "- **Default Spillover / Auto-Sweep Split:** ${formatCleanNumber(defaultSpilloverWants)}% Wants / ${formatCleanNumber(max(0.0, 100.0 - defaultSpilloverWants))}% Emergency Fund"
         lines += "- **Emergency Fund Target:** ${if (efTarget > 0.0) formatPhp(efTarget) else "Not set"}"
         lines += ""
@@ -116,14 +132,22 @@ object AiFinanceExport {
         val sinkingFundMonthly = plan?.sinkingFundMonthly ?: 0.0
 
         val extraGroceryIncome = plan?.extraGroceryIncome ?: 0.0
-        val effectiveGroceryBudget = if (plan != null && (plan.effectiveGroceryBudget > 0.0 || plan.groceryBudget > 0.0 || extraGroceryIncome > 0.0)) {
-            if (plan.effectiveGroceryBudget > 0.0) plan.effectiveGroceryBudget else baseGroceryCap + extraGroceryIncome
+        val monthGroceryTransferNet = plan?.monthGroceryTransferNet ?: 0.0
+        val effectiveGroceryBudget = if (plan != null && (plan.effectiveGroceryBudget > 0.0 || plan.groceryBudget > 0.0 || extraGroceryIncome > 0.0 || monthGroceryTransferNet != 0.0)) {
+            plan.effectiveGroceryBudget
         } else {
-            baseGroceryCap + extraGroceryIncome
+            baseGroceryCap + extraGroceryIncome + monthGroceryTransferNet
         }
         val grocerySpent = plan?.grocerySpent ?: 0.0
         val groceryRemaining = plan?.groceryRemaining ?: (effectiveGroceryBudget - grocerySpent)
         val groceryOverage = plan?.groceryOverage ?: max(0.0, grocerySpent - effectiveGroceryBudget)
+
+        val extraUtilitiesIncome = plan?.extraUtilitiesIncome ?: 0.0
+        val monthUtilitiesTransferNet = plan?.monthUtilitiesTransferNet ?: 0.0
+        val effectiveUtilitiesBudget = plan?.effectiveUtilitiesBudget ?: max(0.0, baseUtilitiesCap + extraUtilitiesIncome + monthUtilitiesTransferNet)
+        val utilitiesSpent = plan?.utilitiesSpent ?: 0.0
+        val utilitiesRemaining = plan?.utilitiesRemaining ?: max(0.0, effectiveUtilitiesBudget - utilitiesSpent)
+        val utilitiesOverage = plan?.utilitiesOverage ?: max(0.0, utilitiesSpent - effectiveUtilitiesBudget)
 
         val moneyLeftToAllocate = plan?.moneyLeftToAllocate ?: 0.0
         val baseEmergencyAllocation = plan?.baseEmergencyAllocation ?: 0.0
@@ -131,6 +155,7 @@ object AiFinanceExport {
         val autoSweep = plan?.priorMonthAutoSweep ?: PriorMonthAutoSweep()
 
         val extraWantsIncome = plan?.extraWantsIncome ?: 0.0
+        val monthWantsTransferNet = plan?.monthWantsTransferNet ?: 0.0
         val wantsAllowance = plan?.wantsAllowance ?: 0.0
         val wantsCommittedAndSpent = plan?.wantsCommittedAndSpent ?: 0.0
         val postedNonEssentialExpenses = plan?.postedNonEssentialExpenses ?: 0.0
@@ -148,11 +173,16 @@ object AiFinanceExport {
             }
         }.joinToString(" · ")
 
-        val groceryCapNotes = if (extraGroceryIncome > 0.0) {
-            "Base ${formatPhp(baseGroceryCap)} + Extra ${formatPhp(extraGroceryIncome)}"
-        } else {
-            "Base monthly cap"
-        }
+        val groceryCapNotes = buildList {
+            if (extraGroceryIncome > 0.0) {
+                add("Base ${formatPhp(baseGroceryCap)} + Extra ${formatPhp(extraGroceryIncome)}")
+            } else {
+                add("Base ${formatPhp(baseGroceryCap)}")
+            }
+            if (monthGroceryTransferNet != 0.0) {
+                add("Transfers ${if (monthGroceryTransferNet > 0) "+" else ""}${formatPhp(monthGroceryTransferNet)}")
+            }
+        }.joinToString(" · ")
 
         val waterfallRows = mutableListOf(
             listOf("Planned Income", formatPhp(plannedIncome), plannedNotes),
@@ -172,17 +202,43 @@ object AiFinanceExport {
                 } else {
                     "Unspent grocery allowance"
                 }
-            ),
-            listOf(
-                "Left to Allocate",
-                formatPhp(moneyLeftToAllocate),
-                "Planned Income - Essentials - Sinking - Base Grocery Cap"
-            ),
-            listOf(
-                "Emergency Fund Allocation",
-                formatPhp(emergencyAllocation),
-                "Base ${formatPhp(baseEmergencyAllocation)}${if (autoSweep.toEmergency > 0.0) " + Auto-Sweep ${formatPhp(autoSweep.toEmergency)}" else ""}"
             )
+        )
+
+        if (utilitiesBudgetActive || baseUtilitiesCap > 0.0) {
+            val utilitiesCapNotes = buildList {
+                add("Base ${formatPhp(baseUtilitiesCap)}")
+                if (extraUtilitiesIncome > 0.0) add("Extra ${formatPhp(extraUtilitiesIncome)}")
+                if (monthUtilitiesTransferNet != 0.0) {
+                    add("Transfers ${if (monthUtilitiesTransferNet > 0) "+" else ""}${formatPhp(monthUtilitiesTransferNet)}")
+                }
+            }.joinToString(" · ")
+            waterfallRows += listOf("Utilities / Bills Budget Cap", formatPhp(effectiveUtilitiesBudget), utilitiesCapNotes)
+            waterfallRows += listOf("Utilities / Bills Spent", formatPhp(utilitiesSpent), "Posted unlinked bills/utilities")
+            waterfallRows += listOf(
+                if (utilitiesOverage > 0.0) "Utilities Overage" else "Utilities Remaining",
+                if (utilitiesOverage > 0.0) formatPhp(-utilitiesOverage) else formatPhp(utilitiesRemaining),
+                if (utilitiesOverage > 0.0) {
+                    "Exceeded cap by ${formatPhp(utilitiesOverage)} (deducted from Wants)"
+                } else {
+                    "Unspent utilities allowance"
+                }
+            )
+        }
+
+        waterfallRows += listOf(
+            "Left to Allocate",
+            formatPhp(moneyLeftToAllocate),
+            if (baseUtilitiesCap > 0.0) {
+                "Planned Income - Essentials - Sinking - Base Grocery - Base Utilities"
+            } else {
+                "Planned Income - Essentials - Sinking - Base Grocery Cap"
+            }
+        )
+        waterfallRows += listOf(
+            "Emergency Fund Allocation",
+            formatPhp(emergencyAllocation),
+            "Base ${formatPhp(baseEmergencyAllocation)}${if (autoSweep.toEmergency > 0.0) " + Auto-Sweep ${formatPhp(autoSweep.toEmergency)}" else ""}"
         )
 
         if (autoSweep.total > 0.0) {
@@ -195,6 +251,9 @@ object AiFinanceExport {
 
         val wantsAllowanceNotes = buildList {
             if (extraWantsIncome > 0.0) add("+${formatPhp(extraWantsIncome)} extra Wants")
+            if (monthWantsTransferNet != 0.0) {
+                add("${if (monthWantsTransferNet > 0) "+" else ""}${formatPhp(monthWantsTransferNet)} transfers")
+            }
             if (autoSweep.toWants > 0.0) add("+${formatPhp(autoSweep.toWants)} auto-sweep")
         }.joinToString(" · ").ifEmpty { "Discretionary pool" }
 
@@ -276,49 +335,97 @@ object AiFinanceExport {
         val startingEfBalance = settings.emergencyCurrentBalance
         val allTimeDirectEf = plan?.allTimeDirectEmergencyIncome ?: 0.0
         val monthDirectEf = plan?.monthDirectEmergencyIncome ?: 0.0
+        val allTimeEfNetTransfer = plan?.allTimeEfNetTransfer ?: 0.0
         val monthEfSpent = plan?.monthEmergencyFundSpent ?: 0.0
         val allTimeEfSpent = plan?.allTimeEmergencyFundSpent ?: 0.0
-        val effectiveEfBalance = plan?.effectiveEmergencyBalance
-            ?: (startingEfBalance + allTimeDirectEf - allTimeEfSpent)
+        val settledEfBalance = if (plan != null) {
+            if (plan.settledEmergencyBalance != 0.0) {
+                plan.settledEmergencyBalance
+            } else {
+                plan.effectiveEmergencyBalance
+            }
+        } else {
+            startingEfBalance + allTimeDirectEf + allTimeEfNetTransfer - allTimeEfSpent
+        }
+        val monthEfLockedFromPlan = plan?.monthEfLockedFromPlan ?: 0.0
+        val monthEfPlanRemaining = plan?.monthEmergencyPlanRemaining
+            ?: max(0.0, emergencyAllocation - monthEfLockedFromPlan)
+        val projectedEfBalance = plan?.projectedEmergencyBalance ?: (settledEfBalance + monthEfPlanRemaining)
 
-        val monthlyEssentialBurn = committedEssentials + baseGroceryCap
-        val runwayMonths = if (monthlyEssentialBurn > 0.0) effectiveEfBalance / monthlyEssentialBurn else null
-        val efFundedPct = if (efTarget > 0.0) (effectiveEfBalance / efTarget) * 100.0 else null
+        val monthlyEssentialBurn = committedEssentials + baseGroceryCap + if (utilitiesBudgetActive) baseUtilitiesCap else 0.0
+        val runwayMonths = if (monthlyEssentialBurn > 0.0) settledEfBalance / monthlyEssentialBurn else null
+        val efFundedPct = if (efTarget > 0.0) (settledEfBalance / efTarget) * 100.0 else null
+
+        val efRows = mutableListOf(
+            listOf("Starting / Base EF Balance", formatPhp(startingEfBalance)),
+            listOf(
+                "Direct EF Deposits (All Time)",
+                "${formatPhp(allTimeDirectEf)}${if (monthDirectEf > 0.0) " (${formatPhp(monthDirectEf)} this month)" else ""}"
+            )
+        )
+        if (allTimeEfNetTransfer != 0.0) {
+            efRows += listOf(
+                "EF Bucket Transfers (All Time Net)",
+                "${if (allTimeEfNetTransfer > 0.0) "+" else ""}${formatPhp(allTimeEfNetTransfer)}"
+            )
+        }
+        efRows += listOf("EF Drawdowns (This Month)", formatPhp(monthEfSpent))
+        efRows += listOf("EF Drawdowns (All Time)", formatPhp(allTimeEfSpent))
+        efRows += listOf("Settled EF Balance", formatPhp(settledEfBalance))
+        efRows += listOf(
+            "This Month's Planned EF (Remaining to Lock)",
+            "${formatPhp(monthEfPlanRemaining)}${if (monthEfLockedFromPlan > 0.0) " (${formatPhp(monthEfLockedFromPlan)} locked)" else ""}"
+        )
+        efRows += listOf("Projected EF Balance (After Monthly Plan)", formatPhp(projectedEfBalance))
+        efRows += listOf(
+            "EF Target & % Funded",
+            if (efFundedPct != null) {
+                "${formatPhp(efTarget)} (${String.format(Locale.US, "%.1f", efFundedPct)}% funded)"
+            } else {
+                "Not set"
+            }
+        )
+        efRows += listOf(
+            "Monthly Essential Burn",
+            buildString {
+                append("${formatPhp(monthlyEssentialBurn)} (Essentials ${formatPhp(committedEssentials)} + Grocery Cap ${formatPhp(baseGroceryCap)}")
+                if (utilitiesBudgetActive) append(" + Utilities Cap ${formatPhp(baseUtilitiesCap)}")
+                append(")")
+            }
+        )
+        efRows += listOf(
+            "Estimated Runway in Months",
+            if (runwayMonths != null) {
+                "${String.format(Locale.US, "%.1f", runwayMonths)} months"
+            } else {
+                "N/A (₱0.00 monthly essential burn)"
+            }
+        )
 
         lines += buildMarkdownTable(
             headers = listOf("Metric", "Value"),
-            rows = listOf(
-                listOf("Starting / Base EF Balance", formatPhp(startingEfBalance)),
-                listOf(
-                    "Direct EF Deposits (All Time)",
-                    "${formatPhp(allTimeDirectEf)}${if (monthDirectEf > 0.0) " (${formatPhp(monthDirectEf)} this month)" else ""}"
-                ),
-                listOf("EF Drawdowns (This Month)", formatPhp(monthEfSpent)),
-                listOf("EF Drawdowns (All Time)", formatPhp(allTimeEfSpent)),
-                listOf("Current EF Balance", formatPhp(effectiveEfBalance)),
-                listOf(
-                    "EF Target & % Funded",
-                    if (efFundedPct != null) {
-                        "${formatPhp(efTarget)} (${String.format(Locale.US, "%.1f", efFundedPct)}% funded)"
-                    } else {
-                        "Not set"
-                    }
-                ),
-                listOf(
-                    "Monthly Essential Burn",
-                    "${formatPhp(monthlyEssentialBurn)} (Essentials ${formatPhp(committedEssentials)} + Grocery Cap ${formatPhp(baseGroceryCap)})"
-                ),
-                listOf(
-                    "Estimated Runway in Months",
-                    if (runwayMonths != null) {
-                        "${String.format(Locale.US, "%.1f", runwayMonths)} months"
-                    } else {
-                        "N/A (₱0.00 monthly essential burn)"
-                    }
-                )
-            )
+            rows = efRows
         )
         lines += ""
+
+        val monthTransfers = plan?.monthBucketTransfers.orEmpty()
+        if (monthTransfers.isNotEmpty()) {
+            lines += "### Bucket Transfers (This Month)"
+            lines += ""
+            lines += buildMarkdownTable(
+                headers = listOf("Date", "From", "To", "Amount", "Note"),
+                rows = monthTransfers.map { tx ->
+                    listOf(
+                        tx.transferDate.take(10).ifBlank { "—" },
+                        formatTransferSide(tx.fromBucket, tx.fromSinkingFundId, sinkingFundMap),
+                        formatTransferSide(tx.toBucket, tx.toSinkingFundId, sinkingFundMap),
+                        formatPhp(tx.amount),
+                        tx.note?.takeIf { it.isNotBlank() } ?: "—"
+                    )
+                }
+            )
+            lines += ""
+        }
 
         val efSpentItems = plan?.emergencyFundSpentItems.orEmpty()
         if (efSpentItems.isNotEmpty()) {
@@ -357,7 +464,7 @@ object AiFinanceExport {
             val catName = exp.categories?.name
                 ?: exp.categoryId?.let { categoryMap[it] }
                 ?: "Uncategorized"
-            val bucket = resolveExpenseBucket(exp, catName, activeVariableBills, ruleById)
+            val bucket = resolveExpenseBucket(exp, catName, activeVariableBills, ruleById, utilitiesBudgetActive)
             val agg = catTotalsMap.getOrPut(catName) { CatAgg(catName) }
             agg.cents += cents
             agg.count += 1
@@ -558,7 +665,7 @@ object AiFinanceExport {
                     val catName = exp.categories?.name
                         ?: exp.categoryId?.let { categoryMap[it] }
                         ?: "Uncategorized"
-                    val bucket = resolveExpenseBucket(exp, catName, activeVariableBills, ruleById)
+                    val bucket = resolveExpenseBucket(exp, catName, activeVariableBills, ruleById, utilitiesBudgetActive)
                     listOf(
                         exp.expenseDate.take(10).ifBlank { "—" },
                         exp.description?.takeIf { it.isNotBlank() } ?: catName,
@@ -625,7 +732,8 @@ object AiFinanceExport {
         exp: Expense,
         categoryName: String,
         activeVariableBills: List<RecurringTransaction>,
-        ruleById: Map<String, RecurringTransaction>
+        ruleById: Map<String, RecurringTransaction>,
+        utilitiesBudgetActive: Boolean = false
     ): String {
         if (exp.useEmergencyFund) {
             return "Emergency Fund"
@@ -661,7 +769,24 @@ object AiFinanceExport {
             return "Grocery Budget"
         }
 
+        if (utilitiesBudgetActive && FinanceMath.isUtilitiesCategory(categoryName)) {
+            return "Utilities Budget"
+        }
+
         return "Wants"
+    }
+
+    private fun formatTransferSide(
+        bucket: String,
+        fundId: String?,
+        sinkingFundMap: Map<String, SinkingFund>
+    ): String {
+        val base = BUCKET_LABELS[bucket] ?: bucket
+        if (bucket == FinanceMath.BUCKET_SINKING && !fundId.isNullOrBlank()) {
+            val sfName = sinkingFundMap[fundId]?.name
+            if (!sfName.isNullOrBlank()) return "$base ($sfName)"
+        }
+        return base
     }
 
     private fun formatIncomeAllocationLabel(
@@ -675,6 +800,7 @@ object AiFinanceExport {
                 val parts = mutableListOf<String>()
                 if (splits.wants > 0.0) parts += "Wants ${formatPhp(splits.wants)}"
                 if (splits.grocery > 0.0) parts += "Grocery ${formatPhp(splits.grocery)}"
+                if (splits.utilities > 0.0) parts += "Utilities ${formatPhp(splits.utilities)}"
                 if (splits.emergency > 0.0) parts += "EF ${formatPhp(splits.emergency)}"
                 if (splits.sinking > 0.0) {
                     val sfName = splits.sinkingFundId?.let { sinkingFundMap[it]?.name }

@@ -19,9 +19,14 @@ import { useRecurring } from '../hooks/useRecurring';
 import { useWallets } from '../hooks/useWallets';
 import { useCategories } from '../hooks/useCategories';
 import { usePaymentMethods } from '../hooks/usePaymentMethods';
+import { useBudgetPlan } from '../hooks/useBudgetPlan';
 import { useFeedback } from '../context/FeedbackContext';
 import { formatCurrency, parseLocalDate, formatDate } from '../utils/format';
-import { isEssentialExpense, isGroceryBudgetExpense } from '../utils/budgetMath';
+import {
+  isEssentialExpense,
+  isGroceryBudgetExpense,
+  isUtilitiesBudgetExpense,
+} from '../utils/budgetMath';
 import {
   LEDGER_START_MONTH,
   LEDGER_START_YEAR,
@@ -63,7 +68,10 @@ const Expenses = () => {
   const { wallets } = useWallets();
   const { categories } = useCategories();
   const { paymentMethods } = usePaymentMethods();
+  const { budgetSettings } = useBudgetPlan(selectedMonth, selectedYear);
   const { showToast, confirm } = useFeedback();
+
+  const utilitiesBudgetActive = Number(budgetSettings?.utilities_budget) > 0;
 
   useEffect(() => {
     setSearchQuery(urlQuery);
@@ -209,12 +217,15 @@ const Expenses = () => {
       const catName = cat?.name || e.categories?.name;
       if (isEssentialExpense(e, catName)) {
         essential += amt;
-      } else if (!isGroceryBudgetExpense(e, catName)) {
+      } else if (
+        !isGroceryBudgetExpense(e, catName) &&
+        !(utilitiesBudgetActive && isUtilitiesBudgetExpense(e, catName))
+      ) {
         wants += amt;
       }
     });
     return { totalAmount: total, essentialTotal: essential, wantsTotal: wants };
-  }, [filteredExpenses, categoryMap]);
+  }, [filteredExpenses, categoryMap, utilitiesBudgetActive]);
 
   return (
     <div className="expenses-page">
@@ -403,6 +414,10 @@ const Expenses = () => {
                   const isEmergencyFund = Boolean(expense.use_emergency_fund);
                   const isEssential = !isEmergencyFund && isEssentialExpense(expense, catName);
                   const isGrocery = !isEmergencyFund && isGroceryBudgetExpense(expense, catName);
+                  const isUtilities =
+                    !isEmergencyFund &&
+                    utilitiesBudgetActive &&
+                    isUtilitiesBudgetExpense(expense, catName);
                   const linkedBill =
                     !isEmergencyFund && expense.variable_bill_id
                       ? variableBillMap.get(expense.variable_bill_id)
@@ -453,6 +468,17 @@ const Expenses = () => {
                                 }}
                               >
                                 Grocery
+                              </span>
+                            ) : isUtilities ? (
+                              <span
+                                className="exp-class-pill"
+                                style={{
+                                  background: 'rgba(45, 212, 191, 0.14)',
+                                  border: '1px solid rgba(45, 212, 191, 0.28)',
+                                  color: '#2DD4BF',
+                                }}
+                              >
+                                Utilities
                               </span>
                             ) : (
                               <span className="exp-class-pill is-wants">Wants</span>
@@ -540,6 +566,10 @@ const Expenses = () => {
               const isEmergencyFund = Boolean(expense.use_emergency_fund);
               const isEssential = !isEmergencyFund && isEssentialExpense(expense, catName);
               const isGrocery = !isEmergencyFund && isGroceryBudgetExpense(expense, catName);
+              const isUtilities =
+                !isEmergencyFund &&
+                utilitiesBudgetActive &&
+                isUtilitiesBudgetExpense(expense, catName);
 
               return (
                 <motion.article
@@ -594,6 +624,17 @@ const Expenses = () => {
                         }}
                       >
                         Grocery
+                      </span>
+                    ) : isUtilities ? (
+                      <span
+                        className="exp-class-pill"
+                        style={{
+                          background: 'rgba(45, 212, 191, 0.14)',
+                          border: '1px solid rgba(45, 212, 191, 0.28)',
+                          color: '#2DD4BF',
+                        }}
+                      >
+                        Utilities
                       </span>
                     ) : (
                       <span className="exp-class-pill is-wants">Wants</span>
@@ -689,6 +730,7 @@ const Expenses = () => {
         categories={categories}
         paymentMethods={paymentMethods}
         variableBills={variableBills}
+        utilitiesBudgetActive={utilitiesBudgetActive}
       />
     </div>
   );

@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { format } from 'date-fns';
 import { motion } from 'motion/react';
 import {
   Plus,
@@ -12,9 +13,22 @@ import {
 } from 'lucide-react';
 import { useCategories } from '../hooks/useCategories';
 import { usePaymentMethods } from '../hooks/usePaymentMethods';
+import { useDashboard } from '../hooks/useDashboard';
+import { useBudgetPlan } from '../hooks/useBudgetPlan';
+import { useExpenses } from '../hooks/useExpenses';
+import { useIncome } from '../hooks/useIncome';
+import { useRecurring } from '../hooks/useRecurring';
 import { useFeedback } from '../context/FeedbackContext';
+import { todayLocalYmd } from '../utils/budgetMath';
+import {
+  LEDGER_START_MONTH,
+  LEDGER_START_YEAR,
+  clampToLedgerStart,
+} from '../utils/ledgerStart';
 import CategoryForm from '../components/CategoryForm';
 import CategoryIcon from '../components/CategoryIcon';
+import MonthSelector from '../components/MonthSelector';
+import AiExportModal from '../components/AiExportModal';
 import './Settings.css';
 
 const DEFAULT_CATEGORIES = [
@@ -44,6 +58,54 @@ const Settings = () => {
 
   const [showCategoryForm, setShowCategoryForm] = useState(false);
   const [isSeeding, setIsSeeding] = useState(false);
+
+  // AI Finance Export state & data
+  const currentDate = new Date();
+  const initialExportPeriod = clampToLedgerStart(
+    currentDate.getMonth(),
+    currentDate.getFullYear(),
+  );
+  const [exportMonth, setExportMonth] = useState(initialExportPeriod.month);
+  const [exportYear, setExportYear] = useState(initialExportPeriod.year);
+  const [showAiExport, setShowAiExport] = useState(false);
+
+  const { fetchDashboardData, data: dashboardData, loading: dashLoading } = useDashboard();
+  const { expenses: monthExpenses } = useExpenses(exportMonth, exportYear);
+  const { income: monthIncome } = useIncome(exportMonth, exportYear);
+  const { recurring } = useRecurring();
+  const { budgetSettings, sinkingFunds, computePlan } = useBudgetPlan(
+    exportMonth,
+    exportYear,
+  );
+
+  useEffect(() => {
+    fetchDashboardData(exportMonth, exportYear, 'monthly');
+  }, [exportMonth, exportYear, fetchDashboardData]);
+
+  const exportPlan = useMemo(
+    () =>
+      computePlan({
+        monthExpenses,
+        monthIncome,
+        allIncome: dashboardData?.allIncome,
+        allExpenses: dashboardData?.allExpenses,
+        recurring,
+        todayYmd: todayLocalYmd(),
+      }),
+    [
+      computePlan,
+      monthExpenses,
+      monthIncome,
+      dashboardData?.allIncome,
+      dashboardData?.allExpenses,
+      recurring,
+    ],
+  );
+
+  const exportPeriodLabel = useMemo(
+    () => format(new Date(exportYear, exportMonth, 1), 'MMM yyyy'),
+    [exportYear, exportMonth],
+  );
 
   // Drag and Drop state
   const [draggedIdx, setDraggedIdx] = useState(null);
@@ -410,6 +472,55 @@ const Settings = () => {
             ))}
           </div>
         </section>
+
+        {/* AI Finance Export Section */}
+        <section
+          className="set-section set-section--full"
+          aria-labelledby="settings-ai-export-heading"
+        >
+          <div className="set-section-head">
+            <div className="set-section-title">
+              <span className="set-section-icon set-section-icon--violet" aria-hidden="true">
+                <Sparkles size={17} />
+              </span>
+              <h2 id="settings-ai-export-heading">AI Finance Export</h2>
+            </div>
+          </div>
+
+          <div className="set-card set-ai-export-card">
+            <div className="set-ai-export-body">
+              <div className="set-ai-export-copy">
+                <h3>Monthly Financial Snapshot</h3>
+                <p>
+                  Generate a structured Markdown or PDF summary of your cash on hand, budget plan,
+                  sinking funds, recurring bills, and transactions for Gemini or AI analysis.
+                </p>
+              </div>
+
+              <div className="set-ai-export-controls">
+                <MonthSelector
+                  month={exportMonth}
+                  year={exportYear}
+                  minMonth={LEDGER_START_MONTH}
+                  minYear={LEDGER_START_YEAR}
+                  onChange={(m, y) => {
+                    setExportMonth(m);
+                    setExportYear(y);
+                  }}
+                />
+                <button
+                  type="button"
+                  className="set-primary-btn"
+                  onClick={() => setShowAiExport(true)}
+                  disabled={dashLoading && !dashboardData}
+                >
+                  <Sparkles size={15} aria-hidden="true" />
+                  <span>{dashLoading && !dashboardData ? 'Loading...' : 'Export for AI'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
       </div>
 
       <CategoryForm
@@ -424,6 +535,20 @@ const Settings = () => {
           showToast(`Category "${data.name}" added`, 'success');
           setShowCategoryForm(false);
         }}
+      />
+
+      <AiExportModal
+        isOpen={showAiExport}
+        onClose={() => setShowAiExport(false)}
+        periodLabel={exportPeriodLabel}
+        plan={exportPlan}
+        budgetSettings={budgetSettings}
+        cashOnHand={dashboardData?.cashOnHand}
+        recurring={recurring}
+        sinkingFunds={sinkingFunds}
+        monthExpenses={monthExpenses}
+        monthIncome={monthIncome}
+        categories={categories}
       />
     </div>
   );

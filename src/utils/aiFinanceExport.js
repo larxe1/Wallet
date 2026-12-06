@@ -3,6 +3,7 @@ import {
   isEmergencyFundExpense,
   isGroceryCategory,
   isLinkedRecurringExpense,
+  isUtilitiesCategory,
   resolveExpenseClass,
   resolveIncomeAllocation,
   resolveRecurringExpenseClass,
@@ -14,6 +15,7 @@ const ALLOCATION_LABELS = {
   budget: 'Monthly Budget',
   wants: 'Wants',
   grocery: 'Grocery',
+  utilities: 'Utilities',
   emergency: 'Emergency Fund',
   sinking: 'Sinking Fund',
   next_month: 'Next Month',
@@ -24,9 +26,19 @@ const ALLOCATION_LABELS = {
 const TARGET_LABELS = {
   wants: 'Wants',
   grocery: 'Grocery',
+  utilities: 'Utilities',
   emergency: 'Emergency Fund',
   sinking: 'Sinking Fund',
   next_month: 'Next Month',
+};
+
+const BUCKET_LABELS = {
+  emergency: 'Emergency Fund',
+  grocery: 'Grocery Budget',
+  utilities: 'Utilities Budget',
+  wants: 'Wants',
+  sinking: 'Sinking Fund',
+  monthly_ef_plan: 'Monthly EF Plan',
 };
 
 /**
@@ -73,7 +85,13 @@ function formatFrequency(rule) {
   return dom ? `Monthly (Day ${dom})` : 'Monthly';
 }
 
-function resolveExpenseBucket(exp, categoryName, activeVariableBills, ruleById) {
+function resolveExpenseBucket(
+  exp,
+  categoryName,
+  activeVariableBills,
+  ruleById,
+  utilitiesBudgetActive = false,
+) {
   if (isEmergencyFundExpense(exp)) {
     return 'Emergency Fund';
   }
@@ -99,7 +117,20 @@ function resolveExpenseBucket(exp, categoryName, activeVariableBills, ruleById) 
     return 'Grocery Budget';
   }
 
+  if (utilitiesBudgetActive && isUtilitiesCategory(categoryName)) {
+    return 'Utilities Budget';
+  }
+
   return 'Wants';
+}
+
+function formatBucketEndpoint(bucket, sinkingFundId, sinkingFundMap) {
+  const key = String(bucket || '').trim().toLowerCase();
+  if (key === 'sinking') {
+    const sfName = sinkingFundId ? sinkingFundMap.get(sinkingFundId)?.name : null;
+    return sfName ? `Sinking Fund (${sfName})` : 'Sinking Fund';
+  }
+  return BUCKET_LABELS[key] || bucket || '—';
 }
 
 function formatIncomeAllocationLabel(inc, sinkingFundMap) {
@@ -110,11 +141,13 @@ function formatIncomeAllocationLabel(inc, sinkingFundMap) {
       const parts = [];
       const wantsAmt = Number(splits.wants || 0);
       const groceryAmt = Number(splits.grocery || 0);
+      const utilitiesAmt = Number(splits.utilities || 0);
       const efAmt = Number(splits.emergency || 0);
       const sinkingAmt = Number(splits.sinking || 0);
       const nextMonthAmt = Number(splits.next_month ?? splits.nextMonth ?? 0);
       if (wantsAmt > 0) parts.push(`Wants ${formatPhp(wantsAmt)}`);
       if (groceryAmt > 0) parts.push(`Grocery ${formatPhp(groceryAmt)}`);
+      if (utilitiesAmt > 0) parts.push(`Utilities ${formatPhp(utilitiesAmt)}`);
       if (efAmt > 0) parts.push(`EF ${formatPhp(efAmt)}`);
       if (sinkingAmt > 0) {
         const sfId = splits.sinking_fund_id ?? splits.sinkingFundId;
@@ -221,6 +254,15 @@ export function buildAiFinanceMarkdown({
   const baseGroceryCap = Number(
     safePlan.groceryBudget ?? settings.grocery_budget ?? settings.groceryBudget ?? 8000,
   ) || 0;
+  const baseUtilitiesCap = Number(
+    safePlan.utilitiesBudget ?? settings.utilities_budget ?? settings.utilitiesBudget ?? 0,
+  ) || 0;
+  const extraUtilitiesIncome = Number(safePlan.extraUtilitiesIncome ?? 0) || 0;
+  const monthUtilitiesTransferNet = Number(safePlan.monthUtilitiesTransferNet ?? 0) || 0;
+  const utilitiesBudgetActive = Boolean(
+    safePlan.utilitiesBudgetActive ??
+      (baseUtilitiesCap > 0 || extraUtilitiesIncome > 0 || monthUtilitiesTransferNet > 0),
+  );
   const defaultSpilloverWants =
     Number(
       settings.default_spillover_wants_pct ?? settings.defaultSpilloverWantsPct ?? 50,
@@ -229,6 +271,9 @@ export function buildAiFinanceMarkdown({
 
   lines.push(`- **Emergency Fund Rule:** ${efModeDesc}`);
   lines.push(`- **Base Grocery Budget Cap:** ${formatPhp(baseGroceryCap)}`);
+  if (utilitiesBudgetActive) {
+    lines.push(`- **Base Utilities Budget Cap:** ${formatPhp(baseUtilitiesCap)}`);
+  }
   lines.push(
     `- **Default Spillover / Auto-Sweep Split:** ${defaultSpilloverWants}% Wants / ${Math.max(0, 100 - defaultSpilloverWants)}% Emergency Fund`,
   );
@@ -285,10 +330,11 @@ export function buildAiFinanceMarkdown({
   const sinkingFundMonthly = Number(safePlan.sinkingFundMonthly ?? 0) || 0;
 
   const extraGroceryIncome = Number(safePlan.extraGroceryIncome ?? 0) || 0;
+  const monthGroceryTransferNet = Number(safePlan.monthGroceryTransferNet ?? 0) || 0;
   const effectiveGroceryBudget =
     safePlan.effectiveGroceryBudget != null
       ? Number(safePlan.effectiveGroceryBudget) || 0
-      : baseGroceryCap + extraGroceryIncome;
+      : Math.max(0, baseGroceryCap + extraGroceryIncome + monthGroceryTransferNet);
   const grocerySpent = Number(safePlan.grocerySpent ?? 0) || 0;
   const groceryRemaining =
     safePlan.groceryRemaining != null
@@ -299,6 +345,23 @@ export function buildAiFinanceMarkdown({
       ? Number(safePlan.groceryOverage) || 0
       : Math.max(0, grocerySpent - effectiveGroceryBudget);
 
+  const effectiveUtilitiesBudget = utilitiesBudgetActive
+    ? safePlan.effectiveUtilitiesBudget != null
+      ? Number(safePlan.effectiveUtilitiesBudget) || 0
+      : Math.max(0, baseUtilitiesCap + extraUtilitiesIncome + monthUtilitiesTransferNet)
+    : 0;
+  const utilitiesSpent = utilitiesBudgetActive ? Number(safePlan.utilitiesSpent ?? 0) || 0 : 0;
+  const utilitiesRemaining = utilitiesBudgetActive
+    ? safePlan.utilitiesRemaining != null
+      ? Number(safePlan.utilitiesRemaining) || 0
+      : Math.max(0, effectiveUtilitiesBudget - utilitiesSpent)
+    : 0;
+  const utilitiesOverage = utilitiesBudgetActive
+    ? safePlan.utilitiesOverage != null
+      ? Number(safePlan.utilitiesOverage) || 0
+      : Math.max(0, utilitiesSpent - effectiveUtilitiesBudget)
+    : 0;
+
   const moneyLeftToAllocate = Number(safePlan.moneyLeftToAllocate ?? 0) || 0;
   const baseEmergencyAllocation = Number(safePlan.baseEmergencyAllocation ?? 0) || 0;
   const emergencyAllocation = Number(safePlan.emergencyAllocation ?? 0) || 0;
@@ -308,6 +371,7 @@ export function buildAiFinanceMarkdown({
   const autoSweepToEmergency = Number(autoSweep.toEmergency ?? 0) || 0;
 
   const extraWantsIncome = Number(safePlan.extraWantsIncome ?? 0) || 0;
+  const monthWantsTransferNet = Number(safePlan.monthWantsTransferNet ?? 0) || 0;
   const wantsAllowance = Number(safePlan.wantsAllowance ?? 0) || 0;
   const wantsCommittedAndSpent = Number(safePlan.wantsCommittedAndSpent ?? 0) || 0;
   const postedNonEssentialExpenses = Number(safePlan.postedNonEssentialExpenses ?? 0) || 0;
@@ -326,10 +390,15 @@ export function buildAiFinanceMarkdown({
     plannedNotesParts.push(`Carryover ${formatPhp(priorMonthCarryover)}`);
   }
 
+  const groceryCapNotesParts = [`Base ${formatPhp(baseGroceryCap)}`];
+  if (extraGroceryIncome > 0) groceryCapNotesParts.push(`+ Extra ${formatPhp(extraGroceryIncome)}`);
+  if (monthGroceryTransferNet !== 0) {
+    groceryCapNotesParts.push(
+      `Transfers ${monthGroceryTransferNet > 0 ? '+' : ''}${formatPhp(monthGroceryTransferNet)}`,
+    );
+  }
   const groceryCapNotes =
-    extraGroceryIncome > 0
-      ? `Base ${formatPhp(baseGroceryCap)} + Extra ${formatPhp(extraGroceryIncome)}`
-      : 'Base monthly cap';
+    groceryCapNotesParts.length > 1 ? groceryCapNotesParts.join(' · ') : 'Base monthly cap';
 
   const waterfallRows = [
     ['Planned Income', formatPhp(plannedIncome), plannedNotesParts.join(' · ')],
@@ -348,17 +417,48 @@ export function buildAiFinanceMarkdown({
         ? `Exceeded cap by ${formatPhp(groceryOverage)} (deducted from Wants)`
         : 'Unspent grocery allowance',
     ],
+  ];
+
+  if (utilitiesBudgetActive) {
+    const utilitiesCapNotesParts = [`Base ${formatPhp(baseUtilitiesCap)}`];
+    if (extraUtilitiesIncome > 0) {
+      utilitiesCapNotesParts.push(`+ Extra ${formatPhp(extraUtilitiesIncome)}`);
+    }
+    if (monthUtilitiesTransferNet !== 0) {
+      utilitiesCapNotesParts.push(
+        `Transfers ${monthUtilitiesTransferNet > 0 ? '+' : ''}${formatPhp(monthUtilitiesTransferNet)}`,
+      );
+    }
+    const utilitiesCapNotes =
+      utilitiesCapNotesParts.length > 1 ? utilitiesCapNotesParts.join(' · ') : 'Base monthly cap';
+
+    waterfallRows.push(
+      ['Utilities Budget Cap', formatPhp(effectiveUtilitiesBudget), utilitiesCapNotes],
+      ['Utilities Spent', formatPhp(utilitiesSpent), 'Posted unlinked bills & utilities'],
+      [
+        utilitiesOverage > 0 ? 'Utilities Overage' : 'Utilities Remaining',
+        utilitiesOverage > 0 ? formatPhp(-utilitiesOverage) : formatPhp(utilitiesRemaining),
+        utilitiesOverage > 0
+          ? `Exceeded cap by ${formatPhp(utilitiesOverage)} (deducted from Wants)`
+          : 'Unspent utilities allowance',
+      ],
+    );
+  }
+
+  waterfallRows.push(
     [
       'Left to Allocate',
       formatPhp(moneyLeftToAllocate),
-      'Planned Income - Essentials - Sinking - Base Grocery Cap',
+      baseUtilitiesCap > 0
+        ? 'Planned Income - Essentials - Sinking - Base Grocery Cap - Base Utilities Cap'
+        : 'Planned Income - Essentials - Sinking - Base Grocery Cap',
     ],
     [
       'Emergency Fund Allocation',
       formatPhp(emergencyAllocation),
       `Base ${formatPhp(baseEmergencyAllocation)}${autoSweepToEmergency > 0 ? ` + Auto-Sweep ${formatPhp(autoSweepToEmergency)}` : ''}`,
     ],
-  ];
+  );
 
   if (autoSweepTotal > 0) {
     waterfallRows.push([
@@ -371,6 +471,11 @@ export function buildAiFinanceMarkdown({
   const wantsAllowanceNotes = [];
   if (extraWantsIncome > 0) wantsAllowanceNotes.push(`+${formatPhp(extraWantsIncome)} extra Wants`);
   if (autoSweepToWants > 0) wantsAllowanceNotes.push(`+${formatPhp(autoSweepToWants)} auto-sweep`);
+  if (monthWantsTransferNet !== 0) {
+    wantsAllowanceNotes.push(
+      `${monthWantsTransferNet > 0 ? '+' : ''}${formatPhp(monthWantsTransferNet)} bucket transfers`,
+    );
+  }
 
   waterfallRows.push(
     [
@@ -394,6 +499,35 @@ export function buildAiFinanceMarkdown({
   lines.push('');
   lines.push(buildMarkdownTable(['Line Item', 'Amount', 'Notes'], waterfallRows));
   lines.push('');
+
+  const monthBucketTransfers = Array.isArray(safePlan.monthBucketTransfers)
+    ? safePlan.monthBucketTransfers
+    : [];
+  if (monthBucketTransfers.length > 0) {
+    lines.push('### Bucket Transfers (This Month)');
+    lines.push('');
+    lines.push(
+      buildMarkdownTable(
+        ['Date', 'From Bucket', 'To Bucket', 'Note', 'Amount'],
+        monthBucketTransfers.map((t) => [
+          String(t.transfer_date ?? t.transferDate ?? '').slice(0, 10) || '—',
+          formatBucketEndpoint(
+            t.from_bucket ?? t.fromBucket,
+            t.from_sinking_fund_id ?? t.fromSinkingFundId,
+            sinkingFundMap,
+          ),
+          formatBucketEndpoint(
+            t.to_bucket ?? t.toBucket,
+            t.to_sinking_fund_id ?? t.toSinkingFundId,
+            sinkingFundMap,
+          ),
+          t.note || '—',
+          formatPhp(t.amount),
+        ]),
+      ),
+    );
+    lines.push('');
+  }
 
   // 3. Extra, Windfall & Unassigned Income
   lines.push('## 3. Extra, Windfall & Unassigned Income');
@@ -463,17 +597,38 @@ export function buildAiFinanceMarkdown({
     Number(settings.emergency_current_balance ?? settings.emergencyCurrentBalance ?? 0) || 0;
   const allTimeDirectEf = Number(safePlan.allTimeDirectEmergencyIncome ?? 0) || 0;
   const monthDirectEf = Number(safePlan.monthDirectEmergencyIncome ?? 0) || 0;
+  const allTimeEfNetTransfer = Number(safePlan.allTimeEfNetTransfer ?? 0) || 0;
+  const monthEfLockedFromPlan = Number(safePlan.monthEfLockedFromPlan ?? 0) || 0;
   const monthEfSpent = Number(safePlan.monthEmergencyFundSpent ?? 0) || 0;
   const allTimeEfSpent = Number(safePlan.allTimeEmergencyFundSpent ?? 0) || 0;
-  const effectiveEfBalance =
-    safePlan.effectiveEmergencyBalance != null
-      ? Number(safePlan.effectiveEmergencyBalance) || 0
-      : startingEfBalance + allTimeDirectEf - allTimeEfSpent;
+  const settledEfBalance =
+    safePlan.settledEmergencyBalance != null
+      ? Number(safePlan.settledEmergencyBalance) || 0
+      : safePlan.effectiveEmergencyBalance != null
+        ? Number(safePlan.effectiveEmergencyBalance) || 0
+        : startingEfBalance + allTimeDirectEf + allTimeEfNetTransfer - allTimeEfSpent;
+  const monthEmergencyPlanRemaining =
+    safePlan.monthEmergencyPlanRemaining != null
+      ? Number(safePlan.monthEmergencyPlanRemaining) || 0
+      : Math.max(0, emergencyAllocation - monthEfLockedFromPlan);
+  const projectedEfBalance =
+    safePlan.projectedEmergencyBalance != null
+      ? Number(safePlan.projectedEmergencyBalance) || 0
+      : settledEfBalance + monthEmergencyPlanRemaining;
 
-  const monthlyEssentialBurn = committedEssentials + baseGroceryCap;
+  const utilitiesBurnPart = utilitiesBudgetActive ? baseUtilitiesCap : 0;
+  const monthlyEssentialBurn = committedEssentials + baseGroceryCap + utilitiesBurnPart;
   const runwayMonths =
-    monthlyEssentialBurn > 0 ? effectiveEfBalance / monthlyEssentialBurn : null;
-  const efFundedPct = efTarget > 0 ? (effectiveEfBalance / efTarget) * 100 : null;
+    monthlyEssentialBurn > 0 ? settledEfBalance / monthlyEssentialBurn : null;
+  const efFundedPct = efTarget > 0 ? (settledEfBalance / efTarget) * 100 : null;
+
+  const burnDetailParts = [
+    `Essentials ${formatPhp(committedEssentials)}`,
+    `Grocery Cap ${formatPhp(baseGroceryCap)}`,
+  ];
+  if (utilitiesBurnPart > 0) {
+    burnDetailParts.push(`Utilities Cap ${formatPhp(utilitiesBurnPart)}`);
+  }
 
   lines.push(
     buildMarkdownTable(
@@ -484,9 +639,17 @@ export function buildAiFinanceMarkdown({
           'Direct EF Deposits (All Time)',
           `${formatPhp(allTimeDirectEf)}${monthDirectEf > 0 ? ` (${formatPhp(monthDirectEf)} this month)` : ''}`,
         ],
+        [
+          'EF Bucket Transfers (All Time Net)',
+          `${formatPhp(allTimeEfNetTransfer)}${monthEfLockedFromPlan > 0 ? ` (${formatPhp(monthEfLockedFromPlan)} locked from monthly plan)` : ''}`,
+        ],
         ['EF Drawdowns (This Month)', formatPhp(monthEfSpent)],
         ['EF Drawdowns (All Time)', formatPhp(allTimeEfSpent)],
-        ['Current EF Balance', formatPhp(effectiveEfBalance)],
+        ['Settled EF Balance', formatPhp(settledEfBalance)],
+        [
+          'Projected EF Balance',
+          `${formatPhp(projectedEfBalance)} (Settled ${formatPhp(settledEfBalance)} + Unsettled Monthly Plan ${formatPhp(monthEmergencyPlanRemaining)})`,
+        ],
         [
           'EF Target & % Funded',
           efTarget > 0
@@ -495,7 +658,7 @@ export function buildAiFinanceMarkdown({
         ],
         [
           'Monthly Essential Burn',
-          `${formatPhp(monthlyEssentialBurn)} (Essentials ${formatPhp(committedEssentials)} + Grocery Cap ${formatPhp(baseGroceryCap)})`,
+          `${formatPhp(monthlyEssentialBurn)} (${burnDetailParts.join(' + ')})`,
         ],
         [
           'Estimated Runway in Months',
@@ -543,7 +706,13 @@ export function buildAiFinanceMarkdown({
       exp.categoryName ??
       categoryMap.get(exp.category_id ?? exp.categoryId) ??
       'Uncategorized';
-    const bucket = resolveExpenseBucket(exp, catName, activeVariableBills, ruleById);
+    const bucket = resolveExpenseBucket(
+      exp,
+      catName,
+      activeVariableBills,
+      ruleById,
+      utilitiesBudgetActive,
+    );
 
     const existing = catTotalsMap.get(catName) || {
       categoryName: catName,
@@ -769,7 +938,13 @@ export function buildAiFinanceMarkdown({
             exp.categoryName ??
             categoryMap.get(exp.category_id ?? exp.categoryId) ??
             'Uncategorized';
-          const bucket = resolveExpenseBucket(exp, catName, activeVariableBills, ruleById);
+          const bucket = resolveExpenseBucket(
+            exp,
+            catName,
+            activeVariableBills,
+            ruleById,
+            utilitiesBudgetActive,
+          );
           return [
             String(exp.expense_date ?? exp.expenseDate ?? '').slice(0, 10) || '—',
             exp.description || catName,

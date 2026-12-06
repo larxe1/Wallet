@@ -1,5 +1,6 @@
 package com.moneytracker.app.ui.components
 
+import android.content.Intent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -18,23 +19,32 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -54,7 +64,10 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -64,6 +77,7 @@ import androidx.compose.ui.unit.sp
 import com.moneytracker.app.domain.FinanceMath
 import com.moneytracker.app.ui.theme.MonoStyle
 import com.moneytracker.app.ui.theme.ObsidianColors
+import java.time.LocalDate
 import java.time.Month
 import java.time.format.TextStyle as JavaTextStyle
 import java.util.Locale
@@ -735,5 +749,188 @@ fun MoneyTrackerLogoMark(
                 join = StrokeJoin.Round
             )
         )
+    }
+}
+
+/**
+ * Compact Today / Yesterday quick-select pills placed beside a date selector.
+ */
+@Composable
+fun QuickDatePills(
+    selectedDateStr: String,
+    onSelectDate: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val today = remember { LocalDate.now() }
+    val todayStr = remember(today) { today.format(FinanceMath.ISO_DATE) }
+    val yesterdayStr = remember(today) { today.minusDays(1).format(FinanceMath.ISO_DATE) }
+
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        listOf(
+            "Today" to todayStr,
+            "Yesterday" to yesterdayStr
+        ).forEach { (label, ymd) ->
+            val selected = selectedDateStr == ymd
+            Surface(
+                modifier = Modifier
+                    .heightIn(min = 38.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable(role = Role.Button) { onSelectDate(ymd) },
+                shape = RoundedCornerShape(999.dp),
+                color = if (selected) {
+                    ObsidianColors.EmeraldPrimary.copy(alpha = 0.2f)
+                } else {
+                    ObsidianColors.JadeElevated
+                },
+                border = BorderStroke(
+                    1.dp,
+                    if (selected) ObsidianColors.EmeraldPrimary else ObsidianColors.Hairline
+                )
+            ) {
+                Box(
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                        ),
+                        color = if (selected) ObsidianColors.EmeraldBright else ObsidianColors.TextSecondary,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AiExportSheet(
+    periodLabel: String,
+    markdown: String,
+    onDismiss: () -> Unit,
+    onCopied: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = ObsidianColors.JadeElevated,
+        contentColor = ObsidianColors.TextPrimary
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = "Export for AI ($periodLabel)",
+                style = MaterialTheme.typography.titleLarge,
+                color = ObsidianColors.TextPrimary
+            )
+            Text(
+                text = "Copy the complete Markdown financial snapshot straight into Gemini or share as a report.",
+                style = MaterialTheme.typography.bodySmall,
+                color = ObsidianColors.TextSecondary
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(role = Role.Button) {
+                            clipboard.setText(AnnotatedString(markdown))
+                            onCopied()
+                        },
+                    shape = RoundedCornerShape(14.dp),
+                    color = ObsidianColors.EmeraldPrimary
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentCopy,
+                            contentDescription = null,
+                            tint = ObsidianColors.TextOnAccent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Copy for Gemini",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = ObsidianColors.TextOnAccent,
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, "Wallet Watch — AI Snapshot ($periodLabel)")
+                            putExtra(Intent.EXTRA_TEXT, markdown)
+                        }
+                        context.startActivity(Intent.createChooser(sendIntent, "Share AI Financial Report"))
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, ObsidianColors.HairlineHover),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = ObsidianColors.TextPrimary),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Share,
+                        contentDescription = null,
+                        tint = ObsidianColors.ElectricViolet,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Share Report",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = ObsidianColors.ObsidianCanvas,
+                border = BorderStroke(1.dp, ObsidianColors.Hairline),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 140.dp, max = 320.dp)
+            ) {
+                Text(
+                    text = markdown,
+                    style = MonoStyle.copy(fontSize = 11.sp),
+                    color = ObsidianColors.TextSecondary,
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(12.dp)
+                )
+            }
+        }
     }
 }

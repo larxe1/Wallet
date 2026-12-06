@@ -5,6 +5,8 @@ import androidx.glance.appwidget.updateAll
 import com.moneytracker.app.data.local.SessionStore
 import com.moneytracker.app.data.local.WidgetSnapshotStore
 import com.moneytracker.app.data.model.AuthSession
+import com.moneytracker.app.data.model.BucketTransfer
+import com.moneytracker.app.data.model.BucketTransferInsert
 import com.moneytracker.app.data.model.BudgetSettings
 import com.moneytracker.app.data.model.BudgetSettingsUpsert
 import com.moneytracker.app.data.model.Category
@@ -68,6 +70,7 @@ data class DashboardBundle(
     val budgetSettings: BudgetSettings = BudgetSettings(),
     val sinkingFunds: List<SinkingFund> = emptyList(),
     val variableBillMonths: List<VariableBillMonth> = emptyList(),
+    val bucketTransfers: List<BucketTransfer> = emptyList(),
     val schemaMigrationRequired: Boolean = false
 )
 
@@ -332,6 +335,7 @@ class MoneyRepository(
         val settingsDef = async { fetchBudgetSettingsSafe(userId) }
         val fundsDef = async { fetchSinkingFundsSafe(userId) }
         val vbmDef = async { fetchVariableBillMonthsSafe(userId) }
+        val transfersDef = async { fetchBucketTransfersSafe(userId) }
 
         val wallets = walletsDef.await()
         val categories = categoriesDef.await()
@@ -342,6 +346,7 @@ class MoneyRepository(
         val (budgetSettings, settingsMissing) = settingsDef.await()
         val (sinkingFunds, fundsMissing) = fundsDef.await()
         val (variableBillMonths, vbmMissing) = vbmDef.await()
+        val bucketTransfers = transfersDef.await()
 
         val summary = FinanceMath.computeDashboardByWallet(
             wallets = wallets,
@@ -382,6 +387,7 @@ class MoneyRepository(
             budgetSettings = budgetSettings,
             sinkingFunds = sinkingFunds,
             variableBillMonths = variableBillMonths,
+            bucketTransfers = bucketTransfers,
             schemaMigrationRequired = settingsMissing || fundsMissing || vbmMissing
         )
     }
@@ -429,6 +435,63 @@ class MoneyRepository(
         }
     }
 
+    private suspend fun fetchBucketTransfersSafe(userId: String): List<BucketTransfer> {
+        return try {
+            supabase.fetchBucketTransfers(userId)
+        } catch (err: Throwable) {
+            if (SupabaseClient.isSchemaMissingException(err)) {
+                emptyList()
+            } else {
+                throw err
+            }
+        }
+    }
+
+    suspend fun fetchBucketTransfers(): List<BucketTransfer> =
+        fetchBucketTransfersSafe(requireUserId())
+
+    suspend fun insertBucketTransfer(
+        transferDate: String,
+        fromBucket: String,
+        fromSinkingFundId: String? = null,
+        toBucket: String,
+        toSinkingFundId: String? = null,
+        amount: Double,
+        note: String? = null
+    ): BucketTransfer {
+        val userId = requireUserId()
+        val safeDate = transferDate.trim().ifBlank { LocalDate.now().format(FinanceMath.ISO_DATE) }
+        val cleanFromFundId = if (fromBucket == FinanceMath.BUCKET_SINKING) {
+            fromSinkingFundId?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+        val cleanToFundId = if (toBucket == FinanceMath.BUCKET_SINKING) {
+            toSinkingFundId?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+        val created = supabase.insertBucketTransfer(
+            BucketTransferInsert(
+                userId = userId,
+                transferDate = safeDate,
+                fromBucket = fromBucket,
+                fromSinkingFundId = cleanFromFundId,
+                toBucket = toBucket,
+                toSinkingFundId = cleanToFundId,
+                amount = amount,
+                note = note?.trim()?.takeIf { it.isNotEmpty() }
+            )
+        )
+        bumpVersion()
+        return created
+    }
+
+    suspend fun deleteBucketTransfer(id: String) {
+        supabase.deleteBucketTransfer(id, requireUserId())
+        bumpVersion()
+    }
+
     suspend fun getBudgetSettingsSafe(): Pair<BudgetSettings, Boolean> =
         fetchBudgetSettingsSafe(requireUserId())
 
@@ -438,7 +501,8 @@ class MoneyRepository(
         emergencyCurrentBalance: Double,
         emergencyTarget: Double,
         defaultSpilloverWantsPct: Double,
-        groceryBudget: Double = 8000.0
+        groceryBudget: Double = 8000.0,
+        utilitiesBudget: Double = 0.0
     ): BudgetSettings {
         val userId = requireUserId()
         val normalizedMode = if (emergencyMode.equals("fixed", ignoreCase = true)) "fixed" else "percent"
@@ -451,6 +515,7 @@ class MoneyRepository(
                 emergencyTarget = emergencyTarget.coerceAtLeast(0.0),
                 defaultSpilloverWantsPct = defaultSpilloverWantsPct.coerceIn(0.0, 100.0),
                 groceryBudget = groceryBudget.coerceAtLeast(0.0),
+                utilitiesBudget = utilitiesBudget.coerceAtLeast(0.0),
                 updatedAt = Instant.now().toString()
             )
         )
@@ -858,7 +923,8 @@ class MoneyRepository(
         } catch (err: Throwable) {
             if (err is com.moneytracker.app.data.remote.SupabaseException &&
                 (err.message == SupabaseClient.V21_INCOME_MIGRATION_ERROR ||
-                    err.message == SupabaseClient.V23_MIGRATION_REQUIRED_ERROR)
+                    err.message == SupabaseClient.V23_MIGRATION_REQUIRED_ERROR ||
+                    err.message == SupabaseClient.V24_MIGRATION_REQUIRED_ERROR)
             ) {
                 throw err
             }
@@ -919,7 +985,8 @@ class MoneyRepository(
         } catch (err: Throwable) {
             if (err is com.moneytracker.app.data.remote.SupabaseException &&
                 (err.message == SupabaseClient.V21_INCOME_MIGRATION_ERROR ||
-                    err.message == SupabaseClient.V23_MIGRATION_REQUIRED_ERROR)
+                    err.message == SupabaseClient.V23_MIGRATION_REQUIRED_ERROR ||
+                    err.message == SupabaseClient.V24_MIGRATION_REQUIRED_ERROR)
             ) {
                 throw err
             }

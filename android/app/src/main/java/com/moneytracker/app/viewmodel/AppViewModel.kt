@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.moneytracker.app.data.local.SessionStore
 import com.moneytracker.app.data.local.WidgetSnapshotStore
 import com.moneytracker.app.data.model.AuthSession
+import com.moneytracker.app.data.model.BucketTransfer
 import com.moneytracker.app.data.model.BudgetPlanSummary
 import com.moneytracker.app.data.model.BudgetSettings
 import com.moneytracker.app.data.model.CashOnHandSummary
@@ -28,6 +29,7 @@ import com.moneytracker.app.data.model.VariableBillMonth
 import com.moneytracker.app.data.model.Wallet
 import com.moneytracker.app.data.remote.SupabaseClient
 import com.moneytracker.app.data.repository.MoneyRepository
+import com.moneytracker.app.domain.AiFinanceExport
 import com.moneytracker.app.domain.FinanceMath
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -37,6 +39,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.time.LocalDate
+import java.time.YearMonth
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 /**
  * Simple manual dependency injection container owned by MoneyTrackerApp.
@@ -182,6 +187,7 @@ data class DashboardUiState(
     val budgetSettings: BudgetSettings = BudgetSettings(),
     val sinkingFunds: List<SinkingFund> = emptyList(),
     val variableBillMonths: List<VariableBillMonth> = emptyList(),
+    val bucketTransfers: List<BucketTransfer> = emptyList(),
     val schemaMigrationRequired: Boolean = false,
     val recentTransactions: List<RecentTxItem> = emptyList(),
     val monthExpenses: List<Expense> = emptyList(),
@@ -209,7 +215,14 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
 
     init {
         val (safeYear, safeMonth) = initialClampedYearMonth()
-        _uiState.update { it.copy(selectedYear = safeYear, selectedMonth = safeMonth) }
+        val persistedExcluded = repository.sessionStore.getExcludedCategoryIds()
+        _uiState.update {
+            it.copy(
+                selectedYear = safeYear,
+                selectedMonth = safeMonth,
+                excludedCategoryIds = persistedExcluded
+            )
+        }
 
         viewModelScope.launch {
             repository.dataVersion.collect {
@@ -269,7 +282,8 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
                     variableBillMonths = bundle.variableBillMonths,
                     visibleWalletIds = visibleIds,
                     allIncome = bundle.allIncome,
-                    allExpenses = bundle.allExpenses
+                    allExpenses = bundle.allExpenses,
+                    bucketTransfers = bundle.bucketTransfers
                 )
 
                 _uiState.update {
@@ -280,6 +294,7 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
                         budgetSettings = bundle.budgetSettings,
                         sinkingFunds = bundle.sinkingFunds,
                         variableBillMonths = bundle.variableBillMonths,
+                        bucketTransfers = bundle.bucketTransfers,
                         schemaMigrationRequired = bundle.schemaMigrationRequired,
                         recentTransactions = recent,
                         monthExpenses = bundle.monthExpenses,
@@ -328,18 +343,21 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
         _uiState.update { state ->
             val next = state.excludedCategoryIds.toMutableSet()
             if (!next.add(categoryId)) next.remove(categoryId)
+            val frozen = next.toSet()
+            repository.sessionStore.setExcludedCategoryIds(frozen)
             val updatedSummary = state.summary?.let { s ->
                 s.copy(
                     filteredCategorySpends = s.rawCategorySpends.filterNot {
-                        it.categoryId != null && next.contains(it.categoryId)
+                        it.categoryId != null && frozen.contains(it.categoryId)
                     }
                 )
             }
-            state.copy(excludedCategoryIds = next, summary = updatedSummary)
+            state.copy(excludedCategoryIds = frozen, summary = updatedSummary)
         }
     }
 
     fun clearExcludedCategories() {
+        repository.sessionStore.setExcludedCategoryIds(emptySet())
         _uiState.update { state ->
             val updatedSummary = state.summary?.let { s ->
                 s.copy(filteredCategorySpends = s.rawCategorySpends)
@@ -355,6 +373,7 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
         emergencyTarget: Double,
         defaultSpilloverWantsPct: Double,
         groceryBudget: Double = 8000.0,
+        utilitiesBudget: Double = 0.0,
         onComplete: (Boolean) -> Unit = {}
     ) {
         viewModelScope.launch {
@@ -365,7 +384,8 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
                     emergencyCurrentBalance = emergencyCurrentBalance,
                     emergencyTarget = emergencyTarget,
                     defaultSpilloverWantsPct = defaultSpilloverWantsPct,
-                    groceryBudget = groceryBudget
+                    groceryBudget = groceryBudget,
+                    utilitiesBudget = utilitiesBudget
                 )
             }.onSuccess {
                 _uiState.update { it.copy(message = "Budget settings saved") }
@@ -374,6 +394,70 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
                 _uiState.update { it.copy(error = err.message ?: "Failed to save budget settings") }
                 onComplete(false)
             }
+        }
+    }
+
+    fun addBucketTransfer(
+        transferDate: String,
+        fromBucket: String,
+        fromSinkingFundId: String? = null,
+        toBucket: String,
+        toSinkingFundId: String? = null,
+        amount: Double,
+        note: String? = null,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            runCatching {
+                repository.insertBucketTransfer(
+                    transferDate = transferDate,
+                    fromBucket = fromBucket,
+                    fromSinkingFundId = fromSinkingFundId,
+                    toBucket = toBucket,
+                    toSinkingFundId = toSinkingFundId,
+                    amount = amount,
+                    note = note
+                )
+            }.onSuccess {
+                _uiState.update { it.copy(message = "Bucket transfer recorded") }
+                onComplete(true)
+            }.onFailure { err ->
+                _uiState.update { it.copy(error = err.message ?: "Failed to record transfer") }
+                onComplete(false)
+            }
+        }
+    }
+
+    fun lockMonthlyEfIntoSettled(
+        amount: Double,
+        transferDate: String = LocalDate.now().format(FinanceMath.ISO_DATE),
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        if (amount <= 0.0) {
+            onComplete(false)
+            return
+        }
+        addBucketTransfer(
+            transferDate = transferDate,
+            fromBucket = FinanceMath.BUCKET_MONTHLY_EF_PLAN,
+            toBucket = FinanceMath.BUCKET_EMERGENCY,
+            amount = amount,
+            note = "Locked from monthly EF plan",
+            onComplete = onComplete
+        )
+    }
+
+    fun deleteBucketTransfer(id: String, onComplete: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            runCatching { repository.deleteBucketTransfer(id) }
+                .onSuccess {
+                    _uiState.update { it.copy(message = "Transfer removed") }
+                    onComplete(true)
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(error = err.message ?: "Failed to remove transfer") }
+                    onComplete(false)
+                }
         }
     }
 
@@ -1566,6 +1650,8 @@ data class SettingsUiState(
     val categories: List<Category> = emptyList(),
     val paymentMethods: List<PaymentMethod> = emptyList(),
     val userEmail: String? = null,
+    val aiExportPeriodLabel: String = "",
+    val aiExportMarkdown: String? = null,
     val isLoading: Boolean = false,
     val isSeeding: Boolean = false,
     val error: String? = null,
@@ -1598,17 +1684,61 @@ class SettingsViewModel(private val repository: MoneyRepository) : ViewModel() {
                     userEmail = repository.sessionStore.getSession()?.user?.email
                 )
             }
+            val (curYear, curMonth) = initialClampedYearMonth()
             runCatching {
-                coroutineScope {
-                    val catDef = async { repository.getCategories() }
-                    val pmDef = async { repository.getPaymentMethods() }
-                    catDef.await() to pmDef.await()
-                }
-            }.onSuccess { (categories, pms) ->
+                repository.fetchDashboardBundle(
+                    year = curYear,
+                    month = curMonth,
+                    timeframe = DashboardTimeframe.MONTHLY
+                )
+            }.onSuccess { bundle ->
+                val visibleIds = bundle.summary.walletsData.map { it.wallet.id }.toSet()
+                val now = LocalDate.now()
+                val cashOnHand = FinanceMath.computeCashOnHand(
+                    income = bundle.allIncome,
+                    expenses = bundle.allExpenses,
+                    recurringTransactions = bundle.recurring,
+                    selectedYear = curYear,
+                    selectedMonth = curMonth,
+                    nowYear = now.year,
+                    nowMonth = now.monthValue,
+                    visibleWalletIds = visibleIds
+                )
+                val budgetPlan = FinanceMath.computeBudgetPlan(
+                    year = curYear,
+                    month = curMonth,
+                    monthExpenses = bundle.monthExpenses,
+                    monthIncome = bundle.monthIncome,
+                    recurring = bundle.recurring,
+                    budgetSettings = bundle.budgetSettings,
+                    sinkingFunds = bundle.sinkingFunds,
+                    variableBillMonths = bundle.variableBillMonths,
+                    visibleWalletIds = visibleIds,
+                    allIncome = bundle.allIncome,
+                    allExpenses = bundle.allExpenses,
+                    bucketTransfers = bundle.bucketTransfers
+                )
+                val periodLabel = YearMonth.of(curYear, curMonth.coerceIn(1, 12))
+                    .atDay(1)
+                    .format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.US))
+                val markdown = AiFinanceExport.buildMarkdownReport(
+                    periodLabel = periodLabel,
+                    generatedDate = now.format(FinanceMath.ISO_DATE),
+                    plan = budgetPlan,
+                    budgetSettings = bundle.budgetSettings,
+                    cashOnHand = cashOnHand,
+                    recurring = bundle.recurring,
+                    sinkingFunds = bundle.sinkingFunds,
+                    monthExpenses = bundle.monthExpenses,
+                    monthIncome = bundle.monthIncome,
+                    categories = bundle.categories
+                )
                 _uiState.update {
                     it.copy(
-                        categories = categories,
-                        paymentMethods = pms,
+                        categories = bundle.categories,
+                        paymentMethods = bundle.paymentMethods,
+                        aiExportPeriodLabel = periodLabel,
+                        aiExportMarkdown = markdown,
                         isLoading = false,
                         error = null
                     )

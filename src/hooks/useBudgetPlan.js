@@ -6,6 +6,8 @@ import {
   DEFAULT_BUDGET_SETTINGS,
   isSchemaMissingError,
   MIGRATION_REQUIRED_ERROR,
+  todayLocalYmd,
+  V2_4_MIGRATION_REQUIRED_ERROR,
 } from '../utils/budgetMath';
 
 function normalizeBudgetSettings(raw, userId) {
@@ -20,11 +22,29 @@ function normalizeBudgetSettings(raw, userId) {
   merged.grocery_budget = Number.isFinite(rawGrocery)
     ? Math.max(0, rawGrocery)
     : DEFAULT_BUDGET_SETTINGS.grocery_budget;
+  const rawUtilities =
+    raw?.utilities_budget !== undefined &&
+    raw?.utilities_budget !== null &&
+    raw?.utilities_budget !== ''
+      ? Number(raw.utilities_budget)
+      : DEFAULT_BUDGET_SETTINGS.utilities_budget;
+  merged.utilities_budget = Number.isFinite(rawUtilities)
+    ? Math.max(0, rawUtilities)
+    : DEFAULT_BUDGET_SETTINGS.utilities_budget;
   return merged;
 }
 
+function sortBucketTransfersDesc(list) {
+  return [...(list || [])].sort((a, b) => {
+    const da = String(a?.transfer_date || '');
+    const db = String(b?.transfer_date || '');
+    if (db !== da) return db.localeCompare(da);
+    return String(b?.created_at || '').localeCompare(String(a?.created_at || ''));
+  });
+}
+
 /**
- * Manages budget_settings, sinking_funds, and variable_bill_months with pre-migration resilience.
+ * Manages budget_settings, sinking_funds, variable_bill_months, and bucket_transfers with pre-migration resilience.
  * Note: `month` follows the JS 0-indexed convention (0..11), matching useExpenses / useIncome / useDashboard.
  */
 export const useBudgetPlan = (month, year) => {
@@ -37,6 +57,7 @@ export const useBudgetPlan = (month, year) => {
   const [budgetSettings, setBudgetSettings] = useState(DEFAULT_BUDGET_SETTINGS);
   const [sinkingFunds, setSinkingFunds] = useState([]);
   const [variableBillMonths, setVariableBillMonths] = useState([]);
+  const [bucketTransfers, setBucketTransfers] = useState([]);
   const [schemaMigrationRequired, setSchemaMigrationRequired] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
@@ -48,7 +69,7 @@ export const useBudgetPlan = (month, year) => {
     let missingSchema = false;
 
     try {
-      const [settingsRes, fundsRes, vbmRes] = await Promise.all([
+      const [settingsRes, fundsRes, vbmRes, transfersRes] = await Promise.all([
         supabase
           .from('budget_settings')
           .select('*')
@@ -63,6 +84,12 @@ export const useBudgetPlan = (month, year) => {
           .from('variable_bill_months')
           .select('*')
           .eq('user_id', user.id),
+        supabase
+          .from('bucket_transfers')
+          .select('*')
+          .eq('user_id', user.id)
+          .order('transfer_date', { ascending: false })
+          .order('created_at', { ascending: false }),
       ]);
 
       if (settingsRes.error) {
@@ -98,6 +125,16 @@ export const useBudgetPlan = (month, year) => {
         setVariableBillMonths(vbmRes.data || []);
       }
 
+      if (transfersRes.error) {
+        if (isSchemaMissingError(transfersRes.error)) {
+          setBucketTransfers([]);
+        } else {
+          throw transfersRes.error;
+        }
+      } else {
+        setBucketTransfers(sortBucketTransfersDesc(transfersRes.data || []));
+      }
+
       setSchemaMigrationRequired(missingSchema);
     } catch (err) {
       if (isSchemaMissingError(err)) {
@@ -105,6 +142,7 @@ export const useBudgetPlan = (month, year) => {
         setBudgetSettings(normalizeBudgetSettings(null, user.id));
         setSinkingFunds([]);
         setVariableBillMonths([]);
+        setBucketTransfers([]);
       } else {
         setError(err.message);
       }
@@ -130,6 +168,16 @@ export const useBudgetPlan = (month, year) => {
         ? Math.max(0, rawGrocery)
         : DEFAULT_BUDGET_SETTINGS.grocery_budget;
 
+      const rawUtilities =
+        updates.utilities_budget !== undefined &&
+        updates.utilities_budget !== null &&
+        updates.utilities_budget !== ''
+          ? Number(updates.utilities_budget)
+          : Number(budgetSettings.utilities_budget ?? DEFAULT_BUDGET_SETTINGS.utilities_budget);
+      const utilitiesBudget = Number.isFinite(rawUtilities)
+        ? Math.max(0, rawUtilities)
+        : DEFAULT_BUDGET_SETTINGS.utilities_budget;
+
       const payload = {
         user_id: user.id,
         emergency_mode: updates.emergency_mode ?? budgetSettings.emergency_mode ?? 'percent',
@@ -142,6 +190,7 @@ export const useBudgetPlan = (month, year) => {
           updates.default_spillover_wants_pct ?? budgetSettings.default_spillover_wants_pct ?? 50,
         ),
         grocery_budget: groceryBudget,
+        utilities_budget: utilitiesBudget,
         updated_at: new Date().toISOString(),
       };
 
@@ -152,22 +201,42 @@ export const useBudgetPlan = (month, year) => {
         .single();
 
       if (err && isSchemaMissingError(err)) {
-        const { grocery_budget: _gb, ...legacyPayload } = payload;
-        const retry = await supabase
+        const { utilities_budget: _ub, ...v23Payload } = payload;
+        const retryV23 = await supabase
           .from('budget_settings')
-          .upsert([legacyPayload], { onConflict: 'user_id' })
+          .upsert([v23Payload], { onConflict: 'user_id' })
           .select('*')
           .single();
-        if (!retry.error) {
+        if (!retryV23.error) {
           const normalized = normalizeBudgetSettings(
-            { ...retry.data, grocery_budget: groceryBudget },
+            { ...retryV23.data, utilities_budget: utilitiesBudget },
             user.id,
           );
           setBudgetSettings(normalized);
           return { data: normalized, error: null };
         }
-        saved = retry.data;
-        err = retry.error;
+
+        if (isSchemaMissingError(retryV23.error)) {
+          const { grocery_budget: _gb, ...legacyPayload } = v23Payload;
+          const retryLegacy = await supabase
+            .from('budget_settings')
+            .upsert([legacyPayload], { onConflict: 'user_id' })
+            .select('*')
+            .single();
+          if (!retryLegacy.error) {
+            const normalized = normalizeBudgetSettings(
+              { ...retryLegacy.data, grocery_budget: groceryBudget, utilities_budget: utilitiesBudget },
+              user.id,
+            );
+            setBudgetSettings(normalized);
+            return { data: normalized, error: null };
+          }
+          saved = retryLegacy.data;
+          err = retryLegacy.error;
+        } else {
+          saved = retryV23.data;
+          err = retryV23.error;
+        }
       }
 
       if (err) throw err;
@@ -333,6 +402,76 @@ export const useBudgetPlan = (month, year) => {
     }
   };
 
+  const addBucketTransfer = async (transfer) => {
+    if (!user) return { data: null, error: 'Not signed in' };
+    setLoading(true);
+    setError(null);
+    try {
+      const amountNum = Number(transfer?.amount);
+      if (!Number.isFinite(amountNum) || amountNum <= 0) {
+        const msg = 'Transfer amount must be greater than zero.';
+        setError(msg);
+        return { data: null, error: msg };
+      }
+
+      const fromBucket = String(transfer?.from_bucket ?? '').trim().toLowerCase();
+      const toBucket = String(transfer?.to_bucket ?? '').trim().toLowerCase();
+      const fromSinkingFundId =
+        fromBucket === 'sinking' ? transfer?.from_sinking_fund_id || null : null;
+      const toSinkingFundId = toBucket === 'sinking' ? transfer?.to_sinking_fund_id || null : null;
+
+      const payload = {
+        user_id: user.id,
+        transfer_date: transfer?.transfer_date || todayLocalYmd(),
+        from_bucket: fromBucket,
+        from_sinking_fund_id: fromSinkingFundId,
+        to_bucket: toBucket,
+        to_sinking_fund_id: toSinkingFundId,
+        amount: amountNum,
+        note: transfer?.note ? String(transfer.note).trim() : null,
+      };
+
+      const { data: created, error: err } = await supabase
+        .from('bucket_transfers')
+        .insert([payload])
+        .select('*')
+        .single();
+
+      if (err) throw err;
+      setBucketTransfers((prev) => sortBucketTransfersDesc([created, ...prev]));
+      return { data: created, error: null };
+    } catch (err) {
+      const msg = isSchemaMissingError(err) ? V2_4_MIGRATION_REQUIRED_ERROR : err.message;
+      setError(msg);
+      return { data: null, error: msg };
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const deleteBucketTransfer = async (id) => {
+    if (!user) return { error: 'Not signed in' };
+    setLoading(true);
+    setError(null);
+    try {
+      const { error: err } = await supabase
+        .from('bucket_transfers')
+        .delete()
+        .eq('id', id)
+        .eq('user_id', user.id);
+
+      if (err) throw err;
+      setBucketTransfers((prev) => prev.filter((t) => t.id !== id));
+      return { error: null };
+    } catch (err) {
+      const msg = isSchemaMissingError(err) ? V2_4_MIGRATION_REQUIRED_ERROR : err.message;
+      setError(msg);
+      return { error: msg };
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const computePlan = useCallback(
     ({
       monthExpenses = [],
@@ -340,6 +479,7 @@ export const useBudgetPlan = (month, year) => {
       allExpenses = null,
       allIncome = null,
       recurring = [],
+      bucketTransfers: overrideBucketTransfers = null,
       todayYmd,
       visibleWalletIds = null,
     }) =>
@@ -354,16 +494,25 @@ export const useBudgetPlan = (month, year) => {
         budgetSettings,
         sinkingFunds,
         variableBillMonths,
+        bucketTransfers: overrideBucketTransfers ?? bucketTransfers,
         todayYmd,
         visibleWalletIds,
       }),
-    [targetYear, targetMonth1Based, budgetSettings, sinkingFunds, variableBillMonths],
+    [
+      targetYear,
+      targetMonth1Based,
+      budgetSettings,
+      sinkingFunds,
+      variableBillMonths,
+      bucketTransfers,
+    ],
   );
 
   return {
     budgetSettings,
     sinkingFunds,
     variableBillMonths,
+    bucketTransfers,
     schemaMigrationRequired,
     loading,
     error,
@@ -373,6 +522,8 @@ export const useBudgetPlan = (month, year) => {
     updateSinkingFund,
     deleteSinkingFund,
     setVariableBillSettled,
+    addBucketTransfer,
+    deleteBucketTransfer,
     computePlan,
   };
 };

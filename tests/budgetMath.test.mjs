@@ -16,7 +16,10 @@ import {
   isGroceryCategory,
   isIncomeAllocationConstraintError,
   isLinkedRecurringExpense,
+  isOnOrAfterLedgerStart,
   isSchemaMissingError,
+  isUtilitiesBudgetExpense,
+  isUtilitiesCategory,
   matchesRecurringExpenseRow,
   matchesRecurringIncomeRow,
   monthsInclusive,
@@ -1091,6 +1094,7 @@ test('v2.3 income allocations: 50/50 split, custom split with remainder, clampin
     'sinking',
     'split',
     'grocery',
+    'utilities',
     'next_month',
   ]);
   assert.equal(resolveIncomeAllocation({ budget_allocation: 'split' }), 'split');
@@ -2051,4 +2055,429 @@ test('Feature 3 Wants pacing: under-limit today, overspend today, overspend week
   assert.equal(negativeNonCurrentPlan.wantsLeftMonth, -4000);
   assert.equal(negativeNonCurrentPlan.wantsLeftThisWeek, -4000);
   assert.ok(negativeNonCurrentPlan.wantsLeftThisWeek <= negativeNonCurrentPlan.wantsLeftMonth);
+});
+
+test('v2.4 EF Option 1B: settled vs projected balance and locking monthly_ef_plan -> emergency without double-counting', () => {
+  const baseInput = {
+    year: 2026,
+    month: 12,
+    monthExpenses: [
+      { id: 'e-ef', wallet_id: 'w1', amount: 500, expense_date: '2026-12-04', use_emergency_fund: true, categories: { name: 'Healthcare' } },
+    ],
+    allExpenses: [
+      { id: 'e-ef', wallet_id: 'w1', amount: 500, expense_date: '2026-12-04', use_emergency_fund: true, categories: { name: 'Healthcare' } },
+    ],
+    monthIncome: [
+      { id: 'i-sal', wallet_id: 'w1', amount: 50000, description: 'Salary', income_date: '2026-12-01', budget_allocation: 'budget' },
+      { id: 'i-ef', wallet_id: 'w1', amount: 1000, description: 'Direct EF', income_date: '2026-12-02', budget_allocation: 'emergency' },
+    ],
+    allIncome: [
+      { id: 'i-sal', wallet_id: 'w1', amount: 50000, description: 'Salary', income_date: '2026-12-01', budget_allocation: 'budget' },
+      { id: 'i-ef', wallet_id: 'w1', amount: 1000, description: 'Direct EF', income_date: '2026-12-02', budget_allocation: 'emergency' },
+    ],
+    budgetSettings: {
+      emergency_mode: 'percent',
+      emergency_value: 20,
+      emergency_current_balance: 40000,
+      grocery_budget: 10000,
+      utilities_budget: 0,
+    },
+    todayYmd: '2026-12-10',
+  };
+
+  // moneyLeftToAllocate = 50,000 - 10,000 = 40,000; emergencyAllocation = 20% = 8,000
+  // Before locking: settled = 40,000 + 1,000 - 500 = 40,500; remaining plan = 8,000; projected = 48,500
+  const unlocked = computeBudgetPlan({ ...baseInput, bucketTransfers: [] });
+  assert.equal(unlocked.emergencyAllocation, 8000);
+  assert.equal(unlocked.settledEmergencyBalance, 40500);
+  assert.equal(unlocked.effectiveEmergencyBalance, 40500);
+  assert.equal(unlocked.monthEfLockedFromPlan, 0);
+  assert.equal(unlocked.monthEmergencyPlanRemaining, 8000);
+  assert.equal(unlocked.projectedEmergencyBalance, 48500);
+  assert.equal(unlocked.allTimeEfNetTransfer, 0);
+
+  // Partial lock: transfer ₱3,000 from monthly_ef_plan -> emergency
+  // settled rises +3,000 -> 43,500; planRemaining drops -3,000 -> 5,000; projected stays 48,500 (zero double-counting!)
+  const partialLock = computeBudgetPlan({
+    ...baseInput,
+    bucketTransfers: [
+      {
+        id: 't-lock-1',
+        transfer_date: '2026-12-08',
+        from_bucket: 'monthly_ef_plan',
+        to_bucket: 'emergency',
+        amount: 3000,
+        note: 'Lock partial EF',
+        created_at: '2026-12-08T10:00:00Z',
+      },
+    ],
+  });
+  assert.equal(partialLock.settledEmergencyBalance, 43500);
+  assert.equal(partialLock.effectiveEmergencyBalance, 43500);
+  assert.equal(partialLock.allTimeEfNetTransfer, 3000);
+  assert.equal(partialLock.monthEfLockedFromPlan, 3000);
+  assert.equal(partialLock.monthEmergencyPlanRemaining, 5000);
+  assert.equal(partialLock.projectedEmergencyBalance, 48500);
+  assert.equal(partialLock.monthEfTransferItems.length, 1);
+
+  // Full + over-lock: lock ₱8,500 (> ₱8,000 plan) -> planRemaining clamps to 0; settled = 49,000; projected = 49,000
+  const overLock = computeBudgetPlan({
+    ...baseInput,
+    bucketTransfers: [
+      {
+        id: 't-lock-1',
+        transfer_date: '2026-12-08',
+        from_bucket: 'monthly_ef_plan',
+        to_bucket: 'emergency',
+        amount: 3000,
+        created_at: '2026-12-08T10:00:00Z',
+      },
+      {
+        id: 't-lock-2',
+        transfer_date: '2026-12-10',
+        from_bucket: 'monthly_ef_plan',
+        to_bucket: 'emergency',
+        amount: 5500,
+        created_at: '2026-12-10T10:00:00Z',
+      },
+    ],
+  });
+  assert.equal(overLock.settledEmergencyBalance, 49000);
+  assert.equal(overLock.monthEfLockedFromPlan, 8500);
+  assert.equal(overLock.monthEmergencyPlanRemaining, 0);
+  assert.equal(overLock.projectedEmergencyBalance, 49000);
+  assert.deepEqual(
+    overLock.monthEfTransferItems.map((t) => t.id),
+    ['t-lock-2', 't-lock-1'],
+  );
+});
+
+test('v2.4 bucket transfers: cumulative EF/sinking vs monthly grocery/utilities/wants, ledger-start guard, wallet independence, and prior-month auto-sweep', () => {
+  assert.equal(isOnOrAfterLedgerStart('2026-11-30'), false);
+  assert.equal(isOnOrAfterLedgerStart('2026-12-01'), true);
+  assert.equal(isOnOrAfterLedgerStart('2027-01-15'), true);
+  assert.equal(isOnOrAfterLedgerStart(null), false);
+
+  const sinkingFunds = [
+    {
+      id: 'sf-travel',
+      name: 'Travel',
+      target_amount: 20000,
+      saved_amount: 5000,
+      target_date: '2027-05-01', // Jan..May = 5 months
+      monthly_override: 2000,
+      is_active: true,
+    },
+  ];
+
+  const bucketTransfers = [
+    // Pre-ledger transfer -> MUST be ignored everywhere
+    {
+      id: 't-pre',
+      transfer_date: '2026-11-25',
+      from_bucket: 'wants',
+      to_bucket: 'emergency',
+      amount: 9999,
+      created_at: '2026-11-25T09:00:00Z',
+    },
+    // Prior month (Dec 2026) transfers:
+    // - Wants -> EF (1000): cumulative -> still in Jan settledEmergencyBalance! Does NOT affect Jan monthWantsTransferNet!
+    {
+      id: 't-dec-ef',
+      transfer_date: '2026-12-15',
+      from_bucket: 'wants',
+      to_bucket: 'emergency',
+      amount: 1000,
+      created_at: '2026-12-15T12:00:00Z',
+    },
+    // - EF -> Sinking (1500): cumulative -> EF -1500, Sinking +1500
+    {
+      id: 't-dec-sf',
+      transfer_date: '2026-12-18',
+      from_bucket: 'emergency',
+      to_bucket: 'sinking',
+      to_sinking_fund_id: 'sf-travel',
+      amount: 1500,
+      created_at: '2026-12-18T12:00:00Z',
+    },
+    // - Wants -> Grocery (1200) in Dec: raises Dec effective grocery cap from 8000 -> 9200 for Jan auto-sweep!
+    {
+      id: 't-dec-groc',
+      transfer_date: '2026-12-20',
+      from_bucket: 'wants',
+      to_bucket: 'grocery',
+      amount: 1200,
+      created_at: '2026-12-20T12:00:00Z',
+    },
+    // - Utilities -> Wants (500) in Dec: lowers Dec effective utilities cap from 4000 -> 3500 for Jan auto-sweep!
+    {
+      id: 't-dec-util',
+      transfer_date: '2026-12-22',
+      from_bucket: 'utilities',
+      to_bucket: 'wants',
+      amount: 500,
+      created_at: '2026-12-22T12:00:00Z',
+    },
+    // Viewed month (Jan 2027) transfers:
+    // - Wants -> Grocery (800)
+    {
+      id: 't-jan-groc',
+      transfer_date: '2027-01-05',
+      from_bucket: 'wants',
+      to_bucket: 'grocery',
+      amount: 800,
+      created_at: '2027-01-05T08:00:00Z',
+    },
+    // - Sinking -> Utilities (600)
+    {
+      id: 't-jan-util',
+      transfer_date: '2027-01-10',
+      from_bucket: 'sinking',
+      from_sinking_fund_id: 'sf-travel',
+      to_bucket: 'utilities',
+      amount: 600,
+      created_at: '2027-01-10T09:00:00Z',
+    },
+    // - Emergency -> Wants (2000)
+    {
+      id: 't-jan-ef-out',
+      transfer_date: '2027-01-10',
+      from_bucket: 'emergency',
+      to_bucket: 'wants',
+      amount: 2000,
+      created_at: '2027-01-10T15:00:00Z',
+    },
+  ];
+
+  // Dec expenses: Grocery 7000 (vs 8000+1200 = 9200 -> 2200 leftover), Bills 2500 (vs 4000-500 = 3500 -> 1000 leftover)
+  const allExpenses = [
+    { id: 'e-dec-g', wallet_id: 'w1', amount: 7000, expense_date: '2026-12-12', categories: { name: 'Grocery' } },
+    { id: 'e-dec-u', wallet_id: 'w1', amount: 2500, expense_date: '2026-12-19', categories: { name: 'Bills' } },
+  ];
+  const janIncome = [
+    { id: 'i-jan', wallet_id: 'w1', amount: 50000, income_date: '2027-01-01', budget_allocation: 'budget' },
+  ];
+
+  const janPlan = computeBudgetPlan({
+    year: 2027,
+    month: 1,
+    monthExpenses: [],
+    allExpenses,
+    monthIncome: janIncome,
+    allIncome: janIncome,
+    sinkingFunds,
+    bucketTransfers,
+    budgetSettings: {
+      emergency_mode: 'percent',
+      emergency_value: 20,
+      emergency_current_balance: 30000,
+      default_spillover_wants_pct: 50,
+      grocery_budget: 8000,
+      utilities_budget: 4000,
+    },
+    todayYmd: '2027-01-12',
+    visibleWalletIds: ['w1'], // transfers still apply (user-scoped)!
+  });
+
+  // Cumulative EF net = +1000 (dec) - 1500 (dec) - 2000 (jan) = -2500 -> settled = 30000 - 2500 = 27500
+  assert.equal(janPlan.allTimeEfNetTransfer, -2500);
+  assert.equal(janPlan.settledEmergencyBalance, 27500);
+  assert.equal(janPlan.effectiveEmergencyBalance, 27500);
+
+  // Cumulative Sinking net = +1500 (dec) - 600 (jan) = +900 -> effectiveSaved = 5000 + 900 = 5900
+  assert.equal(janPlan.sinkingFundContributions[0].effectiveSaved, 5900);
+
+  // Monthly transfer nets for Jan only:
+  // Grocery: +800 -> effectiveGroceryBudget = 8000 + 800 = 8800
+  // Utilities: +600 -> effectiveUtilitiesBudget = 4000 + 600 = 4600
+  // Wants: -800 + 2000 = +1200
+  assert.equal(janPlan.monthGroceryTransferNet, 800);
+  assert.equal(janPlan.effectiveGroceryBudget, 8800);
+  assert.equal(janPlan.monthUtilitiesTransferNet, 600);
+  assert.equal(janPlan.effectiveUtilitiesBudget, 4600);
+  assert.equal(janPlan.monthWantsTransferNet, 1200);
+  assert.ok(
+    janPlan.wantsAllowanceBreakdown.some(
+      (b) => b.kind === 'transfer' && b.label === 'Bucket Transfers In' && b.amount === 1200,
+    ),
+  );
+
+  // Desc sort check on monthBucketTransfers & monthEfTransferItems
+  assert.deepEqual(
+    janPlan.monthBucketTransfers.map((t) => t.id),
+    ['t-jan-ef-out', 't-jan-util', 't-jan-groc'],
+  );
+  assert.deepEqual(
+    janPlan.monthEfTransferItems.map((t) => t.id),
+    ['t-jan-ef-out'],
+  );
+
+  // Prior-month auto-sweep accuracy:
+  // Dec Grocery leftover = (8000 + 1200) - 7000 = 2200 -> 1100 Wants / 1100 EF
+  // Dec Utilities leftover = (4000 - 500) - 2500 = 1000 -> 500 Wants / 500 EF
+  assert.equal(janPlan.priorMonthAutoSweep.groceryLeftover, 2200);
+  assert.equal(janPlan.priorMonthAutoSweep.utilitiesLeftover, 1000);
+  assert.equal(janPlan.priorMonthAutoSweep.total, 3200);
+  assert.equal(janPlan.priorMonthAutoSweep.toWants, 1600);
+  assert.equal(janPlan.priorMonthAutoSweep.toEmergency, 1600);
+  assert.ok(janPlan.priorMonthAutoSweep.items.some((i) => i.kind === 'utilities' && i.leftover === 1000));
+
+  // Waterfall exact centavo check:
+  // moneyLeftToAllocate = 50000 - 2000 (sinking) - 8000 (grocery) - 4000 (utilities) = 36000
+  // baseEF = 20% of 36000 = 7200; total EF alloc = 7200 + 1600 (sweep) = 8800
+  // baseWants = 28800; wantsAllowance = 28800 + 1600 (sweep) + 1200 (transfer net) = 31600
+  assert.equal(janPlan.moneyLeftToAllocate, 36000);
+  assert.equal(janPlan.baseEmergencyAllocation, 7200);
+  assert.equal(janPlan.emergencyAllocation, 8800);
+  assert.equal(janPlan.wantsAllowance, 31600);
+  assert.equal(janPlan.projectedEmergencyBalance, 27500 + 8800);
+});
+
+test('v2.4 Utilities Budget (Option 4A): active vs inactive fallback, variable bill precedence, overage trimming Wants, and utilities income allocation/split', () => {
+  assert.equal(DEFAULT_BUDGET_SETTINGS.utilities_budget, 0);
+  assert.equal(isUtilitiesCategory('Bills'), true);
+  assert.equal(isUtilitiesCategory('  utility '), true);
+  assert.equal(isUtilitiesCategory('Utilities'), true);
+  assert.equal(isUtilitiesCategory('bill'), true);
+  assert.equal(isUtilitiesCategory('Grocery'), false);
+
+  assert.equal(
+    isUtilitiesBudgetExpense({ categories: { name: 'Bills' } }),
+    true,
+  );
+  assert.equal(
+    isUtilitiesBudgetExpense({ use_emergency_fund: true, categories: { name: 'Bills' } }),
+    false,
+  );
+  assert.equal(
+    isUtilitiesBudgetExpense({ recurring_id: 'r1', categories: { name: 'Bills' } }),
+    false,
+  );
+
+  // Strict normalizeAllocationSplits order: wants -> grocery -> utilities -> emergency -> sinking -> next_month
+  const splitOrder = normalizeAllocationSplits(
+    { wants: 200, grocery: 300, utilities: 400, emergency: 300 },
+    100000, // ₱1,000 cap
+  );
+  assert.equal(splitOrder.wantsCents, 20000);
+  assert.equal(splitOrder.groceryCents, 30000);
+  assert.equal(splitOrder.utilitiesCents, 40000);
+  assert.equal(splitOrder.emergencyCents, 10000); // clamped to remaining ₱100
+  assert.equal(splitOrder.utilities, 400);
+
+  const monthIncome = [
+    { id: 'i1', wallet_id: 'w1', amount: 40000, income_date: '2027-01-01', budget_allocation: 'budget' },
+  ];
+
+  // 1. INACTIVE fallback (utilities_budget = 0, no utilities income/transfer):
+  // Unlinked Bills expense stays in Wants!
+  const inactivePlan = computeBudgetPlan({
+    year: 2027,
+    month: 1,
+    monthExpenses: [
+      { id: 'e-meralco', wallet_id: 'w1', amount: 3200, description: 'Meralco', expense_date: '2027-01-10', categories: { name: 'Bills' } },
+    ],
+    monthIncome,
+    budgetSettings: { emergency_mode: 'percent', emergency_value: 20, grocery_budget: 0, utilities_budget: 0 },
+    todayYmd: '2027-01-15',
+  });
+  assert.equal(inactivePlan.utilitiesBudgetActive, false);
+  assert.equal(inactivePlan.effectiveUtilitiesBudget, 0);
+  assert.equal(inactivePlan.utilitiesSpent, 0);
+  assert.equal(inactivePlan.utilitiesRemaining, 0);
+  assert.equal(inactivePlan.utilitiesOverage, 0);
+  assert.deepEqual(inactivePlan.utilitiesSpentItems, []);
+  assert.equal(inactivePlan.postedNonEssentialExpenses, 3200);
+  assert.equal(inactivePlan.moneyLeftToAllocate, 40000);
+
+  // 2. ACTIVE (utilities_budget = 6000) + Variable Bill precedence (NO double-counting!):
+  // Meralco & Water are unlinked Bills -> Utilities Spent (3200 + 800 = 4000)
+  // Internet is a variable bill in category Bills with explicit variable_bill_id -> Essential Variable Bill (2000), NOT Utilities!
+  const internetVarRule = {
+    id: 'r-net',
+    type: 'expense',
+    amount: 2000,
+    description: 'PLDT Fiber',
+    wallet_id: 'w1',
+    category_id: 'cat-bills',
+    categories: { name: 'Bills' },
+    frequency_type: 'monthly',
+    day_of_month: 15,
+    expense_class: 'essential',
+    is_variable_bill: true,
+    is_active: true,
+  };
+  const activePlan = computeBudgetPlan({
+    year: 2027,
+    month: 1,
+    monthExpenses: [
+      { id: 'e-meralco', wallet_id: 'w1', amount: 3200, description: 'Meralco', expense_date: '2027-01-10', categories: { name: 'Bills' } },
+      { id: 'e-water', wallet_id: 'w1', amount: 800, description: 'Maynilad', expense_date: '2027-01-12', categories: { name: 'Utilities' } },
+      { id: 'e-net', wallet_id: 'w1', amount: 2000, description: 'PLDT Fiber', expense_date: '2027-01-15', category_id: 'cat-bills', variable_bill_id: 'r-net', categories: { name: 'Bills' } },
+    ],
+    monthIncome,
+    recurring: [internetVarRule],
+    budgetSettings: { emergency_mode: 'percent', emergency_value: 20, grocery_budget: 0, utilities_budget: 6000 },
+    todayYmd: '2027-01-20',
+  });
+  assert.equal(activePlan.utilitiesBudgetActive, true);
+  assert.equal(activePlan.utilitiesBudget, 6000);
+  assert.equal(activePlan.effectiveUtilitiesBudget, 6000);
+  assert.equal(activePlan.utilitiesSpent, 4000);
+  assert.equal(activePlan.utilitiesRemaining, 2000);
+  assert.equal(activePlan.utilitiesOverage, 0);
+  assert.equal(activePlan.utilitiesSpentItems.length, 2);
+  assert.equal(activePlan.committedEssentials, 2000);
+  assert.equal(activePlan.postedNonEssentialExpenses, 0);
+  // moneyLeftToAllocate = 40000 - 2000 (PLDT) - 6000 (Utilities) = 32000; EF = 6400; Wants = 25600
+  assert.equal(activePlan.moneyLeftToAllocate, 32000);
+  assert.equal(activePlan.baseEmergencyAllocation, 6400);
+  assert.equal(activePlan.wantsAllowance, 25600);
+  // Verify emergencySourceBreakdown includes utilitiesBudget in fixedDeductions (zero centavo drift!)
+  const sumSourceEf = activePlan.emergencySourceBreakdown.reduce((s, r) => s + toCents(r.efAmount), 0);
+  assert.equal(sumSourceEf, toCents(activePlan.baseEmergencyAllocation));
+
+  // 3. Overage trimming Wants + 'utilities' income allocation/split activating Utilities even when base cap is 0:
+  const overAndDirectPlan = computeBudgetPlan({
+    year: 2027,
+    month: 1,
+    monthExpenses: [
+      { id: 'e-u1', wallet_id: 'w1', amount: 4500, description: 'Meralco Surge', expense_date: '2027-01-18', categories: { name: 'Bills' } },
+    ],
+    monthIncome: [
+      ...monthIncome,
+      { id: 'i-u-direct', wallet_id: 'w1', amount: 2000, description: 'Roommate Electric Share', income_date: '2027-01-05', budget_allocation: 'utilities' },
+      {
+        id: 'i-u-split',
+        wallet_id: 'w1',
+        amount: 3000,
+        description: 'Side Split',
+        income_date: '2027-01-08',
+        budget_allocation: 'split',
+        allocation_splits: { wants: 1500, utilities: 1500 },
+      },
+    ],
+    budgetSettings: { emergency_mode: 'percent', emergency_value: 20, grocery_budget: 0, utilities_budget: 0 },
+    todayYmd: '2027-01-20',
+  });
+  // utilities_budget = 0, extraUtilitiesIncome = 2000 + 1500 = 3500 -> utilitiesBudgetActive = true!
+  // spent = 4500 -> utilitiesRemaining = 0, utilitiesOverage = 1000 (cuts Wants!)
+  assert.equal(overAndDirectPlan.utilitiesBudgetActive, true);
+  assert.equal(overAndDirectPlan.extraUtilitiesIncome, 3500);
+  assert.equal(overAndDirectPlan.directUtilitiesItems.length, 2);
+  assert.equal(overAndDirectPlan.extraAllocationsTotal, 5000); // 2000 + 1500 + 1500
+  assert.equal(overAndDirectPlan.effectiveUtilitiesBudget, 3500);
+  assert.equal(overAndDirectPlan.utilitiesSpent, 4500);
+  assert.equal(overAndDirectPlan.utilitiesRemaining, 0);
+  assert.equal(overAndDirectPlan.utilitiesOverage, 1000);
+  // Base waterfall untouched: moneyLeft = 40000, EF = 8000, baseWants = 32000;
+  // wantsAllowance = 32000 + 1500 (split wants) - 1000 (utilities overage) = 32500
+  assert.equal(overAndDirectPlan.moneyLeftToAllocate, 40000);
+  assert.equal(overAndDirectPlan.emergencyAllocation, 8000);
+  assert.equal(overAndDirectPlan.wantsAllowance, 32500);
+  assert.ok(
+    overAndDirectPlan.wantsAllowanceBreakdown.some(
+      (b) => b.label === 'Utilities Overage' && b.amount === -1000,
+    ),
+  );
 });

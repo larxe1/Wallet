@@ -6,6 +6,17 @@ export const MIGRATION_REQUIRED_ERROR =
 export const V2_3_MIGRATION_REQUIRED_ERROR =
   'Run supabase/migrations/20261202_v2_3_windfall_splits_and_autosweep.sql in Supabase SQL Editor first.';
 
+export const V2_4_MIGRATION_REQUIRED_ERROR =
+  'Run supabase/migrations/20261206_v2_4_utilities_budget_and_bucket_transfers.sql in Supabase SQL Editor first.';
+
+export const LEDGER_START_YMD = `${String(LEDGER_START_YEAR).padStart(4, '0')}-${String(LEDGER_START_MONTH + 1).padStart(2, '0')}-01`;
+
+export function isOnOrAfterLedgerStart(dateStr) {
+  if (!dateStr) return false;
+  const d = String(dateStr).slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= LEDGER_START_YMD;
+}
+
 export const INCOME_ALLOCATIONS = [
   'exclude',
   'budget',
@@ -14,6 +25,7 @@ export const INCOME_ALLOCATIONS = [
   'sinking',
   'split',
   'grocery',
+  'utilities',
   'next_month',
 ];
 
@@ -57,7 +69,7 @@ export function fromCents(cents) {
 
 /**
  * Normalizes and clamps `allocation_splits` in integer centavos strictly in order
- * (wants, grocery, emergency, sinking, next_month) so allocated sum never exceeds totalAmountCents.
+ * (wants, grocery, utilities, emergency, sinking, next_month) so allocated sum never exceeds totalAmountCents.
  */
 export function normalizeAllocationSplits(splits, totalAmountCents) {
   const capCents = Math.max(0, Math.round(Number(totalAmountCents) || 0));
@@ -73,6 +85,7 @@ export function normalizeAllocationSplits(splits, totalAmountCents) {
 
   const wantsCents = take(raw.wants);
   const groceryCents = take(raw.grocery);
+  const utilitiesCents = take(raw.utilities);
   const emergencyCents = take(raw.emergency);
   const sinkingCents = take(raw.sinking);
   const nextMonthCents = take(raw.next_month ?? raw.nextMonth);
@@ -80,12 +93,18 @@ export function normalizeAllocationSplits(splits, totalAmountCents) {
   const sinkingFundId = rawFundId ? String(rawFundId) : null;
 
   const allocatedCents =
-    wantsCents + groceryCents + emergencyCents + sinkingCents + nextMonthCents;
+    wantsCents +
+    groceryCents +
+    utilitiesCents +
+    emergencyCents +
+    sinkingCents +
+    nextMonthCents;
   const unallocatedCents = Math.max(0, capCents - allocatedCents);
 
   return {
     wantsCents,
     groceryCents,
+    utilitiesCents,
     emergencyCents,
     sinkingCents,
     nextMonthCents,
@@ -94,6 +113,7 @@ export function normalizeAllocationSplits(splits, totalAmountCents) {
     unallocatedCents,
     wants: fromCents(wantsCents),
     grocery: fromCents(groceryCents),
+    utilities: fromCents(utilitiesCents),
     emergency: fromCents(emergencyCents),
     sinking: fromCents(sinkingCents),
     next_month: fromCents(nextMonthCents),
@@ -179,6 +199,7 @@ export const DEFAULT_BUDGET_SETTINGS = {
   emergency_target: 0,
   default_spillover_wants_pct: 50,
   grocery_budget: 8000,
+  utilities_budget: 0,
   updated_at: null,
 };
 
@@ -186,6 +207,14 @@ export function isGroceryCategory(categoryName) {
   if (!categoryName) return false;
   const normalized = String(categoryName).trim().toLowerCase();
   return normalized === 'grocery' || normalized === 'groceries';
+}
+
+const UTILITIES_CATEGORY_NAMES = new Set(['bills', 'bill', 'utilities', 'utility']);
+
+export function isUtilitiesCategory(categoryName) {
+  if (!categoryName) return false;
+  const normalized = String(categoryName).trim().toLowerCase();
+  return UTILITIES_CATEGORY_NAMES.has(normalized);
 }
 
 export function isLinkedRecurringExpense(exp) {
@@ -213,6 +242,14 @@ export function isGroceryBudgetExpense(exp, categoryName) {
   if (isLinkedRecurringExpense(exp)) return false;
   const resolvedCategory = categoryName ?? exp?.categories?.name ?? exp?.categoryName ?? null;
   return isGroceryCategory(resolvedCategory);
+}
+
+export function isUtilitiesBudgetExpense(exp, categoryName) {
+  if (!exp) return false;
+  if (isEmergencyFundExpense(exp)) return false;
+  if (isLinkedRecurringExpense(exp)) return false;
+  const resolvedCategory = categoryName ?? exp?.categories?.name ?? exp?.categoryName ?? null;
+  return isUtilitiesCategory(resolvedCategory);
 }
 
 export function isSchemaMissingError(err) {
@@ -598,6 +635,7 @@ export function computeBudgetPlan({
   budgetSettings = DEFAULT_BUDGET_SETTINGS,
   sinkingFunds = [],
   variableBillMonths = [],
+  bucketTransfers = [],
   todayYmd = todayLocalYmd(),
   visibleWalletIds = null,
 }) {
@@ -701,12 +739,104 @@ export function computeBudgetPlan({
     });
   }
 
+  // 0. Inter-bucket transfers (user-scoped, filtered to >= LEDGER_START_YMD)
+  let allTimeEfNetTransferCents = 0;
+  const allTimeSinkingTransferNetByFundCents = new Map();
+  let monthEfLockedFromPlanCents = 0;
+  let monthGroceryTransferNetCents = 0;
+  let monthUtilitiesTransferNetCents = 0;
+  let monthWantsTransferNetCents = 0;
+  let prevMonthGroceryTransferNetCents = 0;
+  let prevMonthUtilitiesTransferNetCents = 0;
+  const monthBucketTransferEntries = [];
+
+  (bucketTransfers || []).forEach((t, idx) => {
+    if (!t) return;
+    const rawDate = t.transfer_date ?? t.transferDate ?? '';
+    if (!isOnOrAfterLedgerStart(rawDate)) return;
+    const amountCents = Math.max(0, toCents(t.amount));
+    if (amountCents <= 0) return;
+
+    const date = String(rawDate).slice(0, 10);
+    const fromBucket = String(t.from_bucket ?? t.fromBucket ?? '').trim().toLowerCase();
+    const toBucket = String(t.to_bucket ?? t.toBucket ?? '').trim().toLowerCase();
+    const fromSinkingFundId = t.from_sinking_fund_id ?? t.fromSinkingFundId ?? null;
+    const toSinkingFundId = t.to_sinking_fund_id ?? t.toSinkingFundId ?? null;
+
+    // All-time cumulative transfers (EF & Sinking Funds)
+    if (toBucket === 'emergency') {
+      allTimeEfNetTransferCents += amountCents;
+    }
+    if (fromBucket === 'emergency') {
+      allTimeEfNetTransferCents -= amountCents;
+    }
+    if (toBucket === 'sinking' && toSinkingFundId) {
+      allTimeSinkingTransferNetByFundCents.set(
+        toSinkingFundId,
+        (allTimeSinkingTransferNetByFundCents.get(toSinkingFundId) || 0) + amountCents,
+      );
+    }
+    if (fromBucket === 'sinking' && fromSinkingFundId) {
+      allTimeSinkingTransferNetByFundCents.set(
+        fromSinkingFundId,
+        (allTimeSinkingTransferNetByFundCents.get(fromSinkingFundId) || 0) - amountCents,
+      );
+    }
+
+    // Viewed-month transfers
+    if (date >= monthStart && date <= monthEnd) {
+      if (fromBucket === 'monthly_ef_plan' && toBucket === 'emergency') {
+        monthEfLockedFromPlanCents += amountCents;
+      }
+      if (toBucket === 'grocery') monthGroceryTransferNetCents += amountCents;
+      if (fromBucket === 'grocery') monthGroceryTransferNetCents -= amountCents;
+      if (toBucket === 'utilities') monthUtilitiesTransferNetCents += amountCents;
+      if (fromBucket === 'utilities') monthUtilitiesTransferNetCents -= amountCents;
+      if (toBucket === 'wants') monthWantsTransferNetCents += amountCents;
+      if (fromBucket === 'wants') monthWantsTransferNetCents -= amountCents;
+
+      monthBucketTransferEntries.push({
+        ...t,
+        transfer_date: date,
+        from_bucket: fromBucket,
+        to_bucket: toBucket,
+        from_sinking_fund_id: fromSinkingFundId,
+        to_sinking_fund_id: toSinkingFundId,
+        amount: fromCents(amountCents),
+        _date: date,
+        _createdAt: String(t.created_at ?? t.createdAt ?? ''),
+        _idx: idx,
+      });
+    }
+
+    // Prior-month transfers (for month-end auto-sweep accuracy)
+    if (date >= prevMonthStart && date <= prevMonthEnd) {
+      if (toBucket === 'grocery') prevMonthGroceryTransferNetCents += amountCents;
+      if (fromBucket === 'grocery') prevMonthGroceryTransferNetCents -= amountCents;
+      if (toBucket === 'utilities') prevMonthUtilitiesTransferNetCents += amountCents;
+      if (fromBucket === 'utilities') prevMonthUtilitiesTransferNetCents -= amountCents;
+    }
+  });
+
+  const monthBucketTransfers = monthBucketTransferEntries
+    .sort((a, b) => {
+      if (b._date !== a._date) return b._date.localeCompare(a._date);
+      if (b._createdAt !== a._createdAt) return b._createdAt.localeCompare(a._createdAt);
+      return b._idx - a._idx;
+    })
+    .map(({ _date, _createdAt, _idx, ...row }) => row);
+
+  const monthEfTransferItems = monthBucketTransfers.filter(
+    (t) => t.from_bucket === 'emergency' || t.to_bucket === 'emergency',
+  );
+
   // 1. Partition month income by allocation
-  // ('exclude' | 'budget' | 'wants' | 'emergency' | 'sinking' | 'split' | 'grocery' | 'next_month')
+  // ('exclude' | 'budget' | 'wants' | 'emergency' | 'sinking' | 'split' | 'grocery' | 'utilities' | 'next_month')
   let postedIncomeCents = 0;
   let otherCashTotalCents = 0;
   let extraWantsIncomeCents = 0;
   let extraGroceryIncomeCents = 0;
+  let extraUtilitiesIncomeCents = 0;
   let monthDirectEmergencyIncomeCents = 0;
   let monthDirectSinkingIncomeCents = 0;
   let savedForNextMonthCents = 0;
@@ -714,6 +844,7 @@ export function computeBudgetPlan({
   const otherCashItems = [];
   const directWantsItems = [];
   const directGroceryItems = [];
+  const directUtilitiesItems = [];
   const extraAllocationItems = [];
 
   for (const inc of scopedIncome) {
@@ -743,6 +874,10 @@ export function computeBudgetPlan({
       extraGroceryIncomeCents += amountCents;
       directGroceryItems.push({ id, label, amount, kind: 'direct', date });
       extraAllocationItems.push({ id, label, amount, target: 'grocery', date });
+    } else if (alloc === 'utilities') {
+      extraUtilitiesIncomeCents += amountCents;
+      directUtilitiesItems.push({ id, label, amount, kind: 'direct', date });
+      extraAllocationItems.push({ id, label, amount, target: 'utilities', date });
     } else if (alloc === 'emergency') {
       monthDirectEmergencyIncomeCents += amountCents;
       extraAllocationItems.push({ id, label, amount, target: 'emergency', date });
@@ -768,6 +903,12 @@ export function computeBudgetPlan({
         extraGroceryIncomeCents += split.groceryCents;
         directGroceryItems.push({ id, label, amount: amt, kind: 'direct', date });
         extraAllocationItems.push({ id, label, amount: amt, target: 'grocery', date });
+      }
+      if (split.utilitiesCents > 0) {
+        const amt = fromCents(split.utilitiesCents);
+        extraUtilitiesIncomeCents += split.utilitiesCents;
+        directUtilitiesItems.push({ id, label, amount: amt, kind: 'direct', date });
+        extraAllocationItems.push({ id, label, amount: amt, target: 'utilities', date });
       }
       if (split.emergencyCents > 0) {
         const amt = fromCents(split.emergencyCents);
@@ -797,6 +938,7 @@ export function computeBudgetPlan({
   const extraAllocationsTotalCents =
     extraWantsIncomeCents +
     extraGroceryIncomeCents +
+    extraUtilitiesIncomeCents +
     monthDirectEmergencyIncomeCents +
     monthDirectSinkingIncomeCents +
     savedForNextMonthCents;
@@ -805,6 +947,7 @@ export function computeBudgetPlan({
   const allTimeDirectSinkingByFundCents = new Map();
   let priorMonthCarryoverCents = 0;
   let prevDirectGroceryIncomeCents = 0;
+  let prevDirectUtilitiesIncomeCents = 0;
 
   for (const inc of scopedAllIncome) {
     const amountCents = toCents(inc.amount);
@@ -828,6 +971,10 @@ export function computeBudgetPlan({
       if (isPrevMonth) {
         prevDirectGroceryIncomeCents += amountCents;
       }
+    } else if (alloc === 'utilities') {
+      if (isPrevMonth) {
+        prevDirectUtilitiesIncomeCents += amountCents;
+      }
     } else if (alloc === 'split') {
       const split = normalizeAllocationSplits(
         inc.allocation_splits ?? inc.allocationSplits,
@@ -846,6 +993,9 @@ export function computeBudgetPlan({
       }
       if (isPrevMonth && split.groceryCents > 0) {
         prevDirectGroceryIncomeCents += split.groceryCents;
+      }
+      if (isPrevMonth && split.utilitiesCents > 0) {
+        prevDirectUtilitiesIncomeCents += split.utilitiesCents;
       }
     }
   }
@@ -902,8 +1052,34 @@ export function computeBudgetPlan({
   const plannedIncomeCents =
     postedIncomeCents + unpostedRecurringIncomeCents + priorMonthCarryoverCents;
 
-  // 2. Variable Bills (unified explicit + unique-category matching)
+  // 2. Variable Bills (unified explicit + unique-category matching) & Budget Caps
   const settings = { ...DEFAULT_BUDGET_SETTINGS, ...(budgetSettings || {}) };
+  const rawGrocerySetting =
+    settings.grocery_budget !== undefined &&
+    settings.grocery_budget !== null &&
+    settings.grocery_budget !== ''
+      ? Number(settings.grocery_budget)
+      : DEFAULT_BUDGET_SETTINGS.grocery_budget;
+  const safeGroceryBudget = Number.isFinite(rawGrocerySetting)
+    ? Math.max(0, rawGrocerySetting)
+    : DEFAULT_BUDGET_SETTINGS.grocery_budget;
+  const groceryBudgetCents = toCents(safeGroceryBudget);
+
+  const rawUtilitiesSetting =
+    settings.utilities_budget !== undefined &&
+    settings.utilities_budget !== null &&
+    settings.utilities_budget !== ''
+      ? Number(settings.utilities_budget)
+      : DEFAULT_BUDGET_SETTINGS.utilities_budget;
+  const safeUtilitiesBudget = Number.isFinite(rawUtilitiesSetting)
+    ? Math.max(0, rawUtilitiesSetting)
+    : DEFAULT_BUDGET_SETTINGS.utilities_budget;
+  const utilitiesBudgetCents = toCents(safeUtilitiesBudget);
+
+  const utilitiesBudgetActive =
+    utilitiesBudgetCents > 0 ||
+    extraUtilitiesIncomeCents > 0 ||
+    monthUtilitiesTransferNetCents > 0;
   const variableBillMap = new Map();
   const prevVariableBillMap = new Map();
   for (const vbm of variableBillMonths || []) {
@@ -1063,6 +1239,8 @@ export function computeBudgetPlan({
   let postedEssentialExpensesCents = 0;
   let postedNonEssentialExpensesCents = 0;
   let grocerySpentCents = 0;
+  let utilitiesSpentCents = 0;
+  const utilitiesSpentItems = [];
   let wantsSpentTodayCents = 0;
   let wantsSpentThisWeekCents = 0;
   let wantsSpentFromWeekStartOnwardCents = 0;
@@ -1082,6 +1260,15 @@ export function computeBudgetPlan({
     if (isGroceryBudgetExpense(exp, catName)) {
       grocerySpentCents += amountCents;
       groceryBreakdown.push({
+        label,
+        amount,
+        kind: 'posted',
+        date: String(exp.expense_date || '').slice(0, 10),
+      });
+    } else if (utilitiesBudgetActive && isUtilitiesBudgetExpense(exp, catName)) {
+      utilitiesSpentCents += amountCents;
+      utilitiesSpentItems.push({
+        id: exp.id ?? null,
         label,
         amount,
         kind: 'posted',
@@ -1136,7 +1323,8 @@ export function computeBudgetPlan({
       const targetCents = Math.max(0, toCents(fund.target_amount));
       const savedCents = Math.max(0, toCents(fund.saved_amount));
       const directAddedCents = allTimeDirectSinkingByFundCents.get(fund.id) || 0;
-      const effectiveSavedCents = savedCents + directAddedCents;
+      const transferNetCents = allTimeSinkingTransferNetByFundCents.get(fund.id) || 0;
+      const effectiveSavedCents = savedCents + directAddedCents + transferNetCents;
       const remainingCents = Math.max(0, targetCents - effectiveSavedCents);
       const targetParsed = parseYmd(fund.target_date);
       const monthsRemaining = targetParsed
@@ -1150,6 +1338,7 @@ export function computeBudgetPlan({
       return {
         fund,
         directAdded: fromCents(directAddedCents),
+        transferNet: fromCents(transferNetCents),
         effectiveSaved: fromCents(effectiveSavedCents),
         remainingAmount: fromCents(remainingCents),
         monthsRemaining,
@@ -1168,25 +1357,29 @@ export function computeBudgetPlan({
     fundId: c.fund.id,
   }));
 
-  // 5. Grocery Budget (base deducted BEFORE Left to Allocate; extra grocery windfall raises effective cap only)
-  const rawGrocerySetting =
-    settings.grocery_budget !== undefined &&
-    settings.grocery_budget !== null &&
-    settings.grocery_budget !== ''
-      ? Number(settings.grocery_budget)
-      : DEFAULT_BUDGET_SETTINGS.grocery_budget;
-  const safeGroceryBudget = Number.isFinite(rawGrocerySetting)
-    ? Math.max(0, rawGrocerySetting)
-    : DEFAULT_BUDGET_SETTINGS.grocery_budget;
-  const groceryBudgetCents = toCents(safeGroceryBudget);
-  const effectiveGroceryBudgetCents = groceryBudgetCents + extraGroceryIncomeCents;
+  // 5. Grocery & Utilities Budgets (base deducted BEFORE Left to Allocate; extra windfalls & transfers adjust effective cap)
+  const effectiveGroceryBudgetCents = Math.max(
+    0,
+    groceryBudgetCents + extraGroceryIncomeCents + monthGroceryTransferNetCents,
+  );
   const groceryRemainingCents = effectiveGroceryBudgetCents - grocerySpentCents;
   const groceryOverageCents = Math.max(0, grocerySpentCents - effectiveGroceryBudgetCents);
 
-  // 5b. Unified Month-End Auto-Sweep (Grocery + Unsettled Variable Bills from prevMonth -> Wants & EF)
+  const effectiveUtilitiesBudgetCents = utilitiesBudgetActive
+    ? Math.max(0, utilitiesBudgetCents + extraUtilitiesIncomeCents + monthUtilitiesTransferNetCents)
+    : 0;
+  const utilitiesRemainingCents = utilitiesBudgetActive
+    ? Math.max(0, effectiveUtilitiesBudgetCents - utilitiesSpentCents)
+    : 0;
+  const utilitiesOverageCents = utilitiesBudgetActive
+    ? Math.max(0, utilitiesSpentCents - effectiveUtilitiesBudgetCents)
+    : 0;
+
+  // 5b. Unified Month-End Auto-Sweep (Grocery + Utilities + Unsettled Variable Bills from prevMonth -> Wants & EF)
   let priorMonthAutoSweepToWantsCents = 0;
   let priorMonthAutoSweepToEmergencyCents = 0;
   let prevGroceryLeftoverCents = 0;
+  let prevUtilitiesLeftoverCents = 0;
   let prevBillsLeftoverCents = 0;
   const autoSweepItems = [];
 
@@ -1249,8 +1442,23 @@ export function computeBudgetPlan({
       });
     }
 
-    const prevGroceryCapCents = groceryBudgetCents + prevDirectGroceryIncomeCents;
+    const prevGroceryCapCents = Math.max(
+      0,
+      groceryBudgetCents + prevDirectGroceryIncomeCents + prevMonthGroceryTransferNetCents,
+    );
+    const prevUtilitiesBudgetActive =
+      utilitiesBudgetCents > 0 ||
+      prevDirectUtilitiesIncomeCents > 0 ||
+      prevMonthUtilitiesTransferNetCents > 0;
+    const prevEffectiveUtilitiesBudgetCents = prevUtilitiesBudgetActive
+      ? Math.max(
+          0,
+          utilitiesBudgetCents + prevDirectUtilitiesIncomeCents + prevMonthUtilitiesTransferNetCents,
+        )
+      : 0;
+
     let prevGrocerySpentCents = 0;
+    let prevUtilitiesSpentCents = 0;
     for (const exp of prevScopedExpenses) {
       if (isEmergencyFundExpense(exp)) continue;
       if (
@@ -1263,6 +1471,8 @@ export function computeBudgetPlan({
       const catName = exp.categories?.name ?? exp.categoryName ?? null;
       if (isGroceryBudgetExpense(exp, catName)) {
         prevGrocerySpentCents += toCents(exp.amount);
+      } else if (prevUtilitiesBudgetActive && isUtilitiesBudgetExpense(exp, catName)) {
+        prevUtilitiesSpentCents += toCents(exp.amount);
       }
     }
 
@@ -1280,6 +1490,27 @@ export function computeBudgetPlan({
         kind: 'grocery',
       });
     }
+
+    if (prevUtilitiesBudgetActive) {
+      prevUtilitiesLeftoverCents = Math.max(
+        0,
+        prevEffectiveUtilitiesBudgetCents - prevUtilitiesSpentCents,
+      );
+      if (prevUtilitiesLeftoverCents > 0) {
+        const toWantsCents = Math.round(prevUtilitiesLeftoverCents * (defaultWantsPct / 100));
+        const toEmergencyCents = prevUtilitiesLeftoverCents - toWantsCents;
+        priorMonthAutoSweepToWantsCents += toWantsCents;
+        priorMonthAutoSweepToEmergencyCents += toEmergencyCents;
+        autoSweepItems.push({
+          label: `Unspent Utilities (${prevMonthLabel})`,
+          leftover: fromCents(prevUtilitiesLeftoverCents),
+          toWants: fromCents(toWantsCents),
+          toEmergency: fromCents(toEmergencyCents),
+          kind: 'utilities',
+        });
+      }
+    }
+
     autoSweepItems.push(...prevBillSweepItems);
   }
 
@@ -1290,13 +1521,18 @@ export function computeBudgetPlan({
     toWants: fromCents(priorMonthAutoSweepToWantsCents),
     toEmergency: fromCents(priorMonthAutoSweepToEmergencyCents),
     groceryLeftover: fromCents(prevGroceryLeftoverCents),
+    utilitiesLeftover: fromCents(prevUtilitiesLeftoverCents),
     billsLeftover: fromCents(prevBillsLeftoverCents),
     items: autoSweepItems,
   };
 
   // 6. Left to Allocate -> Emergency Fund -> Wants (exact integer centavo reconciliation)
   const moneyLeftToAllocateCents =
-    plannedIncomeCents - committedEssentialsCents - sinkingFundMonthlyCents - groceryBudgetCents;
+    plannedIncomeCents -
+    committedEssentialsCents -
+    sinkingFundMonthlyCents -
+    groceryBudgetCents -
+    utilitiesBudgetCents;
   const baseAllocatablePoolCents =
     moneyLeftToAllocateCents - essentialVariableBillsLeftoverCents;
   const positiveBasePoolCents = Math.max(0, baseAllocatablePoolCents);
@@ -1328,6 +1564,7 @@ export function computeBudgetPlan({
     committedEssentialsCents +
     sinkingFundMonthlyCents +
     groceryBudgetCents +
+    utilitiesBudgetCents +
     essentialVariableBillsLeftoverCents;
   let remainingDeductionsCents = Math.max(0, fixedDeductionsCents);
   let cumAllocCents = 0;
@@ -1379,10 +1616,18 @@ export function computeBudgetPlan({
     baseEmergencyAllocationCents +
     totalSpilloverToEmergencyCents +
     priorMonthAutoSweepToEmergencyCents;
-  const effectiveEmergencyBalanceCents =
+  const settledEmergencyBalanceCents =
     toCents(settings.emergency_current_balance) +
-    allTimeDirectEmergencyIncomeCents -
+    allTimeDirectEmergencyIncomeCents +
+    allTimeEfNetTransferCents -
     allTimeEmergencyFundSpentCents;
+  const effectiveEmergencyBalanceCents = settledEmergencyBalanceCents;
+  const monthEmergencyPlanRemainingCents = Math.max(
+    0,
+    emergencyAllocationCents - monthEfLockedFromPlanCents,
+  );
+  const projectedEmergencyBalanceCents =
+    settledEmergencyBalanceCents + monthEmergencyPlanRemainingCents;
 
   const emergencyBreakdown = [];
   if (baseEmergencyAllocationCents > 0) {
@@ -1423,8 +1668,10 @@ export function computeBudgetPlan({
     totalSpilloverToWantsCents +
     priorMonthAutoSweepToWantsCents -
     totalVariableBillOveragesCents -
-    groceryOverageCents +
-    extraWantsIncomeCents;
+    groceryOverageCents -
+    utilitiesOverageCents +
+    extraWantsIncomeCents +
+    monthWantsTransferNetCents;
 
   const wantsAllowanceBreakdown = [
     { label: 'Remaining Budget Pool', amount: fromCents(baseWantsFromBudgetCents), kind: 'base' },
@@ -1462,6 +1709,20 @@ export function computeBudgetPlan({
       label: 'Grocery Overage',
       amount: -fromCents(groceryOverageCents),
       kind: 'overage',
+    });
+  }
+  if (utilitiesOverageCents > 0) {
+    wantsAllowanceBreakdown.push({
+      label: 'Utilities Overage',
+      amount: -fromCents(utilitiesOverageCents),
+      kind: 'overage',
+    });
+  }
+  if (monthWantsTransferNetCents !== 0) {
+    wantsAllowanceBreakdown.push({
+      label: monthWantsTransferNetCents > 0 ? 'Bucket Transfers In' : 'Bucket Transfers Out',
+      amount: fromCents(monthWantsTransferNetCents),
+      kind: 'transfer',
     });
   }
 
@@ -1569,15 +1830,27 @@ export function computeBudgetPlan({
     extraWantsIncome: fromCents(extraWantsIncomeCents),
     extraGroceryIncome: fromCents(extraGroceryIncomeCents),
     directGroceryItems,
+    extraUtilitiesIncome: fromCents(extraUtilitiesIncomeCents),
+    directUtilitiesItems,
     monthDirectEmergencyIncome: fromCents(monthDirectEmergencyIncomeCents),
     monthDirectSinkingIncome: fromCents(monthDirectSinkingIncomeCents),
     extraAllocationsTotal: fromCents(extraAllocationsTotalCents),
     extraAllocationItems,
     allTimeDirectEmergencyIncome: fromCents(allTimeDirectEmergencyIncomeCents),
+    allTimeEfNetTransfer: fromCents(allTimeEfNetTransferCents),
+    monthEfLockedFromPlan: fromCents(monthEfLockedFromPlanCents),
+    monthEmergencyPlanRemaining: fromCents(monthEmergencyPlanRemainingCents),
+    monthEfTransferItems,
+    monthBucketTransfers,
+    monthGroceryTransferNet: fromCents(monthGroceryTransferNetCents),
+    monthUtilitiesTransferNet: fromCents(monthUtilitiesTransferNetCents),
+    monthWantsTransferNet: fromCents(monthWantsTransferNetCents),
     monthEmergencyFundSpent: fromCents(monthEmergencyFundSpentCents),
     allTimeEmergencyFundSpent: fromCents(allTimeEmergencyFundSpentCents),
     emergencyFundSpentItems,
+    settledEmergencyBalance: fromCents(settledEmergencyBalanceCents),
     effectiveEmergencyBalance: fromCents(effectiveEmergencyBalanceCents),
+    projectedEmergencyBalance: fromCents(projectedEmergencyBalanceCents),
     committedEssentials: fromCents(committedEssentialsCents),
     essentialRecurringUnposted: fromCents(essentialRecurringUnpostedCents),
     essentialVariableBillsReserved: fromCents(essentialVariableBillsReservedCents),
@@ -1590,6 +1863,13 @@ export function computeBudgetPlan({
     groceryRemaining: fromCents(groceryRemainingCents),
     groceryOverage: fromCents(groceryOverageCents),
     groceryBreakdown,
+    utilitiesBudget: fromCents(utilitiesBudgetCents),
+    utilitiesBudgetActive,
+    effectiveUtilitiesBudget: fromCents(effectiveUtilitiesBudgetCents),
+    utilitiesSpent: fromCents(utilitiesSpentCents),
+    utilitiesRemaining: fromCents(utilitiesRemainingCents),
+    utilitiesOverage: fromCents(utilitiesOverageCents),
+    utilitiesSpentItems,
     moneyLeftToAllocate: fromCents(moneyLeftToAllocateCents),
     baseEmergencyAllocation: fromCents(baseEmergencyAllocationCents),
     emergencyAllocation: fromCents(emergencyAllocationCents),
@@ -1623,7 +1903,11 @@ export function computeBudgetPlan({
     totalVariableBillOverages: fromCents(totalVariableBillOveragesCents),
     priorMonthAutoSweep,
     flexiblePendingItems,
-    budgetSettings: { ...settings, grocery_budget: fromCents(groceryBudgetCents) },
+    budgetSettings: {
+      ...settings,
+      grocery_budget: fromCents(groceryBudgetCents),
+      utilities_budget: fromCents(utilitiesBudgetCents),
+    },
     incomeBreakdown: cleanIncomeBreakdown,
     essentialBreakdown,
     sinkingBreakdown,

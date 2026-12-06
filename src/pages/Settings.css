@@ -402,6 +402,44 @@
   color: var(--accent-danger, #F06478);
 }
 
+/* AI Finance Export */
+.set-ai-export-body {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.set-ai-export-copy {
+  flex: 1 1 280px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.set-ai-export-copy h3 {
+  margin: 0;
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: var(--text-primary, #eef6f1);
+}
+
+.set-ai-export-copy p {
+  margin: 0;
+  font-size: 0.84rem;
+  line-height: 1.45;
+  color: var(--text-secondary, #9bb8a9);
+}
+
+.set-ai-export-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
 @media (max-width: 960px) {
   .set-grid {
     grid-template-columns: 1fr;

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Sparkles,
   ShieldCheck,
@@ -15,9 +15,12 @@ import {
   ArrowUpCircle,
   CheckCircle2,
   RotateCcw,
+  ArrowLeftRight,
+  Lock,
 } from 'lucide-react';
 import { formatCurrency, formatDate } from '../utils/format';
 import { formatYmd, todayLocalYmd } from '../utils/budgetMath';
+import BucketTransferModal, { BUCKET_LABELS } from './BucketTransferModal';
 import './BudgetPlanPanel.css';
 
 function defaultDateForViewedMonth(year, month1Based) {
@@ -74,6 +77,7 @@ const EMPTY_FUND_FORM = {
 export default function BudgetPlanPanel({
   plan,
   budgetSettings,
+  bucketTransfers = [],
   schemaMigrationRequired = false,
   isPrivacyMode = false,
   saving = false,
@@ -84,6 +88,8 @@ export default function BudgetPlanPanel({
   onToggleVariableBillSettled,
   onLogFlexibleRecurring,
   onAssignIncome,
+  onAddBucketTransfer,
+  onDeleteBucketTransfer,
 }) {
   const [editingEmergency, setEditingEmergency] = useState(false);
   const [emergencyDraft, setEmergencyDraft] = useState({
@@ -93,6 +99,7 @@ export default function BudgetPlanPanel({
     emergency_target: String(budgetSettings?.emergency_target ?? 0),
     default_spillover_wants_pct: String(budgetSettings?.default_spillover_wants_pct ?? 50),
     grocery_budget: String(budgetSettings?.grocery_budget ?? 8000),
+    utilities_budget: String(budgetSettings?.utilities_budget ?? 0),
   });
 
   const [fundFormOpen, setFundFormOpen] = useState(false);
@@ -104,11 +111,110 @@ export default function BudgetPlanPanel({
   const [confirmFlexId, setConfirmFlexId] = useState(null);
   const [flexAmount, setFlexAmount] = useState('');
   const [flexDate, setFlexDate] = useState(todayLocalYmd());
-  const [activePopoverKey, setActivePopoverKey] = useState(null);
+
+  const [hoveredPopoverKey, setHoveredPopoverKey] = useState(null);
+  const [pinnedPopoverKey, setPinnedPopoverKey] = useState(null);
+  const [flippedPopoverKeys, setFlippedPopoverKeys] = useState(() => ({}));
+  const closeTimerRef = useRef(null);
+  const triggerRefs = useRef({});
+
+  const [transferModalOpen, setTransferModalOpen] = useState(false);
+  const [transferInitialFrom, setTransferInitialFrom] = useState('emergency');
+  const [transferInitialTo, setTransferInitialTo] = useState('wants');
+
+  const clearCloseTimer = () => {
+    if (closeTimerRef.current) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => () => clearCloseTimer(), []);
+
+  useEffect(() => {
+    if (!pinnedPopoverKey && !hoveredPopoverKey) return undefined;
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        clearCloseTimer();
+        setPinnedPopoverKey(null);
+        setHoveredPopoverKey(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [pinnedPopoverKey, hoveredPopoverKey]);
+
+  useEffect(() => {
+    if (!pinnedPopoverKey) return undefined;
+    const handleOutsideClick = (event) => {
+      const container = triggerRefs.current[pinnedPopoverKey];
+      if (container && !container.contains(event.target)) {
+        setPinnedPopoverKey(null);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, [pinnedPopoverKey]);
 
   if (!plan) return null;
 
   const fmt = (val) => formatCurrency(val, { masked: isPrivacyMode });
+
+  const shouldFlipUp = (keyId, defaultFlipUp = false) => {
+    if (defaultFlipUp) return true;
+    const el = triggerRefs.current[keyId];
+    if (!el || typeof window === 'undefined') return false;
+    const rect = el.getBoundingClientRect();
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const spaceAbove = rect.top;
+    return spaceBelow < 280 && spaceAbove > spaceBelow;
+  };
+
+  const openHoverPopover = (keyId, defaultFlipUp = false) => {
+    clearCloseTimer();
+    const nextFlip = shouldFlipUp(keyId, defaultFlipUp);
+    setFlippedPopoverKeys((prev) =>
+      prev[keyId] === nextFlip ? prev : { ...prev, [keyId]: nextFlip },
+    );
+    setHoveredPopoverKey(keyId);
+  };
+
+  const scheduleCloseHoverPopover = (keyId) => {
+    clearCloseTimer();
+    closeTimerRef.current = setTimeout(() => {
+      setHoveredPopoverKey((prev) => (prev === keyId ? null : prev));
+    }, 160);
+  };
+
+  const togglePinnedPopover = (keyId, defaultFlipUp = false) => {
+    clearCloseTimer();
+    const nextFlip = shouldFlipUp(keyId, defaultFlipUp);
+    setFlippedPopoverKeys((prev) =>
+      prev[keyId] === nextFlip ? prev : { ...prev, [keyId]: nextFlip },
+    );
+    setPinnedPopoverKey((prev) => (prev === keyId ? null : keyId));
+  };
+
+  const getPopoverHandlers = (keyId, hasItems, defaultFlipUp = false) => {
+    if (!hasItems) return {};
+    return {
+      onMouseEnter: () => openHoverPopover(keyId, defaultFlipUp),
+      onMouseLeave: () => scheduleCloseHoverPopover(keyId),
+      onFocus: () => openHoverPopover(keyId, defaultFlipUp),
+      onBlur: (e) => {
+        if (!e.currentTarget.contains(e.relatedTarget)) {
+          scheduleCloseHoverPopover(keyId);
+        }
+      },
+      onClick: () => togglePinnedPopover(keyId, defaultFlipUp),
+      onKeyDown: (e) => {
+        if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+          e.preventDefault();
+          togglePinnedPopover(keyId, defaultFlipUp);
+        }
+      },
+    };
+  };
 
   const renderBudgetRow = ({
     keyId,
@@ -123,11 +229,13 @@ export default function BudgetPlanPanel({
     secondaryTitle,
     secondaryItems = [],
     customPopover = null,
+    defaultFlipUp = false,
   }) => {
     const hasPrimary = Array.isArray(items) && items.length > 0;
     const hasSecondary = Array.isArray(secondaryItems) && secondaryItems.length > 0;
     const hasItems = Boolean(customPopover) || hasPrimary || hasSecondary;
-    const isOpen = activePopoverKey === keyId && hasItems;
+    const isOpen = hasItems && (pinnedPopoverKey === keyId || hoveredPopoverKey === keyId);
+    const isFlippedUp = Boolean(flippedPopoverKeys[keyId] || defaultFlipUp);
 
     const formatPopoverAmt = (amt) => {
       const n = Number(amt) || 0;
@@ -137,17 +245,16 @@ export default function BudgetPlanPanel({
     return (
       <div
         key={keyId}
-        className={`bp-wf-row ${rowClass} ${hasItems ? 'bp-wf-row--interactive' : ''}`}
+        ref={(node) => {
+          if (node) triggerRefs.current[keyId] = node;
+          else delete triggerRefs.current[keyId];
+        }}
+        className={`bp-wf-row ${rowClass} ${hasItems ? 'bp-wf-row--interactive' : ''} ${
+          isOpen ? 'is-popover-open' : ''
+        }`.trim()}
         tabIndex={hasItems ? 0 : undefined}
-        onMouseEnter={hasItems ? () => setActivePopoverKey(keyId) : undefined}
-        onMouseLeave={hasItems ? () => setActivePopoverKey((prev) => (prev === keyId ? null : prev)) : undefined}
-        onFocus={hasItems ? () => setActivePopoverKey(keyId) : undefined}
-        onBlur={hasItems ? () => setActivePopoverKey((prev) => (prev === keyId ? null : prev)) : undefined}
-        onClick={
-          hasItems
-            ? () => setActivePopoverKey((prev) => (prev === keyId ? null : keyId))
-            : undefined
-        }
+        aria-expanded={hasItems ? isOpen : undefined}
+        {...getPopoverHandlers(keyId, hasItems, defaultFlipUp)}
       >
         <div className="bp-wf-label">
           <span>{label}</span>
@@ -156,51 +263,60 @@ export default function BudgetPlanPanel({
         <span className={`bp-wf-val tabular-nums ${valueClass}`}>{value}</span>
 
         {isOpen && (
-          <div className="bp-wf-popover" role="tooltip">
-            {customPopover ? (
-              customPopover
-            ) : (
-              <>
-                {hasPrimary && (
-                  <>
-                    <div className="bp-wf-popover-title">{popoverTitle || label}</div>
-                    <ul className="bp-wf-popover-list">
-                      {items.map((item, idx) => (
-                        <li key={`${keyId}-${idx}`} className="bp-wf-popover-item">
-                          <span className="bp-wf-popover-name">{item.label}</span>
-                          <span
-                            className={`bp-wf-popover-amt tabular-nums ${
-                              Number(item.amount) < 0 ? 'is-danger' : ''
-                            }`}
-                          >
-                            {formatPopoverAmt(item.amount)}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  </>
-                )}
-                {hasSecondary && (
-                  <div className={hasPrimary ? 'bp-wf-popover-section' : ''}>
-                    <div className="bp-wf-popover-title">{secondaryTitle || 'Summary'}</div>
-                    <ul className="bp-wf-popover-list">
-                      {secondaryItems.map((item, idx) => (
-                        <li key={`${keyId}-sec-${idx}`} className="bp-wf-popover-item">
-                          <span className="bp-wf-popover-name">{item.label}</span>
-                          <span
-                            className={`bp-wf-popover-amt tabular-nums ${
-                              Number(item.amount) < 0 ? 'is-danger' : ''
-                            }`}
-                          >
-                            {formatPopoverAmt(item.amount)}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-              </>
-            )}
+          <div
+            className={`bp-wf-popover ${isFlippedUp ? 'bp-wf-popover--up' : ''}`.trim()}
+            role="region"
+            aria-label={popoverTitle || label}
+            onMouseEnter={() => openHoverPopover(keyId, defaultFlipUp)}
+            onMouseLeave={() => scheduleCloseHoverPopover(keyId)}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bp-wf-popover-scroll">
+              {customPopover ? (
+                customPopover
+              ) : (
+                <>
+                  {hasPrimary && (
+                    <>
+                      <div className="bp-wf-popover-title">{popoverTitle || label}</div>
+                      <ul className="bp-wf-popover-list">
+                        {items.map((item, idx) => (
+                          <li key={`${keyId}-${idx}`} className="bp-wf-popover-item">
+                            <span className="bp-wf-popover-name">{item.label}</span>
+                            <span
+                              className={`bp-wf-popover-amt tabular-nums ${
+                                Number(item.amount) < 0 ? 'is-danger' : ''
+                              }`}
+                            >
+                              {formatPopoverAmt(item.amount)}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </>
+                  )}
+                  {hasSecondary && (
+                    <div className={hasPrimary ? 'bp-wf-popover-section' : ''}>
+                      <div className="bp-wf-popover-title">{secondaryTitle || 'Summary'}</div>
+                      <ul className="bp-wf-popover-list">
+                        {secondaryItems.map((item, idx) => (
+                          <li key={`${keyId}-sec-${idx}`} className="bp-wf-popover-item">
+                            <span className="bp-wf-popover-name">{item.label}</span>
+                            <span
+                              className={`bp-wf-popover-amt tabular-nums ${
+                                Number(item.amount) < 0 ? 'is-danger' : ''
+                              }`}
+                            >
+                              {formatPopoverAmt(item.amount)}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
           </div>
         )}
       </div>
@@ -215,6 +331,7 @@ export default function BudgetPlanPanel({
       emergency_target: String(budgetSettings?.emergency_target ?? 0),
       default_spillover_wants_pct: String(budgetSettings?.default_spillover_wants_pct ?? 50),
       grocery_budget: String(budgetSettings?.grocery_budget ?? 8000),
+      utilities_budget: String(budgetSettings?.utilities_budget ?? 0),
     });
     setEditingEmergency((prev) => !prev);
   };
@@ -232,6 +349,11 @@ export default function BudgetPlanPanel({
       rawGrocery !== '' && rawGrocery != null && Number.isFinite(Number(rawGrocery))
         ? Math.max(0, Number(rawGrocery))
         : 8000;
+    const rawUtilities = emergencyDraft.utilities_budget;
+    const parsedUtilities =
+      rawUtilities !== '' && rawUtilities != null && Number.isFinite(Number(rawUtilities))
+        ? Math.max(0, Number(rawUtilities))
+        : 0;
     const res = await onSaveBudgetSettings({
       emergency_mode: emergencyDraft.emergency_mode,
       emergency_value: Math.max(0, Number(emergencyDraft.emergency_value) || 0),
@@ -242,6 +364,7 @@ export default function BudgetPlanPanel({
       emergency_target: Math.max(0, Number(emergencyDraft.emergency_target) || 0),
       default_spillover_wants_pct: Math.min(100, Math.max(0, parsedSpillover)),
       grocery_budget: parsedGrocery,
+      utilities_budget: parsedUtilities,
     });
     if (!res?.error) {
       setEditingEmergency(false);
@@ -334,7 +457,9 @@ export default function BudgetPlanPanel({
   const isOverToday = Boolean(plan.isOverToday);
   const wantsTodayItems = Array.isArray(plan.wantsTodayItems) ? plan.wantsTodayItems : [];
   const hasTodayItems = isCurrentMonth && wantsTodayItems.length > 0;
-  const isTodayPopoverOpen = activePopoverKey === 'today-wants' && hasTodayItems;
+  const isTodayPopoverOpen =
+    hasTodayItems && (pinnedPopoverKey === 'today-wants' || hoveredPopoverKey === 'today-wants');
+  const isTodayFlippedUp = Boolean(flippedPopoverKeys['today-wants']);
 
   const wantsSpentThisWeek = Number(plan.wantsSpentThisWeek) || 0;
   const weekSafeBudget = Number(plan.weekSafeBudget) || 0;
@@ -377,8 +502,10 @@ export default function BudgetPlanPanel({
       : Math.min(1, Math.max(0, wantsSpentThisWeek / Math.max(weekSafeBudget, 1)));
   const groceryBudget = Number(plan.groceryBudget ?? budgetSettings?.grocery_budget ?? 8000);
   const extraGroceryIncome = Number(plan.extraGroceryIncome ?? 0);
+  const monthGroceryTransferNet = Number(plan.monthGroceryTransferNet ?? 0);
   const effectiveGroceryBudget = Number(
-    plan.effectiveGroceryBudget ?? groceryBudget + extraGroceryIncome,
+    plan.effectiveGroceryBudget ??
+      Math.max(0, groceryBudget + extraGroceryIncome + monthGroceryTransferNet),
   );
   const grocerySpent = Number(plan.grocerySpent ?? 0);
   const groceryRemaining = Number(
@@ -391,10 +518,85 @@ export default function BudgetPlanPanel({
     groceryOverage > 0
       ? `${fmt(grocerySpent)} spent · ${fmt(groceryOverage)} over → Wants`
       : `${fmt(grocerySpent)} spent · ${fmt(Math.max(0, groceryRemaining))} left`;
+  const groceryAdjustParts = [`Base ${fmt(groceryBudget)}`];
+  if (extraGroceryIncome > 0) {
+    groceryAdjustParts.push(`+${fmt(extraGroceryIncome)} extra`);
+  }
+  if (monthGroceryTransferNet !== 0) {
+    groceryAdjustParts.push(
+      `${monthGroceryTransferNet > 0 ? '+' : '-'}${fmt(Math.abs(monthGroceryTransferNet))} transfer`,
+    );
+  }
   const grocerySubtext =
-    extraGroceryIncome > 0
-      ? `Base ${fmt(groceryBudget)} + ${fmt(extraGroceryIncome)} extra = ${fmt(effectiveGroceryBudget)} · ${groceryStatusText}`
+    extraGroceryIncome > 0 || monthGroceryTransferNet !== 0
+      ? `${groceryAdjustParts.join(' ')} = ${fmt(effectiveGroceryBudget)} · ${groceryStatusText}`
       : groceryStatusText;
+  const grocerySecondaryItems = [
+    ...(extraGroceryIncome > 0 ? plan.directGroceryItems || [] : []),
+    ...(monthGroceryTransferNet !== 0
+      ? [
+          {
+            label:
+              monthGroceryTransferNet > 0 ? 'Bucket Transfers (In)' : 'Bucket Transfers (Out)',
+            amount: monthGroceryTransferNet,
+          },
+        ]
+      : []),
+  ];
+
+  const utilitiesBudget = Number(plan.utilitiesBudget ?? budgetSettings?.utilities_budget ?? 0);
+  const extraUtilitiesIncome = Number(plan.extraUtilitiesIncome ?? 0);
+  const monthUtilitiesTransferNet = Number(plan.monthUtilitiesTransferNet ?? 0);
+  const showUtilitiesRow = Boolean(plan.utilitiesBudgetActive) || utilitiesBudget > 0;
+  const effectiveUtilitiesBudget = Number(
+    plan.effectiveUtilitiesBudget ??
+      Math.max(0, utilitiesBudget + extraUtilitiesIncome + monthUtilitiesTransferNet),
+  );
+  const utilitiesSpent = Number(plan.utilitiesSpent ?? 0);
+  const utilitiesRemaining = Number(
+    plan.utilitiesRemaining ?? Math.max(0, effectiveUtilitiesBudget - utilitiesSpent),
+  );
+  const utilitiesOverage = Number(
+    plan.utilitiesOverage ?? Math.max(0, utilitiesSpent - effectiveUtilitiesBudget),
+  );
+  const utilitiesStatusText =
+    utilitiesOverage > 0
+      ? `${fmt(utilitiesSpent)} spent · ${fmt(utilitiesOverage)} over → Wants`
+      : `${fmt(utilitiesSpent)} spent · ${fmt(Math.max(0, utilitiesRemaining))} left`;
+  const utilitiesAdjustParts = [`Base ${fmt(utilitiesBudget)}`];
+  if (extraUtilitiesIncome > 0) {
+    utilitiesAdjustParts.push(`+${fmt(extraUtilitiesIncome)} extra`);
+  }
+  if (monthUtilitiesTransferNet !== 0) {
+    utilitiesAdjustParts.push(
+      `${monthUtilitiesTransferNet > 0 ? '+' : '-'}${fmt(Math.abs(monthUtilitiesTransferNet))} transfer`,
+    );
+  }
+  const utilitiesSubtext =
+    extraUtilitiesIncome > 0 || monthUtilitiesTransferNet !== 0
+      ? `${utilitiesAdjustParts.join(' ')} = ${fmt(effectiveUtilitiesBudget)} · ${utilitiesStatusText}`
+      : utilitiesStatusText;
+  const utilitiesSpentItems = Array.isArray(plan.utilitiesSpentItems)
+    ? plan.utilitiesSpentItems
+    : [];
+  const utilitiesSecondaryItems = [
+    ...(extraUtilitiesIncome > 0 ? plan.directUtilitiesItems || [] : []),
+    ...(monthUtilitiesTransferNet !== 0
+      ? [
+          {
+            label:
+              monthUtilitiesTransferNet > 0 ? 'Bucket Transfers (In)' : 'Bucket Transfers (Out)',
+            amount: monthUtilitiesTransferNet,
+          },
+        ]
+      : []),
+  ];
+  const utilitiesPopoverItems =
+    utilitiesSpentItems.length > 0
+      ? utilitiesSpentItems
+      : utilitiesSecondaryItems.length === 0
+        ? [{ label: 'Remaining Utilities / Bills Budget', amount: utilitiesRemaining }]
+        : [];
 
   const baseWantsBreakdown = Array.isArray(plan.wantsAllowanceBreakdown)
     ? plan.wantsAllowanceBreakdown
@@ -404,13 +606,35 @@ export default function BudgetPlanPanel({
       item?.kind === 'grocery_overage' ||
       String(item?.label || '').toLowerCase().includes('grocery'),
   );
-  const wantsAllowanceItems =
+  const hasUtilitiesOverageItem = baseWantsBreakdown.some(
+    (item) =>
+      item?.kind === 'utilities_overage' ||
+      String(item?.label || '').toLowerCase().includes('utilities'),
+  );
+  let wantsAllowanceItems =
     groceryOverage > 0 && !hasGroceryOverageItem
       ? [
           ...baseWantsBreakdown,
           { label: '- Grocery Overage', amount: -groceryOverage, kind: 'grocery_overage' },
         ]
       : baseWantsBreakdown;
+  if (utilitiesOverage > 0 && !hasUtilitiesOverageItem) {
+    wantsAllowanceItems = [
+      ...wantsAllowanceItems,
+      { label: '- Utilities Overage', amount: -utilitiesOverage, kind: 'utilities_overage' },
+    ];
+  }
+  const wantsOverageNoteParts = [];
+  if (groceryOverage > 0) {
+    wantsOverageNoteParts.push(`Grocery (${fmt(groceryOverage)})`);
+  }
+  if (utilitiesOverage > 0) {
+    wantsOverageNoteParts.push(`Utilities (${fmt(utilitiesOverage)})`);
+  }
+  const wantsOverageNote =
+    wantsOverageNoteParts.length > 0
+      ? `- ${wantsOverageNoteParts.join(' & ')} overage deducted`
+      : undefined;
 
   const wantsCategories = Array.isArray(plan.wantsCategoryBreakdown)
     ? plan.wantsCategoryBreakdown
@@ -428,20 +652,30 @@ export default function BudgetPlanPanel({
       : undefined;
 
   const emergencyTarget = Number(budgetSettings?.emergency_target) || 0;
-  const emergencyBalance = Number(
-    plan.effectiveEmergencyBalance ?? budgetSettings?.emergency_current_balance ?? 0,
+  const startingEmergencyBalance = Number(budgetSettings?.emergency_current_balance ?? 0);
+  const settledEmergencyBalance = Number(
+    plan.settledEmergencyBalance ?? plan.effectiveEmergencyBalance ?? startingEmergencyBalance,
+  );
+  const monthEfLockedFromPlan = Number(plan.monthEfLockedFromPlan ?? 0);
+  const monthEmergencyPlanRemaining = Number(
+    plan.monthEmergencyPlanRemaining ??
+      Math.max(0, (Number(plan.emergencyAllocation) || 0) - monthEfLockedFromPlan),
+  );
+  const projectedEmergencyBalance = Number(
+    plan.projectedEmergencyBalance ?? settledEmergencyBalance + monthEmergencyPlanRemaining,
   );
   const emergencyPctProgress =
-    emergencyTarget > 0 ? Math.min(100, Math.round((emergencyBalance / emergencyTarget) * 100)) : 0;
+    emergencyTarget > 0
+      ? Math.min(100, Math.round((settledEmergencyBalance / emergencyTarget) * 100))
+      : 0;
   const monthDirectEmergency = Number(plan.monthDirectEmergencyIncome ?? 0);
-  const monthEmergencyAdded = (Number(plan.emergencyAllocation) || 0) + monthDirectEmergency;
   const monthEmergencySpent = Number(plan.monthEmergencyFundSpent ?? 0);
-  const efNoteParts = [`Current EF: ${fmt(emergencyBalance)}`];
+  const efNoteParts = [
+    `Settled EF: ${fmt(settledEmergencyBalance)}`,
+    `Projected: ${fmt(projectedEmergencyBalance)}`,
+  ];
   if (emergencyTarget > 0) {
     efNoteParts.push(`${emergencyPctProgress}% of ${fmt(emergencyTarget)}`);
-  }
-  if (monthEmergencyAdded > 0) {
-    efNoteParts.push(`+${fmt(monthEmergencyAdded)} this month`);
   }
   if (monthEmergencySpent > 0) {
     efNoteParts.push(`-${fmt(monthEmergencySpent)} used this month`);
@@ -456,6 +690,40 @@ export default function BudgetPlanPanel({
   const emergencyDirectItems = Array.isArray(plan.emergencyDirectItems)
     ? plan.emergencyDirectItems
     : [];
+  const monthEfTransferItems = Array.isArray(plan.monthEfTransferItems)
+    ? plan.monthEfTransferItems
+    : [];
+  const normalizedEfTransfers = monthEfTransferItems.map((tr) => {
+    const hasBuckets = Boolean(tr.from_bucket || tr.to_bucket);
+    const rawAmt = Number(tr.amount) || 0;
+    const signedAmt = hasBuckets
+      ? tr.to_bucket === 'emergency'
+        ? Math.abs(rawAmt)
+        : -Math.abs(rawAmt)
+      : rawAmt;
+    let label = tr.label;
+    if (!label) {
+      if (tr.from_bucket === 'monthly_ef_plan' && tr.to_bucket === 'emergency') {
+        label = 'Locked from Monthly EF Plan';
+      } else if (tr.to_bucket === 'emergency') {
+        label = `Transfer from ${BUCKET_LABELS[tr.from_bucket] || tr.from_bucket || 'Bucket'}`;
+      } else {
+        label = `Transfer to ${BUCKET_LABELS[tr.to_bucket] || tr.to_bucket || 'Bucket'}`;
+      }
+      if (tr.note && tr.note !== 'Lock monthly EF plan') {
+        label = `${label} (${tr.note})`;
+      }
+    }
+    return {
+      label,
+      amount: signedAmt,
+    };
+  });
+  const monthEfTransfersNet = normalizedEfTransfers.reduce((sum, item) => sum + item.amount, 0);
+  const priorMonthsNetEf =
+    settledEmergencyBalance -
+    (startingEmergencyBalance + monthDirectEmergency + monthEfTransfersNet - monthEmergencySpent);
+
   const isFixedEmergencyMode = budgetSettings?.emergency_mode === 'fixed';
   const baseEmergencyRowLabel = isFixedEmergencyMode
     ? 'Fixed Emergency Allocation'
@@ -465,65 +733,158 @@ export default function BudgetPlanPanel({
     (item) => item?.kind !== 'base',
   );
   const showBaseEmergencySection = baseEmergencyAmount > 0 || emergencySources.length > 0;
-  const hasEmergencyAdditions =
-    showBaseEmergencySection ||
-    emergencyNonBaseItems.length > 0 ||
-    emergencyDirectItems.length > 0 ||
-    monthDirectEmergency > 0;
+
+  const formatSignedEf = (val) => {
+    const n = Number(val) || 0;
+    return n < 0 ? `-${fmt(Math.abs(n))}` : `+${fmt(n)}`;
+  };
 
   const emergencyPopoverContent = (
     <>
-      <div className="bp-wf-popover-title">Emergency Fund</div>
-      {showBaseEmergencySection && (
-        <>
-          <ul className="bp-wf-popover-list">
-            <li className="bp-wf-popover-item bp-wf-popover-item--header">
-              <span className="bp-wf-popover-name">{baseEmergencyRowLabel}</span>
-              <span className="bp-wf-popover-amt tabular-nums">{fmt(baseEmergencyAmount)}</span>
-            </li>
-          </ul>
-          {emergencySources.length > 0 && (
-            <div className="bp-wf-popover-subblock">
-              <div className="bp-wf-popover-subtitle">BY INCOME SOURCE</div>
-              <ul className="bp-wf-popover-list bp-wf-popover-sublist">
-                {emergencySources.map((src, idx) => {
-                  const incomeAmt = Number(src.incomeAmount) || 0;
-                  const allocAmt = Number(src.allocatableAmount) || 0;
-                  const efAmt = Number(src.efAmount) || 0;
-                  let subTag = null;
-                  if (allocAmt > 0 && allocAmt < incomeAmt) {
-                    subTag = 'after fixed bills';
-                  } else if (incomeAmt > 0 && efAmt === 0 && allocAmt === 0) {
-                    subTag = 'covered fixed bills';
-                  }
-                  return (
-                    <li
-                      key={`ef-src-${idx}`}
-                      className="bp-wf-popover-item bp-wf-popover-subitem"
-                    >
-                      <span className="bp-wf-popover-name-wrap">
-                        <span className="bp-wf-popover-name">{src.label}</span>
-                        {subTag && <span className="bp-wf-popover-tag">{subTag}</span>}
-                      </span>
-                      <span
-                        className={`bp-wf-popover-amt tabular-nums ${
-                          efAmt === 0 ? 'is-muted' : ''
-                        }`}
-                      >
-                        {fmt(efAmt)}
-                      </span>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-          )}
-        </>
-      )}
+      <div className="bp-wf-popover-title">SETTLED EF BALANCE</div>
+      <ul className="bp-wf-popover-list">
+        {startingEmergencyBalance > 0 && (
+          <li className="bp-wf-popover-item">
+            <span className="bp-wf-popover-name">Starting Balance</span>
+            <span className="bp-wf-popover-amt tabular-nums">
+              {fmt(startingEmergencyBalance)}
+            </span>
+          </li>
+        )}
 
-      {(emergencyNonBaseItems.length > 0 ||
-        emergencyDirectItems.length > 0 ||
-        monthDirectEmergency > 0) && (
+        {emergencyDirectItems.length > 0
+          ? emergencyDirectItems.map((item, idx) => (
+              <li key={`ef-dir-${idx}`} className="bp-wf-popover-item">
+                <span className="bp-wf-popover-name">{`+ ${item.label} (Direct/Split)`}</span>
+                <span className="bp-wf-popover-amt tabular-nums">{`+${fmt(item.amount)}`}</span>
+              </li>
+            ))
+          : monthDirectEmergency > 0 && (
+              <li className="bp-wf-popover-item">
+                <span className="bp-wf-popover-name">+ Direct EF Income (this month)</span>
+                <span className="bp-wf-popover-amt tabular-nums">
+                  {`+${fmt(monthDirectEmergency)}`}
+                </span>
+              </li>
+            )}
+
+        {normalizedEfTransfers.map((tr, idx) => (
+          <li key={`ef-tr-${idx}`} className="bp-wf-popover-item">
+            <span className="bp-wf-popover-name">
+              {`${tr.amount >= 0 ? '+' : '-'} ${tr.label}`}
+            </span>
+            <span
+              className={`bp-wf-popover-amt tabular-nums ${
+                tr.amount < 0 ? 'is-danger' : ''
+              }`}
+            >
+              {formatSignedEf(tr.amount)}
+            </span>
+          </li>
+        ))}
+
+        {Math.abs(priorMonthsNetEf) >= 0.01 && (
+          <li className="bp-wf-popover-item">
+            <span className="bp-wf-popover-name">Prior Months Net EF Activity</span>
+            <span
+              className={`bp-wf-popover-amt tabular-nums ${
+                priorMonthsNetEf < 0 ? 'is-danger' : ''
+              }`}
+            >
+              {formatSignedEf(priorMonthsNetEf)}
+            </span>
+          </li>
+        )}
+
+        {monthEmergencySpent > 0 &&
+          (emergencySpentItems.length > 0 ? (
+            emergencySpentItems.map((it, idx) => (
+              <li key={`ef-spent-${idx}`} className="bp-wf-popover-item">
+                <span className="bp-wf-popover-name">
+                  {`- ${it.label || 'EF Expense'}${
+                    it.categoryName ? ` (${it.categoryName})` : ''
+                  }`}
+                </span>
+                <span className="bp-wf-popover-amt tabular-nums is-danger">
+                  {`-${fmt(Math.abs(Number(it.amount) || 0))}`}
+                </span>
+              </li>
+            ))
+          ) : (
+            <li className="bp-wf-popover-item">
+              <span className="bp-wf-popover-name">- EF Used This Month</span>
+              <span className="bp-wf-popover-amt tabular-nums is-danger">
+                {`-${fmt(monthEmergencySpent)}`}
+              </span>
+            </li>
+          ))}
+
+        <li className="bp-wf-popover-item bp-wf-popover-item--total">
+          <span className="bp-wf-popover-name">Settled EF Balance</span>
+          <span className="bp-wf-popover-amt tabular-nums">{fmt(settledEmergencyBalance)}</span>
+        </li>
+
+        {emergencyTarget > 0 && (
+          <li className="bp-wf-popover-item">
+            <span className="bp-wf-popover-name">
+              {`Target (${emergencyPctProgress}% funded)`}
+            </span>
+            <span className="bp-wf-popover-amt tabular-nums is-muted">
+              {fmt(emergencyTarget)}
+            </span>
+          </li>
+        )}
+      </ul>
+
+      <div className="bp-wf-popover-section">
+        <div className="bp-wf-popover-title">THIS MONTH&apos;S PLANNED EF</div>
+        {showBaseEmergencySection && (
+          <>
+            <ul className="bp-wf-popover-list">
+              <li className="bp-wf-popover-item bp-wf-popover-item--header">
+                <span className="bp-wf-popover-name">{baseEmergencyRowLabel}</span>
+                <span className="bp-wf-popover-amt tabular-nums">{fmt(baseEmergencyAmount)}</span>
+              </li>
+            </ul>
+            {emergencySources.length > 0 && (
+              <div className="bp-wf-popover-subblock">
+                <div className="bp-wf-popover-subtitle">BY INCOME SOURCE</div>
+                <ul className="bp-wf-popover-list bp-wf-popover-sublist">
+                  {emergencySources.map((src, idx) => {
+                    const incomeAmt = Number(src.incomeAmount) || 0;
+                    const allocAmt = Number(src.allocatableAmount) || 0;
+                    const efAmt = Number(src.efAmount) || 0;
+                    let subTag = null;
+                    if (allocAmt > 0 && allocAmt < incomeAmt) {
+                      subTag = 'after fixed bills';
+                    } else if (incomeAmt > 0 && efAmt === 0 && allocAmt === 0) {
+                      subTag = 'covered fixed bills';
+                    }
+                    return (
+                      <li
+                        key={`ef-src-${idx}`}
+                        className="bp-wf-popover-item bp-wf-popover-subitem"
+                      >
+                        <span className="bp-wf-popover-name-wrap">
+                          <span className="bp-wf-popover-name">{src.label}</span>
+                          {subTag && <span className="bp-wf-popover-tag">{subTag}</span>}
+                        </span>
+                        <span
+                          className={`bp-wf-popover-amt tabular-nums ${
+                            efAmt === 0 ? 'is-muted' : ''
+                          }`}
+                        >
+                          {fmt(efAmt)}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )}
+          </>
+        )}
+
         <ul className="bp-wf-popover-list">
           {emergencyNonBaseItems.map((item, idx) => (
             <li key={`ef-extra-${idx}`} className="bp-wf-popover-item">
@@ -531,69 +892,72 @@ export default function BudgetPlanPanel({
               <span className="bp-wf-popover-amt tabular-nums">{fmt(item.amount)}</span>
             </li>
           ))}
-          {emergencyDirectItems.length > 0
-            ? emergencyDirectItems.map((item, idx) => (
-                <li key={`ef-dir-${idx}`} className="bp-wf-popover-item">
-                  <span className="bp-wf-popover-name">{`+ ${item.label} (Direct/Split)`}</span>
-                  <span className="bp-wf-popover-amt tabular-nums">{`+${fmt(item.amount)}`}</span>
-                </li>
-              ))
-            : monthDirectEmergency > 0 && (
-                <li className="bp-wf-popover-item">
-                  <span className="bp-wf-popover-name">+ Direct EF Income (this month)</span>
-                  <span className="bp-wf-popover-amt tabular-nums">
-                    {`+${fmt(monthDirectEmergency)}`}
-                  </span>
-                </li>
-              )}
-        </ul>
-      )}
 
-      <div className={hasEmergencyAdditions ? 'bp-wf-popover-section' : ''}>
-        <ul className="bp-wf-popover-list">
-          <li className="bp-wf-popover-item">
-            <span className="bp-wf-popover-name">Current EF Balance</span>
-            <span className="bp-wf-popover-amt tabular-nums">{fmt(emergencyBalance)}</span>
-          </li>
-          {emergencyTarget > 0 && (
+          {monthEfLockedFromPlan > 0 && (
             <li className="bp-wf-popover-item">
-              <span className="bp-wf-popover-name">
-                {`Target (${emergencyPctProgress}% funded)`}
+              <span className="bp-wf-popover-name">- Already locked into Settled EF</span>
+              <span className="bp-wf-popover-amt tabular-nums is-muted">
+                {`-${fmt(monthEfLockedFromPlan)}`}
               </span>
-              <span className="bp-wf-popover-amt tabular-nums">{fmt(emergencyTarget)}</span>
             </li>
           )}
+
+          <li className="bp-wf-popover-item bp-wf-popover-item--header">
+            <span className="bp-wf-popover-name">Remaining Planned EF</span>
+            <span className="bp-wf-popover-amt tabular-nums">
+              {fmt(monthEmergencyPlanRemaining)}
+            </span>
+          </li>
         </ul>
+
+        {monthEmergencyPlanRemaining > 0 && onAddBucketTransfer && (
+          <button
+            type="button"
+            className="bp-popover-lock-btn"
+            disabled={saving}
+            onClick={() =>
+              onAddBucketTransfer({
+                transfer_date: defaultDateForViewedMonth(plan.year, plan.month),
+                from_bucket: 'monthly_ef_plan',
+                to_bucket: 'emergency',
+                amount: monthEmergencyPlanRemaining,
+                note: 'Lock monthly EF plan',
+              })
+            }
+          >
+            <Lock size={12} aria-hidden="true" />
+            <span>{`Lock ${fmt(monthEmergencyPlanRemaining)} into Settled EF`}</span>
+          </button>
+        )}
       </div>
 
-      {monthEmergencySpent > 0 && (
-        <div className="bp-wf-popover-section">
-          <div className="bp-wf-popover-title">EF Used This Month</div>
-          <ul className="bp-wf-popover-list">
-            {emergencySpentItems.length > 0 ? (
-              emergencySpentItems.map((it, idx) => (
-                <li key={`ef-spent-${idx}`} className="bp-wf-popover-item">
-                  <span className="bp-wf-popover-name">
-                    {`${it.label || 'EF Expense'}${
-                      it.categoryName ? ` (${it.categoryName})` : ''
-                    }`}
-                  </span>
-                  <span className="bp-wf-popover-amt tabular-nums is-danger">
-                    {`-${fmt(Math.abs(Number(it.amount) || 0))}`}
-                  </span>
-                </li>
-              ))
-            ) : (
-              <li className="bp-wf-popover-item">
-                <span className="bp-wf-popover-name">EF Used This Month</span>
-                <span className="bp-wf-popover-amt tabular-nums is-danger">
-                  {`-${fmt(monthEmergencySpent)}`}
-                </span>
-              </li>
-            )}
-          </ul>
+      <div className="bp-wf-popover-section">
+        <ul className="bp-wf-popover-list">
+          <li className="bp-wf-popover-item bp-wf-popover-item--total">
+            <span className="bp-wf-popover-name">Projected EF (incl. this month)</span>
+            <span className="bp-wf-popover-amt tabular-nums">
+              {fmt(projectedEmergencyBalance)}
+            </span>
+          </li>
+        </ul>
+        <div className="bp-popover-footer-actions">
+          <button
+            type="button"
+            className="bp-popover-link-btn"
+            onClick={() => {
+              clearCloseTimer();
+              setPinnedPopoverKey(null);
+              setHoveredPopoverKey(null);
+              setTransferInitialFrom('emergency');
+              setTransferInitialTo('wants');
+              setTransferModalOpen(true);
+            }}
+          >
+            <ArrowLeftRight size={12} aria-hidden="true" />
+            <span>Transfer EF...</span>
+          </button>
         </div>
-      )}
+      </div>
     </>
   );
 
@@ -613,6 +977,7 @@ export default function BudgetPlanPanel({
   const TARGET_BADGE_MAP = {
     wants: { label: 'Wants', cls: 'is-wants' },
     grocery: { label: 'Grocery', cls: 'is-grocery' },
+    utilities: { label: 'Utilities', cls: 'is-utilities' },
     emergency: { label: 'Emergency', cls: 'is-emergency' },
     sinking: { label: 'Sinking Fund', cls: 'is-sinking' },
     next_month: { label: 'Next Month', cls: 'is-next-month' },
@@ -620,6 +985,10 @@ export default function BudgetPlanPanel({
   const grocerySliderVal = Math.min(
     30000,
     Math.max(0, Number(emergencyDraft.grocery_budget) || 0),
+  );
+  const utilitiesSliderVal = Math.min(
+    30000,
+    Math.max(0, Number(emergencyDraft.utilities_budget) || 0),
   );
   const emergencyPctSliderVal = Math.min(
     100,
@@ -674,28 +1043,16 @@ export default function BudgetPlanPanel({
             {isCurrentMonth ? (
               <div className="bp-hero-pacing-grid">
                 <div
-                  className={`bp-pacing-tile ${hasTodayItems ? 'bp-pacing-tile--interactive' : ''}`}
+                  ref={(node) => {
+                    if (node) triggerRefs.current['today-wants'] = node;
+                    else delete triggerRefs.current['today-wants'];
+                  }}
+                  className={`bp-pacing-tile ${
+                    hasTodayItems ? 'bp-pacing-tile--interactive' : ''
+                  } ${isTodayPopoverOpen ? 'is-popover-open' : ''}`.trim()}
                   tabIndex={hasTodayItems ? 0 : undefined}
-                  onMouseEnter={hasTodayItems ? () => setActivePopoverKey('today-wants') : undefined}
-                  onMouseLeave={
-                    hasTodayItems
-                      ? () => setActivePopoverKey((prev) => (prev === 'today-wants' ? null : prev))
-                      : undefined
-                  }
-                  onFocus={hasTodayItems ? () => setActivePopoverKey('today-wants') : undefined}
-                  onBlur={
-                    hasTodayItems
-                      ? () => setActivePopoverKey((prev) => (prev === 'today-wants' ? null : prev))
-                      : undefined
-                  }
-                  onClick={
-                    hasTodayItems
-                      ? () =>
-                          setActivePopoverKey((prev) =>
-                            prev === 'today-wants' ? null : 'today-wants',
-                          )
-                      : undefined
-                  }
+                  aria-expanded={hasTodayItems ? isTodayPopoverOpen : undefined}
+                  {...getPopoverHandlers('today-wants', hasTodayItems, false)}
                 >
                   <div className="bp-pacing-tile-head">
                     <span className="bp-metric-label">Today</span>
@@ -727,23 +1084,34 @@ export default function BudgetPlanPanel({
                   </span>
 
                   {isTodayPopoverOpen && (
-                    <div className="bp-wf-popover" role="tooltip">
-                      <div className="bp-wf-popover-title">Today&apos;s Wants Spend</div>
-                      <ul className="bp-wf-popover-list">
-                        {wantsTodayItems.map((item, idx) => (
-                          <li key={`today-want-${idx}`} className="bp-wf-popover-item">
-                            <span className="bp-wf-popover-name-wrap">
-                              <span className="bp-wf-popover-name">{item.label}</span>
-                              {item.categoryName && (
-                                <span className="bp-wf-popover-tag">{item.categoryName}</span>
-                              )}
-                            </span>
-                            <span className="bp-wf-popover-amt tabular-nums">
-                              {fmt(item.amount)}
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
+                    <div
+                      className={`bp-wf-popover bp-wf-popover--today ${
+                        isTodayFlippedUp ? 'bp-wf-popover--up' : ''
+                      }`.trim()}
+                      role="region"
+                      aria-label="Today's Wants Spend"
+                      onMouseEnter={() => openHoverPopover('today-wants', false)}
+                      onMouseLeave={() => scheduleCloseHoverPopover('today-wants')}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <div className="bp-wf-popover-scroll">
+                        <div className="bp-wf-popover-title">Today&apos;s Wants Spend</div>
+                        <ul className="bp-wf-popover-list">
+                          {wantsTodayItems.map((item, idx) => (
+                            <li key={`today-want-${idx}`} className="bp-wf-popover-item">
+                              <span className="bp-wf-popover-name-wrap">
+                                <span className="bp-wf-popover-name">{item.label}</span>
+                                {item.categoryName && (
+                                  <span className="bp-wf-popover-tag">{item.categoryName}</span>
+                                )}
+                              </span>
+                              <span className="bp-wf-popover-amt tabular-nums">
+                                {fmt(item.amount)}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
                     </div>
                   )}
                 </div>
@@ -828,15 +1196,29 @@ export default function BudgetPlanPanel({
                 <h2 className="bp-card-title">Budget</h2>
               </div>
             </div>
-            <button
-              type="button"
-              className="bp-btn-ghost"
-              onClick={openEmergencyEditor}
-              aria-expanded={editingEmergency}
-            >
-              <Settings2 size={14} aria-hidden="true" />
-              <span>Budget Settings</span>
-            </button>
+            <div className="bp-header-actions">
+              <button
+                type="button"
+                className="bp-btn-ghost"
+                onClick={() => {
+                  setTransferInitialFrom('emergency');
+                  setTransferInitialTo('wants');
+                  setTransferModalOpen(true);
+                }}
+              >
+                <ArrowLeftRight size={14} aria-hidden="true" />
+                <span>Transfer</span>
+              </button>
+              <button
+                type="button"
+                className="bp-btn-ghost"
+                onClick={openEmergencyEditor}
+                aria-expanded={editingEmergency}
+              >
+                <Settings2 size={14} aria-hidden="true" />
+                <span>Budget Settings</span>
+              </button>
+            </div>
           </div>
 
           <div className="bp-waterfall-list">
@@ -876,9 +1258,25 @@ export default function BudgetPlanPanel({
               valueClass: groceryOverage > 0 ? 'is-danger' : 'is-deduct',
               items: plan.groceryBreakdown || [],
               popoverTitle: 'Grocery Budget',
-              secondaryTitle: extraGroceryIncome > 0 ? 'Extra Grocery Income' : undefined,
-              secondaryItems: extraGroceryIncome > 0 ? plan.directGroceryItems || [] : [],
+              secondaryTitle:
+                grocerySecondaryItems.length > 0 ? 'Budget Adjustments' : undefined,
+              secondaryItems: grocerySecondaryItems,
             })}
+
+            {showUtilitiesRow &&
+              renderBudgetRow({
+                keyId: 'utilities',
+                label: '- Utilities / Bills Budget',
+                note: utilitiesSubtext,
+                noteClass: utilitiesOverage > 0 ? 'is-danger' : '',
+                value: `-${fmt(utilitiesBudget)}`,
+                valueClass: utilitiesOverage > 0 ? 'is-danger' : 'is-deduct',
+                items: utilitiesPopoverItems,
+                popoverTitle: 'Utilities / Bills Budget',
+                secondaryTitle:
+                  utilitiesSecondaryItems.length > 0 ? 'Budget Adjustments' : undefined,
+                secondaryItems: utilitiesSecondaryItems,
+              })}
 
             <div className="bp-wf-row is-subtotal">
               <span className="bp-wf-label">= Left to Allocate</span>
@@ -916,14 +1314,12 @@ export default function BudgetPlanPanel({
             {renderBudgetRow({
               keyId: 'wants-allowance',
               label: '= Wants Allowance',
-              note:
-                groceryOverage > 0
-                  ? `- Grocery Overage (${fmt(groceryOverage)}) deducted`
-                  : undefined,
-              noteClass: groceryOverage > 0 ? 'is-danger' : '',
+              note: wantsOverageNote,
+              noteClass: wantsOverageNote ? 'is-danger' : '',
               value: fmt(plan.wantsAllowance),
               items: wantsAllowanceItems,
               popoverTitle: 'Wants Allowance',
+              defaultFlipUp: true,
             })}
 
             {renderBudgetRow({
@@ -936,6 +1332,7 @@ export default function BudgetPlanPanel({
               popoverTitle: 'Wants & Subscriptions',
               secondaryTitle: 'Categories in Wants',
               secondaryItems: wantsCategoryPopoverItems,
+              defaultFlipUp: true,
             })}
 
             <div className="bp-wf-row is-total">
@@ -962,37 +1359,72 @@ export default function BudgetPlanPanel({
                 </button>
               </div>
 
-              <div className="bp-field bp-field-full">
-                <div className="bp-slider-header">
-                  <span>Grocery Budget (₱ / month)</span>
-                  <span className="bp-slider-hint tabular-nums">
-                    Deducted before Emergency Fund &amp; Wants
-                  </span>
+              <div className="bp-editor-grid">
+                <div className="bp-field">
+                  <div className="bp-slider-header">
+                    <span>Grocery Monthly Budget (₱)</span>
+                    <span className="bp-slider-hint tabular-nums">
+                      Deducted before Emergency Fund &amp; Wants
+                    </span>
+                  </div>
+                  <div className="bp-slider-row">
+                    <input
+                      type="range"
+                      min={0}
+                      max={30000}
+                      step={500}
+                      aria-label="Grocery Budget slider"
+                      value={grocerySliderVal}
+                      onChange={(e) =>
+                        setEmergencyDraft((prev) => ({ ...prev, grocery_budget: e.target.value }))
+                      }
+                    />
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      className="bp-slider-num"
+                      aria-label="Grocery Monthly Budget amount"
+                      value={emergencyDraft.grocery_budget}
+                      onChange={(e) =>
+                        setEmergencyDraft((prev) => ({ ...prev, grocery_budget: e.target.value }))
+                      }
+                      required
+                    />
+                  </div>
                 </div>
-                <div className="bp-slider-row">
-                  <input
-                    type="range"
-                    min={0}
-                    max={30000}
-                    step={500}
-                    aria-label="Grocery Budget slider"
-                    value={grocerySliderVal}
-                    onChange={(e) =>
-                      setEmergencyDraft((prev) => ({ ...prev, grocery_budget: e.target.value }))
-                    }
-                  />
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    className="bp-slider-num"
-                    aria-label="Grocery Budget amount"
-                    value={emergencyDraft.grocery_budget}
-                    onChange={(e) =>
-                      setEmergencyDraft((prev) => ({ ...prev, grocery_budget: e.target.value }))
-                    }
-                    required
-                  />
+
+                <div className="bp-field">
+                  <div className="bp-slider-header">
+                    <span>Utilities / Bills Monthly Budget (₱)</span>
+                    <span className="bp-slider-hint tabular-nums">
+                      Covers unlinked Bills / Utilities expenses like Meralco &amp; water
+                    </span>
+                  </div>
+                  <div className="bp-slider-row">
+                    <input
+                      type="range"
+                      min={0}
+                      max={30000}
+                      step={500}
+                      aria-label="Utilities / Bills Budget slider"
+                      value={utilitiesSliderVal}
+                      onChange={(e) =>
+                        setEmergencyDraft((prev) => ({ ...prev, utilities_budget: e.target.value }))
+                      }
+                    />
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      className="bp-slider-num"
+                      aria-label="Utilities / Bills Monthly Budget amount"
+                      value={emergencyDraft.utilities_budget}
+                      onChange={(e) =>
+                        setEmergencyDraft((prev) => ({ ...prev, utilities_budget: e.target.value }))
+                      }
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -1636,6 +2068,20 @@ export default function BudgetPlanPanel({
           </article>
         )}
       </div>
+
+      <BucketTransferModal
+        isOpen={transferModalOpen}
+        onClose={() => setTransferModalOpen(false)}
+        plan={plan}
+        budgetSettings={budgetSettings}
+        bucketTransfers={bucketTransfers}
+        initialFromBucket={transferInitialFrom}
+        initialToBucket={transferInitialTo}
+        isPrivacyMode={isPrivacyMode}
+        saving={saving}
+        onAddBucketTransfer={onAddBucketTransfer}
+        onDeleteBucketTransfer={onDeleteBucketTransfer}
+      />
     </section>
   );
 }

@@ -388,3 +388,146 @@ test('buildAiFinancePrintHtml renders Markdown tables/headings/lists and escapes
   // Zero external links/scripts
   assert.ok(!/https?:\/\//i.test(html), 'Print HTML must have zero external URLs');
 });
+
+test('buildAiFinanceMarkdown renders Utilities Budget (4A), Settled vs Projected EF (1B), and Bucket Transfers', () => {
+  const categories = [
+    { id: 'cat-bills', name: 'Bills' },
+    { id: 'cat-groc', name: 'Grocery' },
+  ];
+  const sinkingFunds = [
+    {
+      id: 'sf-car',
+      name: 'Car Reg',
+      target_amount: 12000,
+      saved_amount: 4000,
+      target_date: '2027-06-01',
+      is_active: true,
+    },
+  ];
+  const budgetSettings = {
+    emergency_mode: 'percent',
+    emergency_value: 20,
+    emergency_current_balance: 50000,
+    emergency_target: 100000,
+    default_spillover_wants_pct: 50,
+    grocery_budget: 8000,
+    utilities_budget: 4000,
+  };
+  const plan = {
+    year: 2027,
+    month: 1,
+    plannedIncome: 50000,
+    postedIncome: 50000,
+    committedEssentials: 10000,
+    sinkingFundMonthly: 2000,
+    groceryBudget: 8000,
+    effectiveGroceryBudget: 8000,
+    grocerySpent: 5000,
+    groceryRemaining: 3000,
+    groceryOverage: 0,
+    utilitiesBudget: 4000,
+    utilitiesBudgetActive: true,
+    extraUtilitiesIncome: 500,
+    monthUtilitiesTransferNet: 500,
+    effectiveUtilitiesBudget: 5000,
+    utilitiesSpent: 3200,
+    utilitiesRemaining: 1800,
+    utilitiesOverage: 0,
+    moneyLeftToAllocate: 26000,
+    baseEmergencyAllocation: 5200,
+    emergencyAllocation: 5200,
+    allTimeEfNetTransfer: 2000,
+    monthEfLockedFromPlan: 2000,
+    monthEmergencyPlanRemaining: 3200,
+    settledEmergencyBalance: 52000,
+    effectiveEmergencyBalance: 52000,
+    projectedEmergencyBalance: 55200,
+    monthWantsTransferNet: -500,
+    wantsAllowance: 20300,
+    wantsCommittedAndSpent: 0,
+    wantsLeftMonth: 20300,
+    remainingDaysInMonth: 15,
+    wantsPerDay: 1353.33,
+    wantsPerWeek: 9473.33,
+    extraAllocationsTotal: 500,
+    extraAllocationItems: [
+      { id: 'inc-u', label: 'Electric Share', amount: 500, target: 'utilities', date: '2027-01-05' },
+    ],
+    monthBucketTransfers: [
+      {
+        id: 'bt-1',
+        transfer_date: '2027-01-12',
+        from_bucket: 'monthly_ef_plan',
+        to_bucket: 'emergency',
+        amount: 2000,
+        note: 'Locked first payroll EF',
+      },
+      {
+        id: 'bt-2',
+        transfer_date: '2027-01-10',
+        from_bucket: 'wants',
+        to_bucket: 'utilities',
+        amount: 500,
+        note: 'Summer AC buffer',
+      },
+      {
+        id: 'bt-3',
+        transfer_date: '2027-01-08',
+        from_bucket: 'sinking',
+        from_sinking_fund_id: 'sf-car',
+        to_bucket: 'grocery',
+        amount: 300,
+        note: 'Top up',
+      },
+    ],
+    budgetSettings,
+  };
+
+  const md = buildAiFinanceMarkdown({
+    periodLabel: 'January 2027',
+    generatedDate: '2027-01-15',
+    plan,
+    budgetSettings,
+    cashOnHand: { thisMonth: {}, allTime: {} },
+    sinkingFunds,
+    categories,
+    monthIncome: [
+      { id: 'inc-u', income_date: '2027-01-05', description: 'Electric Share', amount: 500, budget_allocation: 'utilities' },
+      {
+        id: 'inc-s',
+        income_date: '2027-01-06',
+        description: 'Bonus Split',
+        amount: 1000,
+        budget_allocation: 'split',
+        allocation_splits: { utilities: 600, wants: 400 },
+      },
+    ],
+    monthExpenses: [
+      { id: 'exp-b', expense_date: '2027-01-11', description: 'Meralco', amount: 3200, category_id: 'cat-bills' },
+    ],
+  });
+
+  // Utilities header & waterfall rows
+  assert.ok(md.includes('**Base Utilities Budget Cap:** ₱4,000.00'));
+  assert.ok(md.includes('| Utilities Budget Cap | ₱5,000.00 |'));
+  assert.ok(md.includes('| Utilities Spent | ₱3,200.00 |'));
+  assert.ok(md.includes('| Utilities Remaining | ₱1,800.00 |'));
+  assert.ok(md.includes('| Bills | ₱3,200.00 | 100.0% | 1 | Utilities Budget |'));
+  assert.ok(md.includes('| 2027-01-05 | Electric Share | Utilities | ₱500.00 |'));
+  assert.ok(md.includes('Custom Split (Wants ₱400.00, Utilities ₱600.00)'));
+
+  // Monthly Essential Burn includes Utilities Cap: 10,000 + 8,000 + 4,000 = 22,000 -> 52,000 / 22,000 = 2.4 months
+  assert.ok(md.includes('₱22,000.00 (Essentials ₱10,000.00 + Grocery Cap ₱8,000.00 + Utilities Cap ₱4,000.00)'));
+  assert.ok(md.includes('2.4 months'));
+
+  // Settled vs Projected EF (1B)
+  assert.ok(md.includes('| Settled EF Balance | ₱52,000.00 |'));
+  assert.ok(md.includes('| Projected EF Balance | ₱55,200.00 (Settled ₱52,000.00 + Unsettled Monthly Plan ₱3,200.00) |'));
+  assert.ok(md.includes('₱2,000.00 (₱2,000.00 locked from monthly plan)'));
+
+  // Bucket Transfers table
+  assert.ok(md.includes('### Bucket Transfers (This Month)'));
+  assert.ok(md.includes('| 2027-01-12 | Monthly EF Plan | Emergency Fund | Locked first payroll EF | ₱2,000.00 |'));
+  assert.ok(md.includes('| 2027-01-10 | Wants | Utilities Budget | Summer AC buffer | ₱500.00 |'));
+  assert.ok(md.includes('| 2027-01-08 | Sinking Fund (Car Reg) | Grocery Budget | Top up | ₱300.00 |'));
+});

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useId, useMemo } from 'react';
-import { format } from 'date-fns';
+import { format, subDays } from 'date-fns';
 import { motion, AnimatePresence } from 'motion/react';
 import { X, Calculator, AlertTriangle } from 'lucide-react';
 import { formatCurrency, parseLocalDate } from '../utils/format';
@@ -17,6 +17,7 @@ const PRESET_OPTIONS = [
   { id: 'wants', allocation: 'wants', label: 'Wants' },
   { id: 'emergency', allocation: 'emergency', label: 'Emergency' },
   { id: 'grocery', allocation: 'grocery', label: 'Grocery' },
+  { id: 'utilities', allocation: 'utilities', label: 'Utilities / Bills' },
   { id: 'sinking', allocation: 'sinking', label: 'Sinking Fund' },
   { id: 'split_custom', allocation: 'split', label: 'Custom Split' },
   { id: 'next_month', allocation: 'next_month', label: 'Next Month' },
@@ -27,6 +28,7 @@ const PRESET_OPTIONS = [
 const EMPTY_SPLIT_DRAFT = {
   wants: '',
   grocery: '',
+  utilities: '',
   emergency: '',
   sinking: '',
   sinking_fund_id: '',
@@ -38,9 +40,12 @@ function isExactHalfSplit(amountCents, splits) {
   const wantsCents = toCents(splits.wants);
   const emergencyCents = toCents(splits.emergency);
   const groceryCents = toCents(splits.grocery);
+  const utilitiesCents = toCents(splits.utilities);
   const sinkingCents = toCents(splits.sinking);
   const nextMonthCents = toCents(splits.next_month);
-  if (groceryCents !== 0 || sinkingCents !== 0 || nextMonthCents !== 0) return false;
+  if (groceryCents !== 0 || utilitiesCents !== 0 || sinkingCents !== 0 || nextMonthCents !== 0) {
+    return false;
+  }
   const halfWants = Math.round(amountCents / 2);
   return wantsCents === halfWants && emergencyCents === amountCents - halfWants;
 }
@@ -120,6 +125,7 @@ const IncomeForm = ({
         setSplitDraft({
           wants: formatInputVal(rawSplits.wants),
           grocery: formatInputVal(rawSplits.grocery),
+          utilities: formatInputVal(rawSplits.utilities),
           emergency: formatInputVal(rawSplits.emergency),
           sinking: formatInputVal(rawSplits.sinking),
           sinking_fund_id:
@@ -175,6 +181,7 @@ const IncomeForm = ({
   const customSplitSumCents =
     Math.max(0, toCents(splitDraft.wants)) +
     Math.max(0, toCents(splitDraft.grocery)) +
+    Math.max(0, toCents(splitDraft.utilities)) +
     Math.max(0, toCents(splitDraft.emergency)) +
     splitSinkingCents +
     Math.max(0, toCents(splitDraft.next_month));
@@ -225,6 +232,7 @@ const IncomeForm = ({
         allocationSplitsPayload = {
           wants: autoHalfSplit.wants,
           grocery: 0,
+          utilities: 0,
           emergency: autoHalfSplit.emergency,
           sinking: 0,
           sinking_fund_id: null,
@@ -242,6 +250,7 @@ const IncomeForm = ({
         allocationSplitsPayload = {
           wants: fromCents(Math.max(0, toCents(splitDraft.wants))),
           grocery: fromCents(Math.max(0, toCents(splitDraft.grocery))),
+          utilities: fromCents(Math.max(0, toCents(splitDraft.utilities))),
           emergency: fromCents(Math.max(0, toCents(splitDraft.emergency))),
           sinking: fromCents(splitSinkingCents),
           sinking_fund_id: splitSinkingCents > 0 ? splitDraft.sinking_fund_id || null : null,
@@ -270,6 +279,8 @@ const IncomeForm = ({
   };
 
   const isArchivedDate = Boolean(date && date < '2026-12-01');
+  const todayStr = format(new Date(), 'yyyy-MM-dd');
+  const yesterdayStr = format(subDays(new Date(), 1), 'yyyy-MM-dd');
 
   return (
     <AnimatePresence>
@@ -361,7 +372,27 @@ const IncomeForm = ({
               </div>
 
               <div className="ww-inc-field">
-                <label htmlFor={dateFieldId}>Date</label>
+                <div className="ww-inc-label-row">
+                  <label htmlFor={dateFieldId}>Date</label>
+                  <div className="ww-inc-date-pills" role="group" aria-label="Quick date shortcuts">
+                    <button
+                      type="button"
+                      className={`ww-inc-date-pill ${date === todayStr ? 'active' : ''}`}
+                      onClick={() => setDate(todayStr)}
+                      aria-pressed={date === todayStr}
+                    >
+                      Today
+                    </button>
+                    <button
+                      type="button"
+                      className={`ww-inc-date-pill ${date === yesterdayStr ? 'active' : ''}`}
+                      onClick={() => setDate(yesterdayStr)}
+                      aria-pressed={date === yesterdayStr}
+                    >
+                      Yesterday
+                    </button>
+                  </div>
+                </div>
                 <input
                   id={dateFieldId}
                   type="date"
@@ -433,6 +464,19 @@ const IncomeForm = ({
                         value={splitDraft.grocery}
                         onChange={(e) =>
                           setSplitDraft((prev) => ({ ...prev, grocery: e.target.value }))
+                        }
+                      />
+                    </label>
+                    <label className="ww-inc-split-item">
+                      <span>Utilities / Bills (₱)</span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        placeholder="0.00"
+                        value={splitDraft.utilities}
+                        onChange={(e) =>
+                          setSplitDraft((prev) => ({ ...prev, utilities: e.target.value }))
                         }
                       />
                     </label>

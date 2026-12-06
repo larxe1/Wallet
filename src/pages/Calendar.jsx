@@ -25,6 +25,7 @@ import {
   formatYmd,
   isEssentialExpense,
   isGroceryBudgetExpense,
+  isUtilitiesBudgetExpense,
   projectRecurringForMonth,
   resolveRecurringExpenseClass,
   todayLocalYmd,
@@ -65,10 +66,12 @@ const Calendar = () => {
   const { income, addIncome, deleteIncome } = useIncome(selectedMonth, selectedYear);
   const { recurring, updateRecurring } = useRecurring();
   const { wallets } = useWallets();
-  const { sinkingFunds } = useBudgetPlan(selectedMonth, selectedYear);
+  const { budgetSettings, sinkingFunds } = useBudgetPlan(selectedMonth, selectedYear);
   const { categories } = useCategories();
   const { paymentMethods } = usePaymentMethods();
   const { showToast, confirm } = useFeedback();
+
+  const utilitiesBudgetActive = Number(budgetSettings?.utilities_budget) > 0;
 
   useEffect(() => {
     const handleKeyDown = (e) => {
@@ -505,6 +508,10 @@ const Calendar = () => {
                       const isEmergencyFund = Boolean(exp.use_emergency_fund);
                       const isEssential = !isEmergencyFund && isEssentialExpense(exp, catName);
                       const isGrocery = !isEmergencyFund && isGroceryBudgetExpense(exp, catName);
+                      const isUtilities =
+                        !isEmergencyFund &&
+                        utilitiesBudgetActive &&
+                        isUtilitiesBudgetExpense(exp, catName);
                       return (
                         <div
                           key={exp.id}
@@ -551,6 +558,16 @@ const Calendar = () => {
                                     }}
                                   >
                                     Grocery
+                                  </span>
+                                ) : isUtilities ? (
+                                  <span
+                                    className="cal-class-pill"
+                                    style={{
+                                      background: 'rgba(45, 212, 191, 0.14)',
+                                      color: '#2DD4BF',
+                                    }}
+                                  >
+                                    Utilities
                                   </span>
                                 ) : (
                                   <span className="cal-class-pill is-wants">Wants</span>
@@ -634,6 +651,7 @@ const Calendar = () => {
         categories={categories}
         paymentMethods={paymentMethods}
         variableBills={variableBills}
+        utilitiesBudgetActive={utilitiesBudgetActive}
       />
 
       <IncomeForm

@@ -32,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddToHomeScreen
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -77,6 +78,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.moneytracker.app.data.model.Category
 import com.moneytracker.app.data.model.PaymentMethod
+import com.moneytracker.app.ui.components.AiExportSheet
 import com.moneytracker.app.ui.components.CATEGORY_ICON_OPTIONS
 import com.moneytracker.app.ui.components.CategoryIcon
 import com.moneytracker.app.ui.components.ConfirmDeleteDialog
@@ -106,6 +108,7 @@ fun SettingsScreen(
     var pmDetails by remember { mutableStateOf("") }
 
     var showCategorySheet by remember { mutableStateOf(false) }
+    var showAiExportSheet by remember { mutableStateOf(false) }
 
     var pendingDeletePm by remember { mutableStateOf<PaymentMethod?>(null) }
     var pendingDeleteCategory by remember { mutableStateOf<Category?>(null) }
@@ -188,6 +191,68 @@ fun SettingsScreen(
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
+            }
+        }
+
+        // 1b. AI Finance Export Card
+        item {
+            ObsidianSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = ObsidianColors.ElectricViolet,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "AI Finance Export",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = ObsidianColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val periodCaption = state.aiExportPeriodLabel.takeIf { it.isNotBlank() }
+                            ?: "Current period snapshot"
+                        Text(
+                            text = "Copy or share Markdown financial snapshot ($periodCaption)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ObsidianColors.TextSecondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedButton(
+                    onClick = { showAiExportSheet = true },
+                    enabled = !state.aiExportMarkdown.isNullOrBlank(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, ObsidianColors.ElectricViolet.copy(alpha = 0.5f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = ObsidianColors.ElectricViolet.copy(alpha = 0.14f),
+                        contentColor = ObsidianColors.TextPrimary
+                    )
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = ObsidianColors.ElectricViolet,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (state.aiExportMarkdown.isNullOrBlank()) "Loading snapshot..." else "Export for AI",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
 
@@ -464,6 +529,16 @@ fun SettingsScreen(
                 viewModel.addCategory(name, icon)
                 showCategorySheet = false
             }
+        )
+    }
+
+    val aiMarkdown = state.aiExportMarkdown
+    if (showAiExportSheet && !aiMarkdown.isNullOrBlank()) {
+        AiExportSheet(
+            periodLabel = state.aiExportPeriodLabel.ifBlank { "Current Period" },
+            markdown = aiMarkdown,
+            onDismiss = { showAiExportSheet = false },
+            onCopied = { onSnackbar("AI financial report copied to clipboard") }
         )
     }
 

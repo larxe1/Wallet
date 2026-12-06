@@ -4,6 +4,8 @@ import com.moneytracker.app.BuildConfig
 import com.moneytracker.app.data.local.SessionStore
 import com.moneytracker.app.data.model.AuthSession
 import com.moneytracker.app.data.model.AuthUser
+import com.moneytracker.app.data.model.BucketTransfer
+import com.moneytracker.app.data.model.BucketTransferInsert
 import com.moneytracker.app.data.model.BudgetSettings
 import com.moneytracker.app.data.model.BudgetSettingsUpsert
 import com.moneytracker.app.data.model.Category
@@ -232,6 +234,18 @@ class SupabaseClient(
         @SerialName("start_date") val startDate: String? = null,
         @SerialName("interval_days") val intervalDays: Int? = null,
         @SerialName("is_active") val isActive: Boolean = true
+    )
+
+    @Serializable
+    private data class V23BudgetSettingsUpsert(
+        @SerialName("user_id") val userId: String,
+        @SerialName("emergency_mode") val emergencyMode: String = "percent",
+        @SerialName("emergency_value") val emergencyValue: Double = 20.0,
+        @SerialName("emergency_current_balance") val emergencyCurrentBalance: Double = 0.0,
+        @SerialName("emergency_target") val emergencyTarget: Double = 0.0,
+        @SerialName("default_spillover_wants_pct") val defaultSpilloverWantsPct: Double = 50.0,
+        @SerialName("grocery_budget") val groceryBudget: Double = 8000.0,
+        @SerialName("updated_at") val updatedAt: String? = null
     )
 
     @Serializable
@@ -884,7 +898,11 @@ class SupabaseClient(
                     return retryList.firstOrNull() ?: throw SupabaseException("Income insert returned empty response")
                 }
                 throw SupabaseException(
-                    if (canV21Retry) V21_INCOME_MIGRATION_ERROR else V23_MIGRATION_REQUIRED_ERROR,
+                    when {
+                        payload.budgetAllocation == "utilities" -> V24_MIGRATION_REQUIRED_ERROR
+                        canV21Retry -> V21_INCOME_MIGRATION_ERROR
+                        else -> V23_MIGRATION_REQUIRED_ERROR
+                    },
                     activeErr.statusCode,
                     activeErr.errorCode
                 )
@@ -997,7 +1015,11 @@ class SupabaseClient(
                     return retryList.firstOrNull() ?: throw SupabaseException("Income update returned empty response")
                 }
                 throw SupabaseException(
-                    if (canV21Retry) V21_INCOME_MIGRATION_ERROR else V23_MIGRATION_REQUIRED_ERROR,
+                    when {
+                        payload.budgetAllocation == "utilities" -> V24_MIGRATION_REQUIRED_ERROR
+                        canV21Retry -> V21_INCOME_MIGRATION_ERROR
+                        else -> V23_MIGRATION_REQUIRED_ERROR
+                    },
                     activeErr.statusCode,
                     activeErr.errorCode
                 )
@@ -1244,42 +1266,81 @@ class SupabaseClient(
                 resp.status.value,
                 extractErrorCode(text)
             )
-            val isMissingGroceryCol = isSchemaMissingException(err) && (
-                text.lowercase().contains("grocery_budget") ||
+            val isMissingOptionalCol = isSchemaMissingException(err) && (
+                text.lowercase().contains("utilities_budget") ||
+                    text.lowercase().contains("grocery_budget") ||
                     err.errorCode?.uppercase() in setOf("PGRST204", "42703")
                 )
-            if (isMissingGroceryCol) {
-                val legacy = LegacyBudgetSettingsUpsert(
+            if (isMissingOptionalCol) {
+                val v23 = V23BudgetSettingsUpsert(
                     userId = payload.userId,
                     emergencyMode = payload.emergencyMode,
                     emergencyValue = payload.emergencyValue,
                     emergencyCurrentBalance = payload.emergencyCurrentBalance,
                     emergencyTarget = payload.emergencyTarget,
                     defaultSpilloverWantsPct = payload.defaultSpilloverWantsPct,
+                    groceryBudget = payload.groceryBudget,
                     updatedAt = payload.updatedAt
                 )
-                val (retryResp, retryText) = executeAuthenticated { session ->
+                val (v23Resp, v23Text) = executeAuthenticated { session ->
                     httpClient.post("$baseUrl/rest/v1/budget_settings") {
                         applySupabaseAuth(session, prefer = "resolution=merge-duplicates,return=representation")
                         parameter("on_conflict", "user_id")
                         contentType(ContentType.Application.Json)
-                        setBody(json.encodeToString(listOf(legacy)))
+                        setBody(json.encodeToString(listOf(v23)))
                     }
                 }
-                if (!retryResp.status.isSuccess()) {
-                    val retryErr = SupabaseException(
-                        extractErrorMessage(retryText, "Failed to save budget settings"),
-                        retryResp.status.value,
-                        extractErrorCode(retryText)
+                if (v23Resp.status.isSuccess()) {
+                    val v23List: List<BudgetSettings> = json.decodeFromString(v23Text)
+                    return v23List.firstOrNull()
+                        ?: throw SupabaseException("Budget settings save returned empty response")
+                }
+                val v23Err = SupabaseException(
+                    extractErrorMessage(v23Text, "Failed to save budget settings"),
+                    v23Resp.status.value,
+                    extractErrorCode(v23Text)
+                )
+                val isMissingGroceryCol = isSchemaMissingException(v23Err) && (
+                    v23Text.lowercase().contains("grocery_budget") ||
+                        v23Err.errorCode?.uppercase() in setOf("PGRST204", "42703")
                     )
-                    if (isSchemaMissingException(retryErr)) {
-                        throw SupabaseException(MIGRATION_REQUIRED_ERROR, retryErr.statusCode, retryErr.errorCode)
+                if (isMissingGroceryCol) {
+                    val legacy = LegacyBudgetSettingsUpsert(
+                        userId = payload.userId,
+                        emergencyMode = payload.emergencyMode,
+                        emergencyValue = payload.emergencyValue,
+                        emergencyCurrentBalance = payload.emergencyCurrentBalance,
+                        emergencyTarget = payload.emergencyTarget,
+                        defaultSpilloverWantsPct = payload.defaultSpilloverWantsPct,
+                        updatedAt = payload.updatedAt
+                    )
+                    val (retryResp, retryText) = executeAuthenticated { session ->
+                        httpClient.post("$baseUrl/rest/v1/budget_settings") {
+                            applySupabaseAuth(session, prefer = "resolution=merge-duplicates,return=representation")
+                            parameter("on_conflict", "user_id")
+                            contentType(ContentType.Application.Json)
+                            setBody(json.encodeToString(listOf(legacy)))
+                        }
                     }
-                    throw retryErr
+                    if (!retryResp.status.isSuccess()) {
+                        val retryErr = SupabaseException(
+                            extractErrorMessage(retryText, "Failed to save budget settings"),
+                            retryResp.status.value,
+                            extractErrorCode(retryText)
+                        )
+                        if (isSchemaMissingException(retryErr)) {
+                            throw SupabaseException(MIGRATION_REQUIRED_ERROR, retryErr.statusCode, retryErr.errorCode)
+                        }
+                        throw retryErr
+                    }
+                    val retryList: List<BudgetSettings> = json.decodeFromString(retryText)
+                    return retryList.firstOrNull()
+                        ?: throw SupabaseException("Budget settings save returned empty response")
                 }
-                val retryList: List<BudgetSettings> = json.decodeFromString(retryText)
-                return retryList.firstOrNull()
-                    ?: throw SupabaseException("Budget settings save returned empty response")
+                if (isSchemaMissingException(v23Err)) {
+                    throw SupabaseException(MIGRATION_REQUIRED_ERROR, v23Err.statusCode, v23Err.errorCode)
+                }
+                throw v23Err
             }
             if (isSchemaMissingException(err)) {
                 throw SupabaseException(MIGRATION_REQUIRED_ERROR, err.statusCode, err.errorCode)
@@ -1420,6 +1481,64 @@ class SupabaseClient(
         return list.firstOrNull() ?: throw SupabaseException("Variable bill status save returned empty response")
     }
 
+    // --- Bucket Transfers (v2.4.0) ---
+
+    suspend fun fetchBucketTransfers(userId: String): List<BucketTransfer> {
+        val (resp, text) = executeAuthenticated { session ->
+            httpClient.get("$baseUrl/rest/v1/bucket_transfers") {
+                applySupabaseAuth(session)
+                parameter("select", "*")
+                parameter("user_id", "eq.$userId")
+                parameter("order", "transfer_date.desc,created_at.desc")
+            }
+        }
+        return decodeOrThrow(resp, text, "Failed to load bucket transfers")
+    }
+
+    suspend fun insertBucketTransfer(payload: BucketTransferInsert): BucketTransfer {
+        val (resp, text) = executeAuthenticated { session ->
+            httpClient.post("$baseUrl/rest/v1/bucket_transfers") {
+                applySupabaseAuth(session, prefer = "return=representation")
+                contentType(ContentType.Application.Json)
+                setBody(explicitNullJson.encodeToString(listOf(payload)))
+            }
+        }
+        if (!resp.status.isSuccess()) {
+            val err = SupabaseException(
+                extractErrorMessage(text, "Failed to save bucket transfer"),
+                resp.status.value,
+                extractErrorCode(text)
+            )
+            if (isSchemaMissingException(err)) {
+                throw SupabaseException(V24_MIGRATION_REQUIRED_ERROR, err.statusCode, err.errorCode)
+            }
+            throw err
+        }
+        val list: List<BucketTransfer> = json.decodeFromString(text)
+        return list.firstOrNull() ?: throw SupabaseException("Bucket transfer insert returned empty response")
+    }
+
+    suspend fun deleteBucketTransfer(id: String, userId: String) {
+        val (resp, text) = executeAuthenticated { session ->
+            httpClient.delete("$baseUrl/rest/v1/bucket_transfers") {
+                applySupabaseAuth(session)
+                parameter("id", "eq.$id")
+                parameter("user_id", "eq.$userId")
+            }
+        }
+        if (!resp.status.isSuccess()) {
+            val err = SupabaseException(
+                extractErrorMessage(text, "Failed to delete bucket transfer"),
+                resp.status.value,
+                extractErrorCode(text)
+            )
+            if (isSchemaMissingException(err)) {
+                throw SupabaseException(V24_MIGRATION_REQUIRED_ERROR, err.statusCode, err.errorCode)
+            }
+            throw err
+        }
+    }
+
     companion object {
         const val OWNER_EMAIL = "ec.mataac@gmail.com"
         const val MIGRATION_REQUIRED_ERROR =
@@ -1428,6 +1547,8 @@ class SupabaseClient(
             "Run supabase/migrations/20261201_v2_1_income_allocation.sql in Supabase SQL Editor to enable income budget allocation."
         const val V23_MIGRATION_REQUIRED_ERROR =
             "Run supabase/migrations/20261202_v2_3_windfall_splits_and_autosweep.sql in Supabase SQL Editor first."
+        const val V24_MIGRATION_REQUIRED_ERROR =
+            "Run supabase/migrations/20261206_v2_4_utilities_budget_and_bucket_transfers.sql in Supabase SQL Editor first."
 
         private val V21_INCOME_ALLOCATIONS = setOf("exclude", "budget", "wants", "emergency", "sinking")
 

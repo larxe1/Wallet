@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -27,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DatePicker
@@ -35,6 +38,7 @@ import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -67,6 +71,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.moneytracker.app.data.model.BucketTransfer
+import com.moneytracker.app.data.model.BudgetPlanSummary
 import com.moneytracker.app.data.model.BudgetSettings
 import com.moneytracker.app.data.model.FlexiblePendingItem
 import com.moneytracker.app.data.model.PaymentMethod
@@ -223,6 +229,7 @@ fun EmergencyFundSheet(
         emergencyTarget: Double,
         defaultSpilloverWantsPct: Double,
         groceryBudget: Double,
+        utilitiesBudget: Double,
         onComplete: (Boolean) -> Unit
     ) -> Unit
 ) {
@@ -239,6 +246,9 @@ fun EmergencyFundSheet(
     var groceryBudgetText by remember(settings) {
         mutableStateOf(formatSheetDecimal(settings.groceryBudget))
     }
+    var utilitiesBudgetText by remember(settings) {
+        mutableStateOf(formatSheetDecimal(settings.utilitiesBudget))
+    }
     var balanceText by remember(settings) {
         mutableStateOf(formatSheetDecimal(settings.emergencyCurrentBalance))
     }
@@ -253,7 +263,13 @@ fun EmergencyFundSheet(
 
     val parsedVal = valueText.toDoubleOrNull() ?: 0.0
     val parsedGrocery = (groceryBudgetText.toDoubleOrNull() ?: settings.groceryBudget).coerceAtLeast(0.0)
-    val pool = max(0.0, moneyLeftToAllocate - (parsedGrocery - settings.groceryBudget))
+    val parsedUtilities = (utilitiesBudgetText.toDoubleOrNull() ?: settings.utilitiesBudget).coerceAtLeast(0.0)
+    val pool = max(
+        0.0,
+        moneyLeftToAllocate -
+            (parsedGrocery - settings.groceryBudget) -
+            (parsedUtilities - settings.utilitiesBudget)
+    )
     val previewAllocation = if (mode == "fixed") {
         min(pool, max(0.0, parsedVal))
     } else {
@@ -324,6 +340,60 @@ fun EmergencyFundSheet(
                         activeTrackColor = ObsidianColors.EmeraldPrimary,
                         inactiveTrackColor = ObsidianColors.JadeMuted
                     )
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Monthly Utilities / Bills Budget",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = ObsidianColors.TextSecondary
+                    )
+                    Text(
+                        text = FinanceMath.formatPhpCurrency(parsedUtilities, masked = isPrivacyMode),
+                        style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                        color = ObsidianColors.EmeraldPrimary
+                    )
+                }
+                OutlinedTextField(
+                    value = utilitiesBudgetText,
+                    onValueChange = {
+                        utilitiesBudgetText = sanitizeDecimalInput(it)
+                        errorMessage = null
+                    },
+                    singleLine = true,
+                    placeholder = { Text("0", color = ObsidianColors.TextMuted) },
+                    prefix = { Text("₱", style = MonoStyle, color = ObsidianColors.TextSecondary) },
+                    textStyle = MonoStyle.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = obsidianFieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Slider(
+                    value = parsedUtilities.coerceIn(0.0, 30000.0).toFloat(),
+                    onValueChange = { raw ->
+                        val snapped = ((raw / 500f).roundToInt() * 500).coerceIn(0, 30000)
+                        utilitiesBudgetText = snapped.toString()
+                        errorMessage = null
+                    },
+                    valueRange = 0f..30000f,
+                    steps = 59,
+                    colors = SliderDefaults.colors(
+                        thumbColor = ObsidianColors.EmeraldPrimary,
+                        activeTrackColor = ObsidianColors.EmeraldPrimary,
+                        inactiveTrackColor = ObsidianColors.JadeMuted
+                    )
+                )
+                Text(
+                    text = "Set above ₱0 to track unlinked Bills/Utilities outside Wants (0 keeps them in Wants).",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ObsidianColors.TextMuted
                 )
             }
 
@@ -479,6 +549,60 @@ fun EmergencyFundSheet(
                 )
             }
 
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Monthly Utilities / Bills Budget",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = ObsidianColors.TextSecondary
+                    )
+                    Text(
+                        text = FinanceMath.formatPhpCurrency(parsedUtilities, masked = isPrivacyMode),
+                        style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                        color = ObsidianColors.EmeraldPrimary
+                    )
+                }
+                OutlinedTextField(
+                    value = utilitiesBudgetText,
+                    onValueChange = {
+                        utilitiesBudgetText = sanitizeDecimalInput(it)
+                        errorMessage = null
+                    },
+                    singleLine = true,
+                    placeholder = { Text("0", color = ObsidianColors.TextMuted) },
+                    prefix = { Text("₱", style = MonoStyle, color = ObsidianColors.TextSecondary) },
+                    textStyle = MonoStyle.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = obsidianFieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Slider(
+                    value = parsedUtilities.coerceIn(0.0, 30000.0).toFloat(),
+                    onValueChange = { raw ->
+                        val snapped = ((raw / 500f).roundToInt() * 500).coerceIn(0, 30000)
+                        utilitiesBudgetText = snapped.toString()
+                        errorMessage = null
+                    },
+                    valueRange = 0f..30000f,
+                    steps = 59,
+                    colors = SliderDefaults.colors(
+                        thumbColor = ObsidianColors.EmeraldPrimary,
+                        activeTrackColor = ObsidianColors.EmeraldPrimary,
+                        inactiveTrackColor = ObsidianColors.JadeMuted
+                    )
+                )
+                Text(
+                    text = "Set above ₱0 to track unlinked Bills/Utilities outside Wants (0 keeps them in Wants).",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ObsidianColors.TextMuted
+                )
+            }
+
             if (!errorMessage.isNullOrBlank()) {
                 Text(
                     text = errorMessage.orEmpty(),
@@ -496,6 +620,11 @@ fun EmergencyFundSheet(
                         errorMessage = "Enter a valid non-negative grocery budget."
                         return@EmeraldPrimaryButton
                     }
+                    val ub = utilitiesBudgetText.toDoubleOrNull()
+                    if (ub == null || ub < 0.0) {
+                        errorMessage = "Enter a valid non-negative utilities budget."
+                        return@EmeraldPrimaryButton
+                    }
                     val v = valueText.toDoubleOrNull()
                     if (v == null || v < 0.0) {
                         errorMessage = "Enter a valid non-negative allocation value."
@@ -508,7 +637,7 @@ fun EmergencyFundSheet(
                     val curBal = (balanceText.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
                     val tgt = (targetText.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
                     isSaving = true
-                    onSave(mode, v, curBal, tgt, wantsPctInt.toDouble(), gb) { ok ->
+                    onSave(mode, v, curBal, tgt, wantsPctInt.toDouble(), gb, ub) { ok ->
                         isSaving = false
                         if (ok) onDismiss()
                     }
@@ -1217,5 +1346,490 @@ fun FlexibleRecurringLogSheet(
             onSelectDate = { dateStr = it },
             onDismiss = { showDatePicker = false }
         )
+    }
+}
+
+private val TRANSFER_FROM_OPTIONS = listOf(
+    FinanceMath.BUCKET_EMERGENCY to "Emergency Fund",
+    FinanceMath.BUCKET_GROCERY to "Grocery",
+    FinanceMath.BUCKET_UTILITIES to "Utilities / Bills",
+    FinanceMath.BUCKET_WANTS to "Wants",
+    FinanceMath.BUCKET_SINKING to "Sinking Fund",
+    FinanceMath.BUCKET_MONTHLY_EF_PLAN to "Monthly EF Plan"
+)
+
+private val TRANSFER_TO_OPTIONS = listOf(
+    FinanceMath.BUCKET_EMERGENCY to "Emergency Fund",
+    FinanceMath.BUCKET_GROCERY to "Grocery",
+    FinanceMath.BUCKET_UTILITIES to "Utilities / Bills",
+    FinanceMath.BUCKET_WANTS to "Wants",
+    FinanceMath.BUCKET_SINKING to "Sinking Fund"
+)
+
+private fun transferBucketLabel(
+    bucket: String,
+    fundId: String?,
+    fundsById: Map<String, SinkingFund>
+): String {
+    val base = TRANSFER_FROM_OPTIONS.firstOrNull { it.first == bucket }?.second ?: bucket
+    if (bucket == FinanceMath.BUCKET_SINKING && !fundId.isNullOrBlank()) {
+        val name = fundsById[fundId]?.name
+        if (!name.isNullOrBlank()) return "$base ($name)"
+    }
+    return base
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun BucketTransferSheet(
+    plan: BudgetPlanSummary,
+    sinkingFunds: List<SinkingFund>,
+    recentTransfers: List<BucketTransfer>,
+    isPrivacyMode: Boolean,
+    initialFromBucket: String = FinanceMath.BUCKET_WANTS,
+    initialToBucket: String = FinanceMath.BUCKET_EMERGENCY,
+    onDismiss: () -> Unit,
+    onAddTransfer: (
+        transferDate: String,
+        fromBucket: String,
+        fromSinkingFundId: String?,
+        toBucket: String,
+        toSinkingFundId: String?,
+        amount: Double,
+        note: String?,
+        onComplete: (Boolean) -> Unit
+    ) -> Unit,
+    onDeleteTransfer: (id: String, onComplete: (Boolean) -> Unit) -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val activeFunds = remember(sinkingFunds) { sinkingFunds.filter { it.isActive } }
+    val fundsById = remember(sinkingFunds) { sinkingFunds.associateBy { it.id } }
+
+    var fromBucket by remember { mutableStateOf(initialFromBucket) }
+    var fromFundId by remember(activeFunds) { mutableStateOf(activeFunds.firstOrNull()?.id.orEmpty()) }
+    var toBucket by remember { mutableStateOf(initialToBucket) }
+    var toFundId by remember(activeFunds) { mutableStateOf(activeFunds.firstOrNull()?.id.orEmpty()) }
+    var amountText by remember { mutableStateOf("") }
+    var dateStr by remember { mutableStateOf(LocalDate.now().format(FinanceMath.ISO_DATE)) }
+    var note by remember { mutableStateOf("") }
+    var showDatePicker by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var isSaving by remember { mutableStateOf(false) }
+    var deletingId by remember { mutableStateOf<String?>(null) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = ObsidianColors.JadeSurface,
+        contentColor = ObsidianColors.TextPrimary
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            SheetHeaderRow(title = "Transfer Between Buckets", onDismiss = onDismiss)
+
+            // From Bucket
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "From Bucket",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ObsidianColors.TextSecondary
+                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    TRANSFER_FROM_OPTIONS.forEach { (key, label) ->
+                        val selected = fromBucket == key
+                        FilterChip(
+                            selected = selected,
+                            onClick = {
+                                fromBucket = key
+                                errorMessage = null
+                                if (key == FinanceMath.BUCKET_MONTHLY_EF_PLAN) {
+                                    toBucket = FinanceMath.BUCKET_EMERGENCY
+                                    if (amountText.isBlank() && plan.monthEmergencyPlanRemaining > 0.0) {
+                                        amountText = formatSheetDecimal(plan.monthEmergencyPlanRemaining)
+                                    }
+                                }
+                            },
+                            label = { Text(label, maxLines = 1) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = ObsidianColors.JadeElevated,
+                                labelColor = ObsidianColors.TextSecondary,
+                                selectedContainerColor = ObsidianColors.EmeraldPrimary.copy(alpha = 0.2f),
+                                selectedLabelColor = ObsidianColors.EmeraldPrimary
+                            ),
+                            modifier = Modifier.heightIn(min = 38.dp)
+                        )
+                    }
+                }
+                if (fromBucket == FinanceMath.BUCKET_SINKING) {
+                    SinkingFundPickerRow(
+                        funds = activeFunds,
+                        selectedId = fromFundId,
+                        onSelect = {
+                            fromFundId = it
+                            errorMessage = null
+                        }
+                    )
+                }
+            }
+
+            // Swap Button Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable {
+                            if (fromBucket != FinanceMath.BUCKET_MONTHLY_EF_PLAN) {
+                                val oldFrom = fromBucket
+                                val oldFromFund = fromFundId
+                                fromBucket = toBucket
+                                fromFundId = toFundId
+                                toBucket = oldFrom
+                                toFundId = oldFromFund
+                                errorMessage = null
+                            }
+                        },
+                    shape = RoundedCornerShape(999.dp),
+                    color = ObsidianColors.JadeElevated,
+                    border = BorderStroke(1.dp, ObsidianColors.HairlineHover)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SwapVert,
+                            contentDescription = "Swap buckets",
+                            tint = if (fromBucket == FinanceMath.BUCKET_MONTHLY_EF_PLAN) {
+                                ObsidianColors.TextMuted
+                            } else {
+                                ObsidianColors.EmeraldPrimary
+                            },
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Swap",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = ObsidianColors.TextSecondary
+                        )
+                    }
+                }
+            }
+
+            // To Bucket
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "To Bucket",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ObsidianColors.TextSecondary
+                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    TRANSFER_TO_OPTIONS.forEach { (key, label) ->
+                        val selected = toBucket == key
+                        FilterChip(
+                            selected = selected,
+                            onClick = {
+                                toBucket = key
+                                errorMessage = null
+                            },
+                            label = { Text(label, maxLines = 1) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = ObsidianColors.JadeElevated,
+                                labelColor = ObsidianColors.TextSecondary,
+                                selectedContainerColor = ObsidianColors.ElectricViolet.copy(alpha = 0.22f),
+                                selectedLabelColor = ObsidianColors.TextPrimary
+                            ),
+                            modifier = Modifier.heightIn(min = 38.dp)
+                        )
+                    }
+                }
+                if (toBucket == FinanceMath.BUCKET_SINKING) {
+                    SinkingFundPickerRow(
+                        funds = activeFunds,
+                        selectedId = toFundId,
+                        onSelect = {
+                            toFundId = it
+                            errorMessage = null
+                        }
+                    )
+                }
+            }
+
+            // Amount
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Amount",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ObsidianColors.TextSecondary
+                )
+                OutlinedTextField(
+                    value = amountText,
+                    onValueChange = {
+                        amountText = sanitizeDecimalInput(it)
+                        errorMessage = null
+                    },
+                    singleLine = true,
+                    placeholder = { Text("0.00", color = ObsidianColors.TextMuted) },
+                    prefix = { Text("₱", style = MonoStyle, color = ObsidianColors.TextSecondary) },
+                    textStyle = MonoStyle.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = obsidianFieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            // Date + Today / Yesterday pills
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Date",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = ObsidianColors.TextSecondary
+                    )
+                    QuickDatePills(
+                        selectedDateStr = dateStr,
+                        onSelectDate = { dateStr = it }
+                    )
+                }
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { showDatePicker = true },
+                    shape = RoundedCornerShape(14.dp),
+                    color = ObsidianColors.JadeElevated,
+                    border = BorderStroke(1.dp, ObsidianColors.HairlineHover)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = FinanceMath.formatDateDisplay(dateStr).ifBlank { dateStr },
+                            style = MonoStyle.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
+                            color = ObsidianColors.TextPrimary
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.CalendarToday,
+                            contentDescription = "Select date",
+                            tint = ObsidianColors.EmeraldPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+
+            // Note
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Note (optional)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ObsidianColors.TextSecondary
+                )
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it },
+                    singleLine = true,
+                    placeholder = { Text("e.g. Cover electric bill overage", color = ObsidianColors.TextMuted) },
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = obsidianFieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            if (!errorMessage.isNullOrBlank()) {
+                Text(
+                    text = errorMessage.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ObsidianColors.Danger
+                )
+            }
+
+            EmeraldPrimaryButton(
+                text = if (isSaving) "Recording..." else "Record Transfer",
+                enabled = !isSaving,
+                onClick = {
+                    val amt = amountText.toDoubleOrNull()
+                    if (amt == null || amt <= 0.0) {
+                        errorMessage = "Enter a valid transfer amount greater than 0."
+                        return@EmeraldPrimaryButton
+                    }
+                    if (fromBucket == FinanceMath.BUCKET_SINKING && fromFundId.isBlank()) {
+                        errorMessage = "Choose a source sinking fund."
+                        return@EmeraldPrimaryButton
+                    }
+                    if (toBucket == FinanceMath.BUCKET_SINKING && toFundId.isBlank()) {
+                        errorMessage = "Choose a destination sinking fund."
+                        return@EmeraldPrimaryButton
+                    }
+                    if (fromBucket == toBucket &&
+                        (fromBucket != FinanceMath.BUCKET_SINKING || fromFundId == toFundId)
+                    ) {
+                        errorMessage = "Source and destination buckets must be different."
+                        return@EmeraldPrimaryButton
+                    }
+                    isSaving = true
+                    onAddTransfer(
+                        dateStr,
+                        fromBucket,
+                        if (fromBucket == FinanceMath.BUCKET_SINKING) fromFundId else null,
+                        toBucket,
+                        if (toBucket == FinanceMath.BUCKET_SINKING) toFundId else null,
+                        amt,
+                        note.trim().takeIf { it.isNotEmpty() }
+                    ) { ok ->
+                        isSaving = false
+                        if (ok) {
+                            amountText = ""
+                            note = ""
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            if (recentTransfers.isNotEmpty()) {
+                HorizontalDivider(color = ObsidianColors.Hairline, thickness = 1.dp)
+                Text(
+                    text = "This Month's Transfers (${recentTransfers.size})",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = ObsidianColors.TextSecondary
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    recentTransfers.forEach { tx ->
+                        val fromLabel = transferBucketLabel(tx.fromBucket, tx.fromSinkingFundId, fundsById)
+                        val toLabel = transferBucketLabel(tx.toBucket, tx.toSinkingFundId, fundsById)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = ObsidianColors.JadeElevated,
+                            border = BorderStroke(1.dp, ObsidianColors.Hairline),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "$fromLabel → $toLabel",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = ObsidianColors.TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val subParts = buildList {
+                                        add(FinanceMath.formatDateDisplay(tx.transferDate, "MMM dd").ifBlank { tx.transferDate.take(10) })
+                                        tx.note?.takeIf { it.isNotBlank() }?.let { add(it) }
+                                    }
+                                    Text(
+                                        text = subParts.joinToString(" · "),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ObsidianColors.TextMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = FinanceMath.formatPhpCurrency(tx.amount, masked = isPrivacyMode),
+                                    style = MonoStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
+                                    color = ObsidianColors.EmeraldPrimary,
+                                    maxLines = 1
+                                )
+                                IconButton(
+                                    onClick = {
+                                        if (deletingId == null) {
+                                            deletingId = tx.id
+                                            onDeleteTransfer(tx.id) { deletingId = null }
+                                        }
+                                    },
+                                    enabled = deletingId != tx.id,
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = "Delete transfer",
+                                        tint = ObsidianColors.Danger,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showDatePicker) {
+        SheetDatePickerDialog(
+            initialDateStr = dateStr,
+            onSelectDate = { dateStr = it },
+            onDismiss = { showDatePicker = false }
+        )
+    }
+}
+
+@Composable
+private fun SinkingFundPickerRow(
+    funds: List<SinkingFund>,
+    selectedId: String,
+    onSelect: (String) -> Unit
+) {
+    if (funds.isEmpty()) {
+        Text(
+            text = "No active sinking funds yet.",
+            style = MaterialTheme.typography.bodySmall,
+            color = ObsidianColors.TextMuted
+        )
+    } else {
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(funds, key = { it.id }) { sf ->
+                val selected = selectedId == sf.id
+                FilterChip(
+                    selected = selected,
+                    onClick = { onSelect(sf.id) },
+                    label = { Text(sf.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        containerColor = ObsidianColors.JadeElevated,
+                        labelColor = ObsidianColors.TextSecondary,
+                        selectedContainerColor = ObsidianColors.ElectricViolet.copy(alpha = 0.22f),
+                        selectedLabelColor = ObsidianColors.TextPrimary
+                    ),
+                    modifier = Modifier.heightIn(min = 38.dp)
+                )
+            }
+        }
     }
 }

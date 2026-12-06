@@ -74,6 +74,16 @@ const Income = () => {
         },
       };
     }
+    if (alloc === 'utilities') {
+      return {
+        text: 'Utilities / Bills',
+        cls: 'is-utilities',
+        style: {
+          background: 'rgba(45, 212, 191, 0.14)',
+          color: '#2DD4BF',
+        },
+      };
+    }
     if (alloc === 'next_month') {
       return {
         text: 'Next Month',
@@ -93,6 +103,7 @@ const Income = () => {
       const parts = [];
       if (Number(s.wants) > 0) parts.push('Wants');
       if (Number(s.grocery) > 0) parts.push('Grocery');
+      if (Number(s.utilities) > 0) parts.push('Utilities');
       if (Number(s.emergency) > 0) parts.push('EF');
       if (Number(s.sinking) > 0) parts.push('Sinking');
       if (Number(s.next_month) > 0) parts.push('Next Mo');
