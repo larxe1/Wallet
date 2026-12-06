@@ -1,6 +1,6 @@
 {
-  "version": "1.4.2",
-  "build": 8,
-  "releasedAt": "2026-12-02T22:02:00Z",
-  "releaseNotes": "Monthly Income now includes scheduled recurring income, Android home-screen widget shows your last logged expense, Wants Budget tracks Today and This Week (Mon-Sun) with overspend flags, plus grocery budget slider, windfall splits, month-end auto-sweep, and per-source Emergency Fund breakdowns."
+  "version": "1.4.3",
+  "build": 9,
+  "releasedAt": "2026-12-06T04:12:00Z",
+  "releaseNotes": "Emergency Fund now separates Settled EF Balance from Projected EF with a 1-click lock into Settled EF, adds wallet-to-wallet transfers across Emergency Fund, Grocery, Utilities, Wants, and Sinking Funds, adds a dedicated Utilities/Bills monthly budget, persists Dashboard Category Breakdown filters, moves Export for AI into Settings, and adds Today/Yesterday quick date pills across forms and the Android widget quick-log."
 }
