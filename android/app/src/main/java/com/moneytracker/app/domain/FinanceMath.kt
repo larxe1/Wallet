@@ -8,8 +8,10 @@ import com.moneytracker.app.data.model.BudgetSettings
 import com.moneytracker.app.data.model.CalendarMonthProjection
 import com.moneytracker.app.data.model.CashOnHandPeriod
 import com.moneytracker.app.data.model.CashOnHandSummary
+import com.moneytracker.app.data.model.Category
 import com.moneytracker.app.data.model.CategoryAverage
 import com.moneytracker.app.data.model.CategorySpend
+import com.moneytracker.app.data.model.CreditCardStatement
 import com.moneytracker.app.data.model.DashboardSummary
 import com.moneytracker.app.data.model.DashboardTimeframe
 import com.moneytracker.app.data.model.EmergencyDirectItem
@@ -19,29 +21,49 @@ import com.moneytracker.app.data.model.Expense
 import com.moneytracker.app.data.model.ExpenseInsert
 import com.moneytracker.app.data.model.ExtraAllocationItem
 import com.moneytracker.app.data.model.FlexiblePendingItem
+import com.moneytracker.app.data.model.GlobalSearchFilters
+import com.moneytracker.app.data.model.GlobalSearchResult
 import com.moneytracker.app.data.model.Income
 import com.moneytracker.app.data.model.IncomeAllocationSplits
+import com.moneytracker.app.data.model.InstallmentPlan
+import com.moneytracker.app.data.model.InstallmentPlanSummary
+import com.moneytracker.app.data.model.MonthCloseoutScorecard
+import com.moneytracker.app.data.model.MonthCloseoutSummary
 import com.moneytracker.app.data.model.OtherCashItem
 import com.moneytracker.app.data.model.PaceDeltaTone
 import com.moneytracker.app.data.model.PaceSummary
+import com.moneytracker.app.data.model.PaymentMethod
 import com.moneytracker.app.data.model.PriorMonthAutoSweep
 import com.moneytracker.app.data.model.RecurringSummary
 import com.moneytracker.app.data.model.RecurringTransaction
 import com.moneytracker.app.data.model.SinkingFund
 import com.moneytracker.app.data.model.SinkingFundContribution
+import com.moneytracker.app.data.model.SweepableLeftovers
 import com.moneytracker.app.data.model.TrendPoint
+import com.moneytracker.app.data.model.UpcomingBillReminder
 import com.moneytracker.app.data.model.VariableBillMonth
 import com.moneytracker.app.data.model.VariableBillStatus
 import com.moneytracker.app.data.model.Wallet
 import com.moneytracker.app.data.model.WalletDashboardData
 import com.moneytracker.app.data.model.WantsCategoryItem
 import com.moneytracker.app.data.model.WantsTodayItem
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.put
 import java.text.DecimalFormat
 import java.text.DecimalFormatSymbols
+import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 import java.util.Locale
+import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -426,12 +448,17 @@ object FinanceMath {
         val count = months.coerceIn(2, 60)
         val startDate = parseLocalDate(base.expenseDate) ?: LocalDate.now()
         val baseDesc = base.description?.trim().orEmpty().ifBlank { "Expense" }
+        val groupId = base.installmentGroupId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
 
         return List(count) { index ->
             val installmentDate = startDate.plusMonths(index.toLong()).format(ISO_DATE)
             base.copy(
                 description = "$baseDesc (Installment ${index + 1}/$count)",
-                expenseDate = installmentDate
+                expenseDate = installmentDate,
+                installmentGroupId = groupId,
+                installmentIndex = index + 1,
+                installmentTotal = count,
+                clientRequestId = UUID.randomUUID().toString()
             )
         }
     }
@@ -2491,5 +2518,931 @@ object FinanceMath {
             deltaText = deltaText,
             deltaTone = deltaTone
         )
+    }
+
+    // =====================================================================
+    // v2.5 Core Math: Credit Card Statements, Installments, Month Closeout,
+    // Bill Reminders (zero pacing warnings), CSV/JSON Data Safety & Search
+    // =====================================================================
+
+    const val BACKUP_SCHEMA_VERSION = "2.5.0"
+
+    private val INSTALLMENT_SUFFIX_REGEX =
+        Regex("""^(.*?)\s*\((?:Installment\s+)?(\d+)/(\d+)\)\s*$""", RegexOption.IGNORE_CASE)
+    private val FORMULA_INJECTION_REGEX = Regex("""^[\t\r=+\-@]|^\s+[=+\-@]""")
+    private val CSV_NEEDS_QUOTE_REGEX = Regex("""[",\r\n]""")
+    private val backupJson = Json {
+        prettyPrint = true
+        encodeDefaults = true
+    }
+
+    private fun rollWeekendToMonday(date: LocalDate): LocalDate = when (date.dayOfWeek) {
+        DayOfWeek.SATURDAY -> date.plusDays(2)
+        DayOfWeek.SUNDAY -> date.plusDays(1)
+        else -> date
+    }
+
+    /**
+     * Computes a single credit card statement cycle for `(statementYear, statementMonth 1..12)`.
+     * Exact parity with web `computeCreditCardStatement`.
+     */
+    fun computeCreditCardStatement(
+        card: PaymentMethod,
+        statementYear: Int,
+        statementMonth: Int,
+        expenses: List<Expense> = emptyList(),
+        today: LocalDate = LocalDate.now()
+    ): CreditCardStatement {
+        val safeMonth = statementMonth.coerceIn(1, 12)
+        val ym = YearMonth.of(statementYear, safeMonth)
+        val statementKey = String.format(Locale.US, "%04d-%02d", statementYear, safeMonth)
+        val label = "${ym.atDay(1).format(MONTH_SHORT_FMT)} $statementYear"
+        val todayStr = today.format(ISO_DATE)
+
+        val cutoffSetting = card.statementCutoffDay
+        if (cutoffSetting == null || cutoffSetting !in 1..31) {
+            return CreditCardStatement(
+                cardId = card.id,
+                cardLabel = card.label,
+                statementYear = statementYear,
+                statementMonth = safeMonth,
+                statementKey = statementKey,
+                label = label,
+                hasBillingCycle = false,
+                status = "unconfigured"
+            )
+        }
+
+        val cutoffDay = min(cutoffSetting, ym.lengthOfMonth())
+        val cutoffDate = LocalDate.of(statementYear, safeMonth, cutoffDay)
+        val cutoffYmd = cutoffDate.format(ISO_DATE)
+
+        val prevYm = ym.minusMonths(1)
+        val prevCutoffDay = min(cutoffSetting, prevYm.lengthOfMonth())
+        val coverageStartDate = LocalDate.of(prevYm.year, prevYm.monthValue, prevCutoffDay).plusDays(1)
+        val coverageStartYmd = coverageStartDate.format(ISO_DATE)
+
+        val override = card.statementDueOverrides[statementKey]
+        val parsedOverrideDue = parseLocalDate(override?.dueDate)
+
+        var dueDate: LocalDate? = null
+        var isDueEstimated = false
+
+        if (parsedOverrideDue != null) {
+            dueDate = parsedOverrideDue
+            isDueEstimated = override?.estimated == true
+        } else {
+            val dueDays = card.dueDaysAfterCutoff
+            val payDueDay = card.paymentDueDay
+            if (dueDays != null && dueDays in 1..60) {
+                dueDate = rollWeekendToMonday(cutoffDate.plusDays(dueDays.toLong()))
+                isDueEstimated = true
+            } else if (payDueDay != null && payDueDay in 1..31) {
+                val dueYm = if (payDueDay > cutoffDay) ym else ym.plusMonths(1)
+                val clampedDue = min(payDueDay, dueYm.lengthOfMonth())
+                dueDate = LocalDate.of(dueYm.year, dueYm.monthValue, clampedDue)
+                isDueEstimated = true
+            }
+        }
+
+        val dueDateYmd = dueDate?.format(ISO_DATE)
+        val isPaid = override?.paid == true
+        val status = when {
+            isPaid -> "paid"
+            dueDateYmd != null && todayStr > dueDateYmd -> "overdue"
+            todayStr > cutoffYmd -> "statement_closed"
+            else -> "open_cycle"
+        }
+
+        val transactions = expenses
+            .filter { exp ->
+                exp.paymentMethodId == card.id &&
+                    exp.expenseDate.take(10) >= coverageStartYmd &&
+                    exp.expenseDate.take(10) <= cutoffYmd
+            }
+            .sortedWith(
+                compareByDescending<Expense> { it.expenseDate.take(10) }
+                    .thenBy { it.id }
+            )
+
+        val totalAmountCents = transactions.sumOf { toCents(it.amount) }
+
+        return CreditCardStatement(
+            cardId = card.id,
+            cardLabel = card.label,
+            statementYear = statementYear,
+            statementMonth = safeMonth,
+            statementKey = statementKey,
+            label = label,
+            hasBillingCycle = true,
+            cutoffDay = cutoffDay,
+            coverageStartYmd = coverageStartYmd,
+            cutoffYmd = cutoffYmd,
+            dueDateYmd = dueDateYmd,
+            isDueEstimated = isDueEstimated,
+            isPaid = isPaid,
+            status = status,
+            daysUntilCutoff = ChronoUnit.DAYS.between(today, cutoffDate).toInt(),
+            daysUntilDue = dueDate?.let { ChronoUnit.DAYS.between(today, it).toInt() },
+            totalAmount = fromCents(totalAmountCents),
+            transactionCount = transactions.size,
+            transactions = transactions,
+            override = override
+        )
+    }
+
+    /**
+     * Lists credit card statements around `(anchorYear, anchorMonth)` from `-monthsBack` to `+monthsForward`.
+     */
+    fun listCreditCardStatements(
+        card: PaymentMethod,
+        anchorYear: Int? = null,
+        anchorMonth: Int? = null,
+        expenses: List<Expense> = emptyList(),
+        today: LocalDate = LocalDate.now(),
+        monthsBack: Int = 2,
+        monthsForward: Int = 1
+    ): List<CreditCardStatement> {
+        val baseYm = YearMonth.of(
+            anchorYear ?: today.year,
+            (anchorMonth ?: today.monthValue).coerceIn(1, 12)
+        )
+        val safeBack = max(0, monthsBack)
+        val safeForward = max(0, monthsForward)
+
+        return (-safeBack..safeForward).map { offset ->
+            val targetYm = baseYm.plusMonths(offset.toLong())
+            computeCreditCardStatement(
+                card = card,
+                statementYear = targetYm.year,
+                statementMonth = targetYm.monthValue,
+                expenses = expenses,
+                today = today
+            )
+        }
+    }
+
+    private data class ParsedInstallmentDesc(
+        val title: String,
+        val index: Int,
+        val total: Int
+    )
+
+    private fun parseInstallmentDescription(description: String?): ParsedInstallmentDesc? {
+        val raw = description?.trim().orEmpty()
+        val match = INSTALLMENT_SUFFIX_REGEX.matchEntire(raw) ?: return null
+        val idx = match.groupValues[2].toIntOrNull() ?: return null
+        val total = match.groupValues[3].toIntOrNull() ?: return null
+        if (total < 2 || idx < 1 || idx > total) return null
+        val title = match.groupValues[1].trim().ifEmpty { "Installment" }
+        return ParsedInstallmentDesc(title = title, index = idx, total = total)
+    }
+
+    private fun stripInstallmentSuffix(description: String?): String {
+        return parseInstallmentDescription(description)?.title
+            ?: description?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "Installment"
+    }
+
+    private fun buildInstallmentPlanSummary(
+        groupId: String,
+        rawItems: List<Expense>,
+        isLegacyGroup: Boolean,
+        todayStr: String
+    ): InstallmentPlan {
+        val sortedItems = rawItems.sortedWith(
+            compareBy<Expense>(
+                { it.installmentIndex ?: parseInstallmentDescription(it.description)?.index ?: Int.MAX_VALUE },
+                { it.expenseDate.take(10) },
+                { it.id }
+            )
+        )
+        val first = sortedItems.first()
+        val parsedFirst = parseInstallmentDescription(first.description)
+        val title = stripInstallmentSuffix(first.description)
+
+        val explicitTotal = sortedItems.firstOrNull { (it.installmentTotal ?: 0) >= 2 }?.installmentTotal
+        val totalMonths = when {
+            explicitTotal != null -> max(sortedItems.size, explicitTotal)
+            parsedFirst != null -> max(sortedItems.size, parsedFirst.total)
+            else -> sortedItems.size
+        }
+
+        val paidItems = sortedItems.filter { it.expenseDate.take(10).let { d -> d.isNotEmpty() && d <= todayStr } }
+        val unpaidItems = sortedItems.filter { it.expenseDate.take(10).let { d -> d.isEmpty() || d > todayStr } }
+
+        val paidCount = paidItems.size
+        val remainingCount = unpaidItems.size
+        val totalAmountCents = sortedItems.sumOf { toCents(it.amount) }
+        val remainingBalanceCents = unpaidItems.sumOf { toCents(it.amount) }
+        val monthlyAmountCents = toCents((unpaidItems.firstOrNull() ?: first).amount)
+
+        return InstallmentPlan(
+            groupId = groupId,
+            title = title,
+            totalMonths = totalMonths,
+            paidCount = paidCount,
+            remainingCount = remainingCount,
+            monthlyAmount = fromCents(monthlyAmountCents),
+            totalAmount = fromCents(totalAmountCents),
+            remainingBalance = fromCents(remainingBalanceCents),
+            nextDueDate = unpaidItems.firstOrNull()?.expenseDate?.take(10),
+            endDate = sortedItems.lastOrNull()?.expenseDate?.take(10),
+            paymentMethodId = first.paymentMethodId,
+            categoryId = first.categoryId,
+            walletId = first.walletId,
+            items = sortedItems,
+            isCompleted = remainingCount == 0,
+            isLegacyGroup = isLegacyGroup
+        )
+    }
+
+    /**
+     * Groups expenses into installment plans (explicit `installment_group_id` first,
+     * legacy ` (k/N)` / ` (Installment k/N)` monthly fallback second).
+     * Exact parity with web `computeInstallmentPlans`.
+     */
+    fun computeInstallmentPlans(
+        allExpenses: List<Expense>,
+        today: LocalDate = LocalDate.now()
+    ): InstallmentPlanSummary {
+        val todayStr = today.format(ISO_DATE)
+        val explicitGroups = linkedMapOf<String, MutableList<Expense>>()
+        val legacyBuckets = linkedMapOf<String, MutableList<Triple<Expense, ParsedInstallmentDesc, LocalDate>>>()
+
+        for (exp in allExpenses) {
+            val gid = exp.installmentGroupId?.takeIf { it.isNotBlank() }
+            if (gid != null) {
+                explicitGroups.getOrPut(gid) { mutableListOf() }.add(exp)
+                continue
+            }
+
+            val parsedDesc = parseInstallmentDescription(exp.description) ?: continue
+            val parsedDate = parseLocalDate(exp.expenseDate) ?: continue
+            val impliedStartMonthNum =
+                parsedDate.year * 12 + (parsedDate.monthValue - 1) - (parsedDesc.index - 1)
+            val bucketKey = listOf(
+                exp.walletId,
+                exp.categoryId.orEmpty(),
+                exp.paymentMethodId.orEmpty(),
+                toCents(exp.amount).toString(),
+                parsedDesc.title.lowercase(Locale.US),
+                parsedDesc.total.toString(),
+                impliedStartMonthNum.toString()
+            ).joinToString("|")
+
+            legacyBuckets.getOrPut(bucketKey) { mutableListOf() }
+                .add(Triple(exp, parsedDesc, parsedDate))
+        }
+
+        val plans = mutableListOf<InstallmentPlan>()
+
+        for ((gid, items) in explicitGroups) {
+            plans.add(
+                buildInstallmentPlanSummary(
+                    groupId = gid,
+                    rawItems = items,
+                    isLegacyGroup = false,
+                    todayStr = todayStr
+                )
+            )
+        }
+
+        for ((bucketKey, entries) in legacyBuckets) {
+            if (entries.size < 2) continue
+            val distinctIndices = entries.mapTo(mutableSetOf()) { it.second.index }
+            val distinctMonths = entries.mapTo(mutableSetOf()) {
+                String.format(Locale.US, "%04d-%02d", it.third.year, it.third.monthValue)
+            }
+            if (distinctIndices.size < 2 || distinctMonths.size < 2) continue
+
+            plans.add(
+                buildInstallmentPlanSummary(
+                    groupId = "legacy:$bucketKey",
+                    rawItems = entries.map { it.first },
+                    isLegacyGroup = true,
+                    todayStr = todayStr
+                )
+            )
+        }
+
+        plans.sortWith(
+            Comparator { a, b ->
+                if (a.isCompleted != b.isCompleted) return@Comparator if (a.isCompleted) 1 else -1
+                if (!a.isCompleted) {
+                    val da = a.nextDueDate ?: "9999-12-31"
+                    val db = b.nextDueDate ?: "9999-12-31"
+                    if (da != db) return@Comparator da.compareTo(db)
+                } else {
+                    val ea = a.endDate.orEmpty()
+                    val eb = b.endDate.orEmpty()
+                    if (eb != ea) return@Comparator eb.compareTo(ea)
+                }
+                a.title.compareTo(b.title)
+            }
+        )
+
+        val activePlans = plans.filter { !it.isCompleted }
+        val completedPlans = plans.filter { it.isCompleted }
+
+        val totalMonthlyCommitmentCents = activePlans.sumOf { toCents(it.monthlyAmount) }
+        val totalRemainingBalanceCents = activePlans.sumOf { toCents(it.remainingBalance) }
+
+        return InstallmentPlanSummary(
+            plans = plans,
+            activePlans = activePlans,
+            completedPlans = completedPlans,
+            activeCount = activePlans.size,
+            totalMonthlyCommitment = fromCents(totalMonthlyCommitmentCents),
+            totalRemainingBalance = fromCents(totalRemainingBalanceCents)
+        )
+    }
+
+    private fun computePlanTotalSpentCents(plan: BudgetPlanSummary): Long {
+        val variableActualCents = plan.variableBills.sumOf { toCents(it.actual) }
+        return toCents(plan.postedEssentialExpenses) +
+            variableActualCents +
+            toCents(plan.grocerySpent) +
+            toCents(plan.utilitiesSpent) +
+            toCents(plan.postedNonEssentialExpenses) +
+            toCents(plan.monthEmergencyFundSpent)
+    }
+
+    /**
+     * Computes Month-End Closeout Wizard summary. Exact parity with web `computeMonthCloseoutSummary`.
+     */
+    fun computeMonthCloseoutSummary(
+        plan: BudgetPlanSummary,
+        prevPlan: BudgetPlanSummary? = null,
+        bucketTransfers: List<BucketTransfer> = emptyList(),
+        today: LocalDate = LocalDate.now()
+    ): MonthCloseoutSummary {
+        val todayStr = today.format(ISO_DATE)
+        val unsettledVariableBills = plan.variableBills.filter { !it.isSettled }
+
+        val lockedEfCents = if (plan.monthEfLockedFromPlan > 0.0 || bucketTransfers.isEmpty()) {
+            toCents(plan.monthEfLockedFromPlan)
+        } else {
+            val ym = YearMonth.of(plan.year, plan.month.coerceIn(1, 12))
+            val mStart = ym.atDay(1).format(ISO_DATE)
+            val mEnd = ym.atEndOfMonth().format(ISO_DATE)
+            bucketTransfers.sumOf { tx ->
+                val d = tx.transferDate.take(10)
+                if (d >= mStart && d <= mEnd &&
+                    tx.fromBucket.equals(BUCKET_MONTHLY_EF_PLAN, ignoreCase = true) &&
+                    tx.toBucket.equals(BUCKET_EMERGENCY, ignoreCase = true)
+                ) {
+                    max(0L, toCents(tx.amount))
+                } else {
+                    0L
+                }
+            }
+        }
+
+        val projectedEfRemainingCents = max(0L, toCents(plan.emergencyAllocation) - lockedEfCents)
+
+        val groceryLeftoverCents = max(0L, toCents(plan.groceryRemaining))
+        val utilitiesLeftoverCents = if (plan.utilitiesBudgetActive) {
+            max(0L, toCents(plan.utilitiesRemaining))
+        } else {
+            0L
+        }
+        val wantsLeftoverCents = max(0L, toCents(plan.wantsLeftMonth))
+        val sweepableTotalCents = groceryLeftoverCents + utilitiesLeftoverCents + wantsLeftoverCents
+
+        val incomeCents = toCents(plan.plannedIncome)
+        val spentCents = computePlanTotalSpentCents(plan)
+        val savedCents = toCents(plan.emergencyAllocation) +
+            toCents(plan.sinkingFundMonthly) +
+            toCents(plan.monthDirectEmergencyIncome) +
+            toCents(plan.monthDirectSinkingIncome) +
+            toCents(plan.savedForNextMonth)
+        val wantsLeftCents = toCents(plan.wantsLeftMonth)
+
+        val prevSpentDelta = prevPlan?.let {
+            fromCents(spentCents - computePlanTotalSpentCents(it))
+        }
+
+        return MonthCloseoutSummary(
+            year = plan.year,
+            month = plan.month,
+            todayYmd = todayStr,
+            unsettledVariableBills = unsettledVariableBills,
+            unsettledVariableBillCount = unsettledVariableBills.size,
+            projectedEfRemaining = fromCents(projectedEfRemainingCents),
+            sweepableLeftovers = SweepableLeftovers(
+                grocery = fromCents(groceryLeftoverCents),
+                utilities = fromCents(utilitiesLeftoverCents),
+                wants = fromCents(wantsLeftoverCents),
+                total = fromCents(sweepableTotalCents)
+            ),
+            scorecard = MonthCloseoutScorecard(
+                income = fromCents(incomeCents),
+                spent = fromCents(spentCents),
+                saved = fromCents(savedCents),
+                wantsLeft = fromCents(wantsLeftCents),
+                prevSpentDelta = prevSpentDelta
+            ),
+            isReadyToClose = unsettledVariableBills.isEmpty() && projectedEfRemainingCents == 0L
+        )
+    }
+
+    /**
+     * Computes upcoming bill & credit card due reminders ONLY (ZERO pacing warnings).
+     * Exact parity with web `computeUpcomingBillReminders`.
+     */
+    fun computeUpcomingBillReminders(
+        recurring: List<RecurringTransaction>,
+        paymentMethods: List<PaymentMethod>,
+        monthExpenses: List<Expense>,
+        allExpenses: List<Expense>? = null,
+        variableBillMonths: List<VariableBillMonth> = emptyList(),
+        today: LocalDate = LocalDate.now(),
+        leadDays: Int = 2,
+        includeFlexible: Boolean = false
+    ): List<UpcomingBillReminder> {
+        val todayStr = today.format(ISO_DATE)
+        val safeLeadDays = max(0, leadDays)
+        val windowEnd = today.plusDays(safeLeadDays.toLong())
+        val windowEndYmd = windowEnd.format(ISO_DATE)
+
+        val currentYm = YearMonth.of(today.year, today.monthValue)
+        val monthStart = currentYm.atDay(1).format(ISO_DATE)
+        val monthEnd = currentYm.atEndOfMonth().format(ISO_DATE)
+        val daysLeftInMonth = currentYm.lengthOfMonth() - today.dayOfMonth
+
+        val expensePool = allExpenses ?: monthExpenses
+        val currentMonthExpenses = monthExpenses.filter {
+            val d = it.expenseDate.take(10)
+            d >= monthStart && d <= monthEnd
+        }
+
+        val settledVariableIds = variableBillMonths
+            .filter { it.isSettled && it.year == today.year && it.month == today.monthValue }
+            .mapTo(mutableSetOf()) { it.recurringId }
+
+        val activeExpenseRules = recurring.filter {
+            it.isActive && it.type.equals("expense", ignoreCase = true)
+        }
+        val activeVariableBills = activeExpenseRules.filter { it.isVariableBill }
+
+        val targetMonths = buildList {
+            add(currentYm)
+            val endYm = YearMonth.of(windowEnd.year, windowEnd.monthValue)
+            if (endYm != currentYm) add(endYm)
+        }
+
+        val reminders = mutableListOf<UpcomingBillReminder>()
+
+        for (rule in activeExpenseRules) {
+            val freq = rule.frequencyType.lowercase(Locale.US)
+            val title = rule.description?.takeIf { it.isNotBlank() }
+                ?: rule.categories?.name
+                ?: "Recurring Bill"
+
+            // Variable bills (unsettled & due)
+            if (rule.isVariableBill) {
+                if (settledVariableIds.contains(rule.id)) continue
+                val occurrences = if (freq == "flexible_monthly") {
+                    emptyList()
+                } else {
+                    getRecurringOccurrencesInMonth(rule, today.year, today.monthValue)
+                }
+                val isDueThisMonth =
+                    freq == "monthly" || freq == "flexible_monthly" || occurrences.isNotEmpty()
+                if (!isDueThisMonth) continue
+
+                val dueDate = occurrences.firstOrNull() ?: currentYm.atEndOfMonth()
+                val dueDateYmd = dueDate.format(ISO_DATE)
+                if (dueDateYmd > windowEndYmd) continue
+
+                val matched = currentMonthExpenses.filter { exp ->
+                    if (exp.useEmergencyFund) return@filter false
+                    if (exp.variableBillId == rule.id || exp.recurringId == rule.id) return@filter true
+                    if (!exp.categoryId.isNullOrBlank() && exp.variableBillId.isNullOrBlank() && exp.recurringId.isNullOrBlank()) {
+                        return@filter resolveUniqueVariableBillForCategory(exp.categoryId, activeVariableBills)?.id == rule.id
+                    }
+                    false
+                }
+                val loggedCents = matched.sumOf { toCents(it.amount) }
+
+                reminders.add(
+                    UpcomingBillReminder(
+                        id = String.format(Locale.US, "variable-%s-%04d-%02d", rule.id, today.year, today.monthValue),
+                        kind = "variable_bill",
+                        title = title,
+                        amount = fromCents(toCents(rule.amount)),
+                        loggedAmount = fromCents(loggedCents),
+                        dueDateYmd = dueDateYmd,
+                        daysUntilDue = ChronoUnit.DAYS.between(today, dueDate).toInt(),
+                        isOverdue = dueDateYmd < todayStr,
+                        ruleId = rule.id,
+                        categoryId = rule.categoryId,
+                        paymentMethodId = rule.paymentMethodId
+                    )
+                )
+                continue
+            }
+
+            // Flexible monthly expenses not yet logged
+            if (freq == "flexible_monthly") {
+                val alreadyLogged = currentMonthExpenses.any { exp ->
+                    !exp.useEmergencyFund && (exp.recurringId == rule.id || exp.variableBillId == rule.id)
+                }
+                if (alreadyLogged) continue
+                val nearEndOfMonth = daysLeftInMonth <= max(5, safeLeadDays)
+                if (!includeFlexible && !nearEndOfMonth) continue
+
+                reminders.add(
+                    UpcomingBillReminder(
+                        id = String.format(Locale.US, "flexible-%s-%04d-%02d", rule.id, today.year, today.monthValue),
+                        kind = "flexible_expense",
+                        title = title,
+                        amount = fromCents(toCents(rule.amount)),
+                        dueDateYmd = monthEnd,
+                        daysUntilDue = daysLeftInMonth,
+                        isOverdue = false,
+                        ruleId = rule.id,
+                        categoryId = rule.categoryId,
+                        paymentMethodId = rule.paymentMethodId
+                    )
+                )
+                continue
+            }
+
+            // Scheduled recurring expenses within [todayStr, windowEndYmd]
+            for (tm in targetMonths) {
+                val occurrences = getRecurringOccurrencesInMonth(rule, tm.year, tm.monthValue)
+                if (occurrences.isEmpty()) continue
+                val tmStart = tm.atDay(1).format(ISO_DATE)
+                val tmEnd = tm.atEndOfMonth().format(ISO_DATE)
+                val postedDates = expensePool
+                    .filter { exp ->
+                        if (exp.useEmergencyFund) return@filter false
+                        val d = exp.expenseDate.take(10)
+                        if (d < tmStart || d > tmEnd) return@filter false
+                        exp.recurringId == rule.id || matchesRecurringExpenseRow(exp, rule)
+                    }
+                    .map { it.expenseDate.take(10) }
+
+                val remaining = suppressPostedOccurrences(occurrences, postedDates)
+                for (occ in remaining) {
+                    val occYmd = occ.format(ISO_DATE)
+                    if (occYmd < todayStr || occYmd > windowEndYmd) continue
+                    reminders.add(
+                        UpcomingBillReminder(
+                            id = "recurring-${rule.id}-$occYmd",
+                            kind = "recurring_expense",
+                            title = title,
+                            amount = fromCents(toCents(rule.amount)),
+                            dueDateYmd = occYmd,
+                            daysUntilDue = ChronoUnit.DAYS.between(today, occ).toInt(),
+                            isOverdue = false,
+                            ruleId = rule.id,
+                            categoryId = rule.categoryId,
+                            paymentMethodId = rule.paymentMethodId
+                        )
+                    )
+                }
+            }
+        }
+
+        // Unpaid credit card statements due within [todayStr, windowEndYmd]
+        val seenStatements = mutableSetOf<String>()
+        for (pm in paymentMethods) {
+            if (!pm.type.equals("credit", ignoreCase = true) || pm.statementCutoffDay == null) continue
+            val statements = listCreditCardStatements(
+                card = pm,
+                anchorYear = today.year,
+                anchorMonth = today.monthValue,
+                expenses = expensePool,
+                today = today,
+                monthsBack = 2,
+                monthsForward = 1
+            )
+            for (stmt in statements) {
+                val dueYmd = stmt.dueDateYmd ?: continue
+                if (!stmt.hasBillingCycle || stmt.isPaid) continue
+                if (dueYmd < todayStr || dueYmd > windowEndYmd) continue
+                val key = "${pm.id}|${stmt.statementKey}"
+                if (!seenStatements.add(key)) continue
+
+                reminders.add(
+                    UpcomingBillReminder(
+                        id = "cc-due-${pm.id}-${stmt.statementKey}",
+                        kind = "credit_card_due",
+                        title = "${pm.label} Statement (${stmt.label})",
+                        amount = stmt.totalAmount,
+                        dueDateYmd = dueYmd,
+                        daysUntilDue = stmt.daysUntilDue ?: 0,
+                        isOverdue = false,
+                        cardId = pm.id,
+                        statementKey = stmt.statementKey,
+                        isDueEstimated = stmt.isDueEstimated
+                    )
+                )
+            }
+        }
+
+        reminders.sortWith(
+            compareBy<UpcomingBillReminder>({ it.dueDateYmd }, { it.kind }, { it.title })
+        )
+        return reminders
+    }
+
+    /**
+     * Neutralizes CSV formula injection (=, +, -, @, \t, \r, including after leading whitespace)
+     * and applies RFC 4180 quote escaping. Exact parity with web `sanitizeCsvCell`.
+     */
+    fun sanitizeCsvCell(value: Any?): String {
+        if (value == null) return ""
+        var str = value.toString()
+        if (FORMULA_INJECTION_REGEX.containsMatchIn(str)) {
+            str = "'$str"
+        }
+        return if (CSV_NEEDS_QUOTE_REGEX.containsMatchIn(str)) {
+            "\"${str.replace("\"", "\"\"")}\""
+        } else {
+            str
+        }
+    }
+
+    /**
+     * Builds an RFC 4180 CSV combining expenses and income, sanitized against formula injection.
+     * Exact parity with web `buildTransactionsCsv`.
+     */
+    fun buildTransactionsCsv(
+        expenses: List<Expense>,
+        income: List<Income>,
+        categories: List<Category> = emptyList(),
+        paymentMethods: List<PaymentMethod> = emptyList(),
+        wallets: List<Wallet> = emptyList()
+    ): String {
+        val catMap = categories.associate { it.id to it.name }
+        val pmMap = paymentMethods.associate { it.id to it.label }
+        val walletMap = wallets.associate { it.id to it.name }
+
+        data class CsvRow(
+            val sortDate: String,
+            val sortType: String,
+            val sortId: String,
+            val cells: List<String>
+        )
+
+        val rows = mutableListOf<CsvRow>()
+
+        for (exp in expenses) {
+            val date = exp.expenseDate.take(10)
+            val catName = exp.categories?.name ?: exp.categoryId?.let { catMap[it] }.orEmpty()
+            val pmLabel = exp.paymentMethods?.label ?: exp.paymentMethodId?.let { pmMap[it] }.orEmpty()
+            val wName = exp.wallets?.name ?: walletMap[exp.walletId].orEmpty()
+            val installmentLabel = if (exp.installmentIndex != null && exp.installmentTotal != null) {
+                "${exp.installmentIndex}/${exp.installmentTotal}"
+            } else {
+                ""
+            }
+            rows.add(
+                CsvRow(
+                    sortDate = date,
+                    sortType = "expense",
+                    sortId = exp.id,
+                    cells = listOf(
+                        date,
+                        "expense",
+                        exp.description.orEmpty(),
+                        catName,
+                        pmLabel,
+                        wName,
+                        String.format(Locale.US, "%.2f", fromCents(toCents(exp.amount))),
+                        exp.expenseClass.orEmpty(),
+                        if (exp.isRecurring == true || !exp.recurringId.isNullOrBlank()) "Yes" else "No",
+                        if (exp.useEmergencyFund) "Yes" else "No",
+                        installmentLabel
+                    )
+                )
+            )
+        }
+
+        for (inc in income) {
+            val date = inc.incomeDate.take(10)
+            val wName = inc.wallets?.name ?: walletMap[inc.walletId].orEmpty()
+            rows.add(
+                CsvRow(
+                    sortDate = date,
+                    sortType = "income",
+                    sortId = inc.id,
+                    cells = listOf(
+                        date,
+                        "income",
+                        inc.description.orEmpty(),
+                        "",
+                        "",
+                        wName,
+                        String.format(Locale.US, "%.2f", fromCents(toCents(inc.amount))),
+                        inc.budgetAllocation ?: INCOME_ALLOC_EXCLUDE,
+                        if (!inc.recurringId.isNullOrBlank()) "Yes" else "No",
+                        "No",
+                        ""
+                    )
+                )
+            )
+        }
+
+        rows.sortWith(
+            compareByDescending<CsvRow> { it.sortDate }
+                .thenBy { it.sortType }
+                .thenBy { it.sortId }
+        )
+
+        val headers = listOf(
+            "Date",
+            "Type",
+            "Description",
+            "Category",
+            "Payment Method",
+            "Wallet",
+            "Amount",
+            "Allocation / Class",
+            "Recurring",
+            "Emergency Fund",
+            "Installment"
+        )
+
+        val lines = buildList {
+            add(headers.joinToString(",") { sanitizeCsvCell(it) })
+            for (r in rows) {
+                add(r.cells.joinToString(",") { sanitizeCsvCell(it) })
+            }
+        }
+        return lines.joinToString("\r\n")
+    }
+
+    /**
+     * Builds a complete, schema-versioned WalletWatch JSON backup string.
+     * Exact parity with web `buildFullBackupJson`.
+     */
+    fun buildFullBackupJson(
+        exportedAt: String,
+        appVersion: String = "1.5.0",
+        wallets: List<Wallet> = emptyList(),
+        categories: List<Category> = emptyList(),
+        paymentMethods: List<PaymentMethod> = emptyList(),
+        expenses: List<Expense> = emptyList(),
+        income: List<Income> = emptyList(),
+        recurring: List<RecurringTransaction> = emptyList(),
+        budgetSettings: BudgetSettings? = null,
+        sinkingFunds: List<SinkingFund> = emptyList(),
+        variableBillMonths: List<VariableBillMonth> = emptyList(),
+        bucketTransfers: List<BucketTransfer> = emptyList()
+    ): String {
+        val root: JsonObject = buildJsonObject {
+            put("schema_version", BACKUP_SCHEMA_VERSION)
+            put("app", "WalletWatch")
+            put("app_version", appVersion)
+            put("exported_at", exportedAt)
+            put(
+                "counts",
+                buildJsonObject {
+                    put("wallets", wallets.size)
+                    put("categories", categories.size)
+                    put("payment_methods", paymentMethods.size)
+                    put("expenses", expenses.size)
+                    put("income", income.size)
+                    put("recurring_transactions", recurring.size)
+                    put("sinking_funds", sinkingFunds.size)
+                    put("variable_bill_months", variableBillMonths.size)
+                    put("bucket_transfers", bucketTransfers.size)
+                }
+            )
+            put(
+                "data",
+                buildJsonObject {
+                    put("wallets", backupJson.encodeToJsonElement(wallets))
+                    put("categories", backupJson.encodeToJsonElement(categories))
+                    put("payment_methods", backupJson.encodeToJsonElement(paymentMethods))
+                    put("expenses", backupJson.encodeToJsonElement(expenses))
+                    put("income", backupJson.encodeToJsonElement(income))
+                    put("recurring_transactions", backupJson.encodeToJsonElement(recurring))
+                    put(
+                        "budget_settings",
+                        if (budgetSettings != null) backupJson.encodeToJsonElement(budgetSettings) else JsonNull
+                    )
+                    put("sinking_funds", backupJson.encodeToJsonElement(sinkingFunds))
+                    put("variable_bill_months", backupJson.encodeToJsonElement(variableBillMonths))
+                    put("bucket_transfers", backupJson.encodeToJsonElement(bucketTransfers))
+                }
+            )
+        }
+        return backupJson.encodeToString(JsonObject.serializer(), root)
+    }
+
+    /**
+     * All-time global search across expenses and income with optional filters.
+     */
+    fun searchAllTransactions(
+        expenses: List<Expense>,
+        income: List<Income>,
+        categories: List<Category> = emptyList(),
+        paymentMethods: List<PaymentMethod> = emptyList(),
+        wallets: List<Wallet> = emptyList(),
+        query: String = "",
+        filters: GlobalSearchFilters = GlobalSearchFilters()
+    ): List<GlobalSearchResult> {
+        val q = query.trim().lowercase(Locale.US)
+        val typeFilter = filters.typeFilter.trim().lowercase(Locale.US)
+        val catMap = categories.associateBy { it.id }
+        val pmMap = paymentMethods.associateBy { it.id }
+        val walletMap = wallets.associateBy { it.id }
+
+        val results = mutableListOf<GlobalSearchResult>()
+
+        if (typeFilter != "income") {
+            for (exp in expenses) {
+                val dateStr = exp.expenseDate.take(10)
+                if (!filters.startDate.isNullOrBlank() && dateStr < filters.startDate) continue
+                if (!filters.endDate.isNullOrBlank() && dateStr > filters.endDate) continue
+                if (!filters.categoryId.isNullOrBlank() && exp.categoryId != filters.categoryId) continue
+                if (!filters.paymentMethodId.isNullOrBlank() && exp.paymentMethodId != filters.paymentMethodId) continue
+
+                val cat = exp.categoryId?.let { catMap[it] }
+                val catName = cat?.name ?: exp.categories?.name
+                val catIcon = cat?.icon ?: exp.categories?.icon
+                val pmLabel = exp.paymentMethodId?.let { pmMap[it]?.label } ?: exp.paymentMethods?.label
+                val walletName = walletMap[exp.walletId]?.name ?: exp.wallets?.name
+
+                if (q.isNotEmpty()) {
+                    val haystack = listOfNotNull(
+                        exp.description,
+                        catName,
+                        pmLabel,
+                        walletName,
+                        dateStr,
+                        exp.amount.toString(),
+                        formatPhpCurrency(exp.amount)
+                    ).joinToString(" ").lowercase(Locale.US)
+                    if (!haystack.contains(q)) continue
+                }
+
+                results.add(
+                    GlobalSearchResult(
+                        id = "exp-${exp.id}",
+                        type = "expense",
+                        dateStr = dateStr,
+                        amount = exp.amount,
+                        description = exp.description?.takeIf { it.isNotBlank() } ?: catName ?: "Expense",
+                        categoryId = exp.categoryId,
+                        categoryName = catName,
+                        categoryIcon = catIcon,
+                        paymentMethodId = exp.paymentMethodId,
+                        paymentMethodLabel = pmLabel,
+                        walletId = exp.walletId,
+                        walletName = walletName,
+                        expense = exp
+                    )
+                )
+            }
+        }
+
+        if (typeFilter != "expense" && filters.categoryId.isNullOrBlank() && filters.paymentMethodId.isNullOrBlank()) {
+            for (inc in income) {
+                val dateStr = inc.incomeDate.take(10)
+                if (!filters.startDate.isNullOrBlank() && dateStr < filters.startDate) continue
+                if (!filters.endDate.isNullOrBlank() && dateStr > filters.endDate) continue
+
+                val walletName = walletMap[inc.walletId]?.name ?: inc.wallets?.name
+
+                if (q.isNotEmpty()) {
+                    val haystack = listOfNotNull(
+                        inc.description,
+                        walletName,
+                        inc.budgetAllocation,
+                        dateStr,
+                        inc.amount.toString(),
+                        formatPhpCurrency(inc.amount)
+                    ).joinToString(" ").lowercase(Locale.US)
+                    if (!haystack.contains(q)) continue
+                }
+
+                results.add(
+                    GlobalSearchResult(
+                        id = "inc-${inc.id}",
+                        type = "income",
+                        dateStr = dateStr,
+                        amount = inc.amount,
+                        description = inc.description?.takeIf { it.isNotBlank() } ?: "Income",
+                        walletId = inc.walletId,
+                        walletName = walletName,
+                        income = inc
+                    )
+                )
+            }
+        }
+
+        results.sortWith(
+            compareByDescending<GlobalSearchResult> { it.dateStr }
+                .thenBy { it.type }
+                .thenBy { it.id }
+        )
+        return results
     }
 }

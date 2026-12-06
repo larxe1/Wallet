@@ -888,6 +888,7 @@
 .bp-btn-primary,
 .bp-btn-secondary,
 .bp-btn-ghost,
+.bp-btn-closeout,
 .bp-settle-btn,
 .bp-topup-btn {
   display: inline-flex;
@@ -899,6 +900,18 @@
   padding: 7px 12px;
   cursor: pointer;
   white-space: nowrap;
+}
+
+.bp-btn-closeout {
+  background: rgba(40, 201, 145, 0.14);
+  border: 1px solid rgba(40, 201, 145, 0.34);
+  color: #35D49A;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.bp-btn-closeout:hover {
+  background: rgba(40, 201, 145, 0.22);
+  border-color: rgba(40, 201, 145, 0.52);
 }
 
 .bp-btn-primary {

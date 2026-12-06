@@ -271,7 +271,9 @@ const ExpenseForm = ({
       variable_bill_id: useEmergencyFund ? null : variableBillId || null,
       use_emergency_fund: useEmergencyFund,
       is_installment: isInstallment,
-      installment_months: isInstallment ? parseInt(installmentMonths, 10) || 2 : 1,
+      installment_months: isInstallment
+        ? Math.min(60, Math.max(2, parseInt(installmentMonths, 10) || 2))
+        : 1,
     });
   };
 
@@ -623,6 +625,27 @@ const ExpenseForm = ({
                 </div>
               )}
 
+              {expense && (expense.installment_group_id || (expense.installment_index && expense.installment_total)) && (
+                <div
+                  className="ww-date-warning"
+                  role="note"
+                  style={{
+                    background: 'rgba(142, 124, 248, 0.1)',
+                    borderColor: 'rgba(142, 124, 248, 0.28)',
+                    color: '#B4A8FC',
+                  }}
+                >
+                  <Layers size={15} aria-hidden="true" />
+                  <span>
+                    Part of an installment plan
+                    {expense.installment_index && expense.installment_total
+                      ? ` (${expense.installment_index}/${expense.installment_total})`
+                      : ''}
+                    . Edits here apply to this month only; use the Installments panel to update all months.
+                  </span>
+                </div>
+              )}
+
               {!expense && (
                 <div className="ww-installment-card">
                   <div className="ww-installment-header">
@@ -674,6 +697,22 @@ const ExpenseForm = ({
                             onChange={(e) => setInstallmentMonths(e.target.value)}
                             required
                           />
+                          {Number(amount) > 0 && Number(installmentMonths) >= 2 && (
+                            <p
+                              style={{
+                                margin: '6px 0 0',
+                                fontSize: '0.75rem',
+                                color: '#B4A8FC',
+                                fontWeight: 600,
+                              }}
+                            >
+                              {parseInt(installmentMonths, 10) || 2} monthly charges · Total{' '}
+                              ₱{(Number(amount) * (parseInt(installmentMonths, 10) || 2)).toLocaleString('en-PH', {
+                                minimumFractionDigits: 2,
+                                maximumFractionDigits: 2,
+                              })}
+                            </p>
+                          )}
                         </div>
                       </motion.div>
                     )}

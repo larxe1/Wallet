@@ -816,6 +816,264 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Credit Card Billing Cycles Summary */
+.dash-cc-card {
+  background: var(--bg-surface, #121E1B);
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  box-shadow: var(--shadow-md, 0 10px 24px -6px rgba(0, 0, 0, 0.46)),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  border-radius: 20px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.dash-cc-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.dash-cc-title-group {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+}
+
+.dash-cc-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+  background: rgba(40, 201, 145, 0.14);
+  color: #35D49A;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.dash-cc-title {
+  margin: 0;
+  font-size: 1.02rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text-primary, #F2F7F5);
+}
+
+.dash-cc-sub {
+  margin: 2px 0 0;
+  font-size: 0.76rem;
+  color: var(--text-secondary, #98ADA6);
+}
+
+.dash-cc-view-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 13px;
+  border-radius: 10px;
+  background: rgba(40, 201, 145, 0.14);
+  border: 1px solid rgba(40, 201, 145, 0.34);
+  color: #35D49A;
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.dash-cc-view-btn:hover {
+  background: rgba(40, 201, 145, 0.22);
+}
+
+.dash-cc-prompt {
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--bg-surface-elevated, #172622);
+  border: 1px dashed rgba(255, 255, 255, 0.14);
+}
+
+.dash-cc-prompt p {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--text-secondary, #98ADA6);
+}
+
+.dash-cc-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+  gap: 14px;
+}
+
+.dash-cc-item {
+  background: var(--bg-surface-elevated, #172622);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 15px;
+  padding: 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.dash-cc-item.is-overdue {
+  border-color: rgba(240, 100, 120, 0.36);
+}
+
+.dash-cc-item.is-due-soon {
+  border-color: rgba(240, 180, 74, 0.36);
+}
+
+.dash-cc-item.is-open {
+  border-color: rgba(40, 201, 145, 0.26);
+}
+
+.dash-cc-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.dash-cc-item-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.dash-cc-item-title strong {
+  font-size: 0.92rem;
+  color: var(--text-primary, #F2F7F5);
+}
+
+.dash-cc-status {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+}
+
+.dash-cc-status.is-open {
+  background: rgba(40, 201, 145, 0.14);
+  color: #35D49A;
+}
+
+.dash-cc-status.is-closed {
+  background: rgba(142, 124, 248, 0.16);
+  color: #B4A8FC;
+}
+
+.dash-cc-status.is-due-soon {
+  background: rgba(240, 180, 74, 0.16);
+  color: #F0B44A;
+}
+
+.dash-cc-status.is-overdue {
+  background: rgba(240, 100, 120, 0.16);
+  color: #ff9ba9;
+}
+
+.dash-cc-status.is-paid {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-secondary, #98ADA6);
+}
+
+.dash-cc-amount {
+  font-family: var(--font-mono, 'JetBrains Mono', monospace);
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--text-primary, #F2F7F5);
+}
+
+.dash-cc-item-meta {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 11px;
+  background: var(--bg-canvas, #09110F);
+}
+
+.dash-cc-meta-label {
+  display: block;
+  font-size: 0.66rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted, #6E857D);
+  margin-bottom: 2px;
+}
+
+.dash-cc-meta-val {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-primary, #F2F7F5);
+}
+
+.dash-cc-due-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.dash-cc-est-pill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.64rem;
+  font-weight: 700;
+  background: rgba(240, 180, 74, 0.16);
+  color: #F0B44A;
+}
+
+.dash-cc-item-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.dash-cc-tx-count {
+  font-size: 0.74rem;
+  color: var(--text-muted, #6E857D);
+}
+
+.dash-cc-item-btn {
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: var(--bg-surface-muted, #1D2E2A);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: var(--text-primary, #F2F7F5);
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.dash-cc-item-btn:hover {
+  border-color: rgba(40, 201, 145, 0.4);
+  color: #35D49A;
+}
+
+.dash-cc-footnote {
+  margin: 0;
+  font-size: 0.76rem;
+  color: var(--text-secondary, #98ADA6);
+}
+
+.dash-cc-footnote a {
+  color: #35D49A;
+  font-weight: 600;
+}
+
+@media (max-width: 600px) {
+  .dash-cc-item-meta {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* Error State Card */
 .dash-state-card {
   max-width: 440px;

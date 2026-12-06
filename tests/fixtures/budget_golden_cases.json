@@ -1,0 +1,560 @@
+{
+  "version": "2.5.0",
+  "rcbcStatements": {
+    "todayYmd": "2026-12-10",
+    "card": {
+      "id": "pm-rcbc",
+      "type": "credit",
+      "label": "RCBC Credit Card",
+      "statement_cutoff_day": 8,
+      "due_days_after_cutoff": 25,
+      "payment_due_day": null,
+      "statement_due_overrides": {
+        "2026-09": { "due_date": "2026-10-05", "paid": true, "estimated": false },
+        "2026-10": { "due_date": "2026-11-03", "paid": true, "estimated": false },
+        "2026-11": { "due_date": "2026-12-03", "paid": true, "estimated": false },
+        "2026-12": { "due_date": "2027-01-04", "paid": false, "estimated": true },
+        "2027-01": { "due_date": "2027-02-02", "paid": false, "estimated": true }
+      }
+    },
+    "expenses": [
+      { "id": "e-sep-1", "payment_method_id": "pm-rcbc", "amount": 1200.5, "expense_date": "2026-08-09", "description": "Sep cycle start" },
+      { "id": "e-sep-2", "payment_method_id": "pm-rcbc", "amount": 800, "expense_date": "2026-09-08", "description": "Sep cutoff day" },
+      { "id": "e-oct-1", "payment_method_id": "pm-rcbc", "amount": 3500, "expense_date": "2026-09-09", "description": "Oct cycle start" },
+      { "id": "e-nov-1", "payment_method_id": "pm-rcbc", "amount": 4200, "expense_date": "2026-10-15", "description": "Nov cycle mid" },
+      { "id": "e-dec-1", "payment_method_id": "pm-rcbc", "amount": 1500.25, "expense_date": "2026-11-09", "description": "Dec cycle start" },
+      { "id": "e-dec-2", "payment_method_id": "pm-rcbc", "amount": 2499.75, "expense_date": "2026-12-08", "description": "Dec cutoff day" },
+      { "id": "e-jan-1", "payment_method_id": "pm-rcbc", "amount": 999, "expense_date": "2026-12-09", "description": "Jan cycle start" },
+      { "id": "e-other", "payment_method_id": "pm-cash", "amount": 5000, "expense_date": "2026-12-01", "description": "Cash ignored" }
+    ],
+    "cases": [
+      {
+        "statementYear": 2026,
+        "statementMonth": 9,
+        "expected": {
+          "statementKey": "2026-09",
+          "coverageStartYmd": "2026-08-09",
+          "cutoffYmd": "2026-09-08",
+          "dueDateYmd": "2026-10-05",
+          "isDueEstimated": false,
+          "isPaid": true,
+          "status": "paid",
+          "totalAmount": 2000.5,
+          "transactionCount": 2
+        }
+      },
+      {
+        "statementYear": 2026,
+        "statementMonth": 10,
+        "expected": {
+          "statementKey": "2026-10",
+          "coverageStartYmd": "2026-09-09",
+          "cutoffYmd": "2026-10-08",
+          "dueDateYmd": "2026-11-03",
+          "isDueEstimated": false,
+          "isPaid": true,
+          "status": "paid",
+          "totalAmount": 3500,
+          "transactionCount": 1
+        }
+      },
+      {
+        "statementYear": 2026,
+        "statementMonth": 11,
+        "expected": {
+          "statementKey": "2026-11",
+          "coverageStartYmd": "2026-10-09",
+          "cutoffYmd": "2026-11-08",
+          "dueDateYmd": "2026-12-03",
+          "isDueEstimated": false,
+          "isPaid": true,
+          "status": "paid",
+          "totalAmount": 4200,
+          "transactionCount": 1
+        }
+      },
+      {
+        "statementYear": 2026,
+        "statementMonth": 12,
+        "expected": {
+          "statementKey": "2026-12",
+          "coverageStartYmd": "2026-11-09",
+          "cutoffYmd": "2026-12-08",
+          "dueDateYmd": "2027-01-04",
+          "isDueEstimated": true,
+          "isPaid": false,
+          "status": "statement_closed",
+          "totalAmount": 4000,
+          "transactionCount": 2
+        }
+      },
+      {
+        "statementYear": 2027,
+        "statementMonth": 1,
+        "expected": {
+          "statementKey": "2027-01",
+          "coverageStartYmd": "2026-12-09",
+          "cutoffYmd": "2027-01-08",
+          "dueDateYmd": "2027-02-02",
+          "isDueEstimated": true,
+          "isPaid": false,
+          "status": "open_cycle",
+          "totalAmount": 999,
+          "transactionCount": 1
+        }
+      }
+    ]
+  },
+  "shortMonthCutoffClamping": [
+    {
+      "label": "cutoff 31 in Jan 2027",
+      "cutoffDay": 31,
+      "statementYear": 2027,
+      "statementMonth": 1,
+      "expectedCoverageStartYmd": "2027-01-01",
+      "expectedCutoffYmd": "2027-01-31"
+    },
+    {
+      "label": "cutoff 31 in Feb 2027 (non-leap)",
+      "cutoffDay": 31,
+      "statementYear": 2027,
+      "statementMonth": 2,
+      "expectedCoverageStartYmd": "2027-02-01",
+      "expectedCutoffYmd": "2027-02-28"
+    },
+    {
+      "label": "cutoff 31 in Mar 2027 (non-leap prev Feb 28)",
+      "cutoffDay": 31,
+      "statementYear": 2027,
+      "statementMonth": 3,
+      "expectedCoverageStartYmd": "2027-03-01",
+      "expectedCutoffYmd": "2027-03-31"
+    },
+    {
+      "label": "cutoff 31 in Feb 2028 (leap year)",
+      "cutoffDay": 31,
+      "statementYear": 2028,
+      "statementMonth": 2,
+      "expectedCoverageStartYmd": "2028-02-01",
+      "expectedCutoffYmd": "2028-02-29"
+    },
+    {
+      "label": "cutoff 31 in Mar 2028 (leap prev Feb 29)",
+      "cutoffDay": 31,
+      "statementYear": 2028,
+      "statementMonth": 3,
+      "expectedCoverageStartYmd": "2028-03-01",
+      "expectedCutoffYmd": "2028-03-31"
+    },
+    {
+      "label": "cutoff 30 in Feb 2027",
+      "cutoffDay": 30,
+      "statementYear": 2027,
+      "statementMonth": 2,
+      "expectedCoverageStartYmd": "2027-01-31",
+      "expectedCutoffYmd": "2027-02-28"
+    }
+  ],
+  "weekendDueDateRollForward": [
+    {
+      "label": "Saturday 2026-10-03 rolls to Monday 2026-10-05",
+      "card": { "id": "c1", "type": "credit", "label": "Card A", "statement_cutoff_day": 8, "due_days_after_cutoff": 25 },
+      "statementYear": 2026,
+      "statementMonth": 9,
+      "todayYmd": "2026-09-20",
+      "expectedDueDateYmd": "2026-10-05",
+      "expectedIsDueEstimated": true
+    },
+    {
+      "label": "Sunday 2026-10-04 rolls to Monday 2026-10-05",
+      "card": { "id": "c2", "type": "credit", "label": "Card B", "statement_cutoff_day": 9, "due_days_after_cutoff": 25 },
+      "statementYear": 2026,
+      "statementMonth": 9,
+      "todayYmd": "2026-09-20",
+      "expectedDueDateYmd": "2026-10-05",
+      "expectedIsDueEstimated": true
+    },
+    {
+      "label": "Saturday 2027-01-02 rolls to Monday 2027-01-04",
+      "card": { "id": "c1", "type": "credit", "label": "Card A", "statement_cutoff_day": 8, "due_days_after_cutoff": 25 },
+      "statementYear": 2026,
+      "statementMonth": 12,
+      "todayYmd": "2026-12-15",
+      "expectedDueDateYmd": "2027-01-04",
+      "expectedIsDueEstimated": true
+    },
+    {
+      "label": "Thursday 2026-12-03 stays Thursday",
+      "card": { "id": "c1", "type": "credit", "label": "Card A", "statement_cutoff_day": 8, "due_days_after_cutoff": 25 },
+      "statementYear": 2026,
+      "statementMonth": 11,
+      "todayYmd": "2026-11-20",
+      "expectedDueDateYmd": "2026-12-03",
+      "expectedIsDueEstimated": true
+    },
+    {
+      "label": "payment_due_day > cutoffDay stays in same month",
+      "card": { "id": "c3", "type": "credit", "label": "Card C", "statement_cutoff_day": 5, "payment_due_day": 25 },
+      "statementYear": 2027,
+      "statementMonth": 2,
+      "todayYmd": "2027-02-10",
+      "expectedDueDateYmd": "2027-02-25",
+      "expectedIsDueEstimated": true
+    },
+    {
+      "label": "payment_due_day <= cutoffDay moves to next month and clamps Feb 28",
+      "card": { "id": "c4", "type": "credit", "label": "Card D", "statement_cutoff_day": 31, "payment_due_day": 31 },
+      "statementYear": 2027,
+      "statementMonth": 1,
+      "todayYmd": "2027-02-10",
+      "expectedDueDateYmd": "2027-02-28",
+      "expectedIsDueEstimated": true
+    }
+  ],
+  "installmentPlans": {
+    "todayYmd": "2027-01-15",
+    "expenses": [
+      {
+        "id": "inst-1",
+        "wallet_id": "w1",
+        "category_id": "cat-tech",
+        "payment_method_id": "pm-rcbc",
+        "amount": 2500,
+        "description": "MacBook Air (1/6)",
+        "expense_date": "2026-12-10",
+        "installment_group_id": "grp-macbook",
+        "installment_index": 1,
+        "installment_total": 6
+      },
+      {
+        "id": "inst-2",
+        "wallet_id": "w1",
+        "category_id": "cat-tech",
+        "payment_method_id": "pm-rcbc",
+        "amount": 2500,
+        "description": "MacBook Air (2/6)",
+        "expense_date": "2027-01-10",
+        "installment_group_id": "grp-macbook",
+        "installment_index": 2,
+        "installment_total": 6
+      },
+      {
+        "id": "inst-3",
+        "wallet_id": "w1",
+        "category_id": "cat-tech",
+        "payment_method_id": "pm-rcbc",
+        "amount": 2500,
+        "description": "MacBook Air (3/6)",
+        "expense_date": "2027-02-10",
+        "installment_group_id": "grp-macbook",
+        "installment_index": 3,
+        "installment_total": 6
+      },
+      {
+        "id": "inst-4",
+        "wallet_id": "w1",
+        "category_id": "cat-tech",
+        "payment_method_id": "pm-rcbc",
+        "amount": 2500,
+        "description": "MacBook Air (4/6)",
+        "expense_date": "2027-03-10",
+        "installment_group_id": "grp-macbook",
+        "installment_index": 4,
+        "installment_total": 6
+      },
+      {
+        "id": "inst-5",
+        "wallet_id": "w1",
+        "category_id": "cat-tech",
+        "payment_method_id": "pm-rcbc",
+        "amount": 2500,
+        "description": "MacBook Air (5/6)",
+        "expense_date": "2027-04-10",
+        "installment_group_id": "grp-macbook",
+        "installment_index": 5,
+        "installment_total": 6
+      },
+      {
+        "id": "inst-6",
+        "wallet_id": "w1",
+        "category_id": "cat-tech",
+        "payment_method_id": "pm-rcbc",
+        "amount": 2500,
+        "description": "MacBook Air (6/6)",
+        "expense_date": "2027-05-10",
+        "installment_group_id": "grp-macbook",
+        "installment_index": 6,
+        "installment_total": 6
+      },
+      {
+        "id": "leg-1",
+        "wallet_id": "w1",
+        "category_id": "cat-home",
+        "payment_method_id": "pm-rcbc",
+        "amount": 1000,
+        "description": "Standing Desk (1/3)",
+        "expense_date": "2026-12-20"
+      },
+      {
+        "id": "leg-2",
+        "wallet_id": "w1",
+        "category_id": "cat-home",
+        "payment_method_id": "pm-rcbc",
+        "amount": 1000,
+        "description": "Standing Desk (2/3)",
+        "expense_date": "2027-01-20"
+      },
+      {
+        "id": "leg-3",
+        "wallet_id": "w1",
+        "category_id": "cat-home",
+        "payment_method_id": "pm-rcbc",
+        "amount": 1000,
+        "description": "Standing Desk (3/3)",
+        "expense_date": "2027-02-20"
+      },
+      {
+        "id": "done-1",
+        "wallet_id": "w1",
+        "category_id": "cat-tech",
+        "payment_method_id": "pm-rcbc",
+        "amount": 1500,
+        "description": "AirPods (1/2)",
+        "expense_date": "2026-12-01",
+        "installment_group_id": "grp-airpods",
+        "installment_index": 1,
+        "installment_total": 2
+      },
+      {
+        "id": "done-2",
+        "wallet_id": "w1",
+        "category_id": "cat-tech",
+        "payment_method_id": "pm-rcbc",
+        "amount": 1500,
+        "description": "AirPods (2/2)",
+        "expense_date": "2027-01-01",
+        "installment_group_id": "grp-airpods",
+        "installment_index": 2,
+        "installment_total": 2
+      },
+      {
+        "id": "decoy-1",
+        "wallet_id": "w1",
+        "category_id": "cat-home",
+        "payment_method_id": "pm-cash",
+        "amount": 500,
+        "description": "Not Monthly (1/2)",
+        "expense_date": "2027-01-01"
+      },
+      {
+        "id": "decoy-2",
+        "wallet_id": "w1",
+        "category_id": "cat-home",
+        "payment_method_id": "pm-cash",
+        "amount": 500,
+        "description": "Not Monthly (2/2)",
+        "expense_date": "2027-01-05"
+      }
+    ],
+    "expected": {
+      "totalPlans": 3,
+      "activeCount": 2,
+      "completedCount": 1,
+      "totalMonthlyCommitment": 3500,
+      "totalRemainingBalance": 12000,
+      "macbook": {
+        "title": "MacBook Air",
+        "totalMonths": 6,
+        "paidCount": 2,
+        "remainingCount": 4,
+        "monthlyAmount": 2500,
+        "totalAmount": 15000,
+        "remainingBalance": 10000,
+        "nextDueDate": "2027-02-10",
+        "endDate": "2027-05-10",
+        "isCompleted": false,
+        "isLegacyGroup": false
+      },
+      "standingDesk": {
+        "title": "Standing Desk",
+        "totalMonths": 3,
+        "paidCount": 1,
+        "remainingCount": 2,
+        "monthlyAmount": 1000,
+        "totalAmount": 3000,
+        "remainingBalance": 2000,
+        "nextDueDate": "2027-01-20",
+        "endDate": "2027-02-20",
+        "isCompleted": false,
+        "isLegacyGroup": true
+      },
+      "airpods": {
+        "title": "AirPods",
+        "totalMonths": 2,
+        "paidCount": 2,
+        "remainingCount": 0,
+        "monthlyAmount": 1500,
+        "totalAmount": 3000,
+        "remainingBalance": 0,
+        "nextDueDate": null,
+        "endDate": "2027-01-01",
+        "isCompleted": true,
+        "isLegacyGroup": false
+      }
+    }
+  },
+  "monthCloseout": {
+    "todayYmd": "2027-01-31",
+    "currentInput": {
+      "year": 2027,
+      "month": 1,
+      "monthIncome": [
+        { "id": "inc-1", "wallet_id": "w1", "amount": 50000, "income_date": "2027-01-01", "budget_allocation": "budget" }
+      ],
+      "monthExpenses": [
+        { "id": "exp-rent", "wallet_id": "w1", "amount": 10000, "expense_date": "2027-01-05", "recurring_id": "r-rent", "expense_class": "essential" },
+        { "id": "exp-elec", "wallet_id": "w1", "amount": 3200, "expense_date": "2027-01-18", "variable_bill_id": "r-elec", "expense_class": "essential" },
+        { "id": "exp-groc", "wallet_id": "w1", "amount": 6500, "expense_date": "2027-01-12", "categories": { "name": "Grocery" } },
+        { "id": "exp-util", "wallet_id": "w1", "amount": 1500, "expense_date": "2027-01-14", "categories": { "name": "Utilities" } },
+        { "id": "exp-dine", "wallet_id": "w1", "amount": 4000, "expense_date": "2027-01-20", "categories": { "name": "Restaurant" } }
+      ],
+      "recurring": [
+        { "id": "r-rent", "type": "expense", "amount": 10000, "description": "Rent", "wallet_id": "w1", "frequency_type": "monthly", "day_of_month": 5, "expense_class": "essential", "is_active": true },
+        { "id": "r-elec", "type": "expense", "amount": 4000, "description": "Meralco", "wallet_id": "w1", "frequency_type": "monthly", "day_of_month": 20, "expense_class": "essential", "is_variable_bill": true, "spillover_wants_pct": 50, "is_active": true }
+      ],
+      "budgetSettings": {
+        "emergency_mode": "percent",
+        "emergency_value": 20,
+        "grocery_budget": 8000,
+        "utilities_budget": 2000
+      },
+      "sinkingFunds": [
+        { "id": "sf-1", "name": "Car Reg", "target_amount": 6000, "saved_amount": 0, "target_date": "2027-03-01", "monthly_override": 2000, "is_active": true }
+      ],
+      "variableBillMonths": [],
+      "bucketTransfers": [
+        { "id": "bt-1", "transfer_date": "2027-01-25", "from_bucket": "monthly_ef_plan", "to_bucket": "emergency", "amount": 2000 }
+      ]
+    },
+    "prevInput": {
+      "year": 2026,
+      "month": 12,
+      "monthIncome": [
+        { "id": "p-inc-1", "wallet_id": "w1", "amount": 50000, "income_date": "2026-12-01", "budget_allocation": "budget" }
+      ],
+      "monthExpenses": [
+        { "id": "p-exp-1", "wallet_id": "w1", "amount": 20000, "expense_date": "2026-12-10", "categories": { "name": "Restaurant" } }
+      ],
+      "recurring": [],
+      "budgetSettings": { "emergency_mode": "percent", "emergency_value": 20, "grocery_budget": 8000, "utilities_budget": 0 }
+    },
+    "expected": {
+      "unsettledVariableBillCount": 1,
+      "projectedEfRemaining": 2800,
+      "sweepableLeftovers": {
+        "grocery": 1500,
+        "utilities": 500,
+        "wants": 15200,
+        "total": 17200
+      },
+      "scorecard": {
+        "income": 50000,
+        "spent": 25200,
+        "saved": 6800,
+        "wantsLeft": 15200,
+        "prevSpentDelta": 5200
+      },
+      "isReadyToClose": false
+    }
+  },
+  "billReminders": {
+    "todayYmd": "2027-01-02",
+    "leadDays": 2,
+    "recurring": [
+      { "id": "r-due-soon", "type": "expense", "amount": 1500, "description": "PLDT Fiber", "wallet_id": "w1", "frequency_type": "monthly", "day_of_month": 4, "is_active": true },
+      { "id": "r-too-far", "type": "expense", "amount": 12000, "description": "Rent", "wallet_id": "w1", "frequency_type": "monthly", "day_of_month": 10, "is_active": true },
+      { "id": "r-already-logged", "type": "expense", "amount": 550, "description": "Netflix", "wallet_id": "w1", "frequency_type": "monthly", "day_of_month": 3, "is_active": true },
+      { "id": "r-var-unsettled", "type": "expense", "amount": 4000, "description": "Meralco", "wallet_id": "w1", "frequency_type": "monthly", "day_of_month": 4, "is_variable_bill": true, "is_active": true },
+      { "id": "r-var-settled", "type": "expense", "amount": 800, "description": "Maynilad", "wallet_id": "w1", "frequency_type": "monthly", "day_of_month": 3, "is_variable_bill": true, "is_active": true },
+      { "id": "r-flex", "type": "expense", "amount": 1000, "description": "Water Refill", "wallet_id": "w1", "frequency_type": "flexible_monthly", "is_active": true },
+      { "id": "r-inc", "type": "income", "amount": 50000, "description": "Salary", "wallet_id": "w1", "frequency_type": "monthly", "day_of_month": 3, "is_active": true }
+    ],
+    "paymentMethods": [
+      {
+        "id": "pm-rcbc",
+        "type": "credit",
+        "label": "RCBC Credit Card",
+        "statement_cutoff_day": 8,
+        "due_days_after_cutoff": 25,
+        "statement_due_overrides": {
+          "2026-12": { "due_date": "2027-01-04", "paid": false, "estimated": true }
+        }
+      },
+      {
+        "id": "pm-paid-card",
+        "type": "credit",
+        "label": "Paid Card",
+        "statement_cutoff_day": 8,
+        "due_days_after_cutoff": 25,
+        "statement_due_overrides": {
+          "2026-12": { "due_date": "2027-01-04", "paid": true, "estimated": false }
+        }
+      }
+    ],
+    "monthExpenses": [
+      { "id": "e-net", "wallet_id": "w1", "amount": 550, "expense_date": "2027-01-02", "recurring_id": "r-already-logged" }
+    ],
+    "allExpenses": [
+      { "id": "e-net", "wallet_id": "w1", "amount": 550, "expense_date": "2027-01-02", "recurring_id": "r-already-logged" },
+      { "id": "e-cc-dec", "wallet_id": "w1", "payment_method_id": "pm-rcbc", "amount": 3250, "expense_date": "2026-11-25" }
+    ],
+    "variableBillMonths": [
+      { "recurring_id": "r-var-settled", "year": 2027, "month": 1, "is_settled": true }
+    ],
+    "expectedIds": [
+      "cc-due-pm-rcbc-2026-12",
+      "recurring-r-due-soon-2027-01-04",
+      "variable-r-var-unsettled-2027-01"
+    ],
+    "expectedKinds": ["credit_card_due", "recurring_expense", "variable_bill"]
+  },
+  "coreBudgetWaterfall": {
+    "input": {
+      "year": 2027,
+      "month": 1,
+      "monthIncome": [
+        { "id": "i-1", "wallet_id": "w1", "amount": 65000.5, "income_date": "2027-01-01", "budget_allocation": "budget" }
+      ],
+      "monthExpenses": [
+        { "id": "e-1", "wallet_id": "w1", "amount": 15000, "expense_date": "2027-01-05", "recurring_id": "r-rent", "expense_class": "essential" },
+        { "id": "e-2", "wallet_id": "w1", "amount": 4500, "expense_date": "2027-01-08", "categories": { "name": "Grocery" } },
+        { "id": "e-3", "wallet_id": "w1", "amount": 2200, "expense_date": "2027-01-09", "categories": { "name": "Bills" } },
+        { "id": "e-4", "wallet_id": "w1", "amount": 1800, "expense_date": "2027-01-10", "categories": { "name": "Restaurant" } }
+      ],
+      "recurring": [
+        { "id": "r-rent", "type": "expense", "amount": 15000, "description": "Rent", "wallet_id": "w1", "frequency_type": "monthly", "day_of_month": 5, "expense_class": "essential", "is_active": true }
+      ],
+      "budgetSettings": {
+        "emergency_mode": "percent",
+        "emergency_value": 20,
+        "grocery_budget": 8000,
+        "utilities_budget": 3000
+      },
+      "sinkingFunds": [
+        { "id": "sf-1", "name": "Insurance", "target_amount": 12000, "saved_amount": 0, "target_date": "2027-06-01", "is_active": true }
+      ],
+      "todayYmd": "2027-01-12"
+    },
+    "expected": {
+      "plannedIncome": 65000.5,
+      "committedEssentials": 15000,
+      "sinkingFundMonthly": 2000,
+      "groceryBudget": 8000,
+      "utilitiesBudget": 3000,
+      "moneyLeftToAllocate": 37000.5,
+      "emergencyAllocation": 7400.1,
+      "wantsAllowance": 29600.4,
+      "wantsLeftMonth": 27800.4
+    }
+  }
+}

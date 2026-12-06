@@ -917,74 +917,90 @@ fun ExpenseFormSheet(
                         }
 
                         AnimatedVisibility(visible = isInstallment) {
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(top = 8.dp, bottom = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Text(
-                                    text = "Months (2–60)",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = ObsidianColors.TextSecondary
-                                )
                                 Row(
+                                    modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            if (installmentMonths > 2) installmentMonths--
-                                        },
-                                        enabled = installmentMonths > 2,
-                                        shape = RoundedCornerShape(12.dp),
-                                        border = BorderStroke(1.dp, ObsidianColors.Hairline),
-                                        contentPadding = PaddingValues(0.dp),
-                                        modifier = Modifier.size(48.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Remove,
-                                            contentDescription = "Decrease months",
-                                            tint = if (installmentMonths > 2) {
-                                                ObsidianColors.TextPrimary
-                                            } else {
-                                                ObsidianColors.TextMuted
-                                            }
-                                        )
-                                    }
-
                                     Text(
-                                        text = "$installmentMonths mo",
-                                        style = MonoStyle.copy(
-                                            fontSize = 16.sp,
-                                            fontWeight = FontWeight.Bold
-                                        ),
-                                        color = ObsidianColors.EmeraldBright,
-                                        modifier = Modifier.padding(horizontal = 6.dp)
+                                        text = "Months (2–60)",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = ObsidianColors.TextSecondary
                                     )
-
-                                    OutlinedButton(
-                                        onClick = {
-                                            if (installmentMonths < 60) installmentMonths++
-                                        },
-                                        enabled = installmentMonths < 60,
-                                        shape = RoundedCornerShape(12.dp),
-                                        border = BorderStroke(1.dp, ObsidianColors.Hairline),
-                                        contentPadding = PaddingValues(0.dp),
-                                        modifier = Modifier.size(48.dp)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Add,
-                                            contentDescription = "Increase months",
-                                            tint = if (installmentMonths < 60) {
-                                                ObsidianColors.TextPrimary
-                                            } else {
-                                                ObsidianColors.TextMuted
-                                            }
+                                        OutlinedButton(
+                                            onClick = {
+                                                if (installmentMonths > 2) installmentMonths--
+                                            },
+                                            enabled = installmentMonths > 2,
+                                            shape = RoundedCornerShape(12.dp),
+                                            border = BorderStroke(1.dp, ObsidianColors.Hairline),
+                                            contentPadding = PaddingValues(0.dp),
+                                            modifier = Modifier.size(48.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Remove,
+                                                contentDescription = "Decrease months",
+                                                tint = if (installmentMonths > 2) {
+                                                    ObsidianColors.TextPrimary
+                                                } else {
+                                                    ObsidianColors.TextMuted
+                                                }
+                                            )
+                                        }
+
+                                        Text(
+                                            text = "$installmentMonths mo",
+                                            style = MonoStyle.copy(
+                                                fontSize = 16.sp,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = ObsidianColors.EmeraldBright,
+                                            modifier = Modifier.padding(horizontal = 6.dp)
                                         )
+
+                                        OutlinedButton(
+                                            onClick = {
+                                                if (installmentMonths < 60) installmentMonths++
+                                            },
+                                            enabled = installmentMonths < 60,
+                                            shape = RoundedCornerShape(12.dp),
+                                            border = BorderStroke(1.dp, ObsidianColors.Hairline),
+                                            contentPadding = PaddingValues(0.dp),
+                                            modifier = Modifier.size(48.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Add,
+                                                contentDescription = "Increase months",
+                                                tint = if (installmentMonths < 60) {
+                                                    ObsidianColors.TextPrimary
+                                                } else {
+                                                    ObsidianColors.TextMuted
+                                                }
+                                            )
+                                        }
                                     }
                                 }
+                                val previewAmount = amountText.toDoubleOrNull()
+                                val previewText = if (previewAmount != null && previewAmount > 0.0) {
+                                    "Creates $installmentMonths grouped monthly charges of ${FinanceMath.formatPhpCurrency(previewAmount)} starting $dateStr"
+                                } else {
+                                    "Creates $installmentMonths grouped monthly charges starting $dateStr"
+                                }
+                                Text(
+                                    text = previewText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ObsidianColors.ElectricViolet
+                                )
                             }
                         }
                     }

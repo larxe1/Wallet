@@ -27,10 +27,17 @@ A visible-by-default web personal ledger (with optional privacy masking toggle) 
 
 ## Capabilities and Constraints
 
-- **Brand & Release**: `Money Tracker` (`v1.4.0`, build `6`), preserving release history from `v1.0.0` (formerly WalletWatch).
+- **Brand & Release**: `Money Tracker` (`v1.5.0`, build `10`), preserving release history from `v1.0.0` (formerly WalletWatch).
 - **Dashboard, Cash on Hand & Money Left Waterfall**:
   - `BalanceCard` displays cumulative **Cash on Hand** (`allTotalIncome - allTotalExpenses`), while period KPI cards show selected **Monthly Income** (`periodIncome`) and **Monthly Spent** (`periodExpenses`), plus a **Spending Trend** chart (`Trend | Categories | Averages`) fetched via parallel queries in `useDashboard`.
-  - `BudgetPlanPanel` wires `useBudgetPlan` and `budgetMath.js` to calculate the zero-based **Monthly Money Left** waterfall (`Monthly Income` -> `- Essential Commitments` -> `- Sinking Funds` -> `= Money Left to Allocate` -> `- Emergency Fund` (`%` or `₱`) -> `= Wants Allowance` -> `- Non-Essential Recurring & Wants Spent` -> `= Wants Left`) with **Left This Month**, **Safe / Day**, and **Safe / Week** pacing.
+  - `BudgetPlanPanel` wires `useBudgetPlan` and `budgetMath.js` to calculate the zero-based **Monthly Money Left** waterfall (`Monthly Income` -> `- Essential Commitments` -> `- Sinking Funds` -> `= Money Left to Allocate` -> `- Emergency Fund` (`%` or `₱`) -> `= Wants Allowance` -> `- Non-Essential Recurring & Wants Spent` -> `= Wants Left`) with **Left This Month**, **Safe / Day**, and **Safe / Week** pacing, plus a guided **Month-End Closeout Wizard** for settling variable bills, locking Projected EF, sweeping unspent leftovers, and reviewing the month scorecard.
+  - **Credit Card Billing Cycles & Statements**: Cards configured with `statement_cutoff_day` and `due_days_after_cutoff` or `payment_due_day` display cross-month statement coverage windows, due dates (with weekend roll-forward and per-statement overrides), paid status toggles, and itemized charges.
+- **Installments & All-Time Search**:
+  - Multi-month installments created from Expenses, Calendar, or Dashboard share an `installment_group_id` (`1..N`) and surface in the collapsible **Installment Tracker** on Expenses with progress bars, next due/end dates, group editing, and future installment cleanup.
+  - **All-Time Global Search** (`Ctrl K` / `"All-Time Search"` / `"All Months"`) searches across all expenses and income with type, date range, category, and payment method filters, live totals, jump-to-month navigation, and 1-click CSV export.
+- **Data Safety, Categories & Settings**:
+  - Categories support renaming/icon editing, server-backed merging (`merge_categories`), and usage count warnings before deletion; payment methods show usage counts before deletion and inline billing cycle configuration for credit cards.
+  - **Data Safety & Backups** exports all transactions to formula-safe CSV, downloads schema-versioned full JSON backups, and validates backup files before storage.
 - **Variable Bills & Sinking Funds**:
   - Variable/capped expense rules reserve their monthly cap while unsettled, deduct overages from Wants immediately, and split settled leftovers by `spillover_wants_pct` (50% Wants / 50% Emergency default) when marked settled.
   - Sinking funds track goal targets, saved amounts, target dates, cadence (`one_time`, `semi_annual`, `annual`), optional monthly overrides, and quick top-ups.

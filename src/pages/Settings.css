@@ -440,8 +440,319 @@
   flex-wrap: wrap;
 }
 
+/* Payment Method Billing Cycle Editor */
+.set-pm-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.set-pm-label-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.set-pm-cycle-pill {
+  font-size: 0.72rem;
+  color: var(--text-muted, #688676);
+}
+
+.set-pm-cycle-pill.is-configured {
+  color: var(--accent-emerald-bright, #35D49A);
+  font-weight: 600;
+}
+
+.set-pm-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.set-cycle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  background: rgba(142, 124, 248, 0.12);
+  border: 1px solid rgba(142, 124, 248, 0.28);
+  color: #B4A8FC;
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.set-cycle-btn:hover,
+.set-cycle-btn.is-active {
+  background: rgba(142, 124, 248, 0.22);
+  border-color: rgba(142, 124, 248, 0.45);
+}
+
+.set-billing-editor {
+  background: rgba(9, 17, 15, 0.65);
+  border: 1px solid rgba(142, 124, 248, 0.24);
+  border-radius: 12px;
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.set-billing-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.set-billing-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.set-billing-field label {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--text-secondary, #9bb8a9);
+}
+
+.set-billing-mode-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--bg-surface-elevated, #172622);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.set-billing-tab {
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--text-secondary, #9bb8a9);
+  cursor: pointer;
+  text-align: center;
+}
+
+.set-billing-tab.is-active {
+  background: rgba(40, 201, 145, 0.16);
+  color: var(--accent-emerald-bright, #35D49A);
+}
+
+.set-billing-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.set-billing-preview {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #B4A8FC;
+}
+
+.set-billing-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Category Chip Controls (Edit / Merge / Delete) */
+.set-cat-chip-controls {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.set-cat-ctrl-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  color: var(--text-muted, #688676);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.set-cat-ctrl-btn:hover {
+  background: rgba(40, 201, 145, 0.14);
+  color: var(--accent-emerald-bright, #35D49A);
+}
+
+.set-cat-ctrl-btn.is-delete:hover {
+  background: rgba(240, 100, 120, 0.16);
+  color: var(--accent-danger, #F06478);
+}
+
+/* Merge Category Modal */
+.set-merge-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(5, 11, 9, 0.78);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  z-index: 1000;
+}
+
+.set-merge-panel {
+  width: 100%;
+  max-width: 440px;
+  background: var(--bg-surface, #121E1B);
+  border: 1px solid var(--border-glass, rgba(255, 255, 255, 0.14));
+  border-radius: 18px;
+  padding: 20px;
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.set-merge-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.set-merge-header h2 {
+  margin: 0;
+  font-size: 1.08rem;
+}
+
+.set-merge-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.set-merge-desc {
+  margin: 0;
+  font-size: 0.84rem;
+  line-height: 1.45;
+  color: var(--text-secondary, #9bb8a9);
+}
+
+.set-merge-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* Data Safety & Backups */
+.set-backup-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.set-verify-result {
+  border-radius: 12px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(9, 17, 15, 0.6);
+}
+
+.set-verify-result.is-valid {
+  border-color: rgba(40, 201, 145, 0.34);
+  background: rgba(40, 201, 145, 0.08);
+}
+
+.set-verify-result.is-invalid {
+  border-color: rgba(240, 100, 120, 0.36);
+  background: rgba(240, 100, 120, 0.08);
+}
+
+.set-verify-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.set-verify-title-wrap {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.is-valid-icon {
+  color: var(--accent-emerald-bright, #35D49A);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.is-invalid-icon {
+  color: var(--accent-danger, #F06478);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.set-verify-meta {
+  margin: 2px 0 0;
+  font-size: 0.76rem;
+  color: var(--text-secondary, #9bb8a9);
+}
+
+.set-verify-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.set-verify-count-pill {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  background: var(--bg-surface-elevated, #172622);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: var(--text-secondary, #9bb8a9);
+}
+
+.set-verify-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 0.78rem;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.set-verify-list.is-errors {
+  color: var(--accent-danger, #F06478);
+}
+
+.set-verify-list.is-warnings {
+  color: var(--accent-warning, #F0B44A);
+}
+
 @media (max-width: 960px) {
   .set-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .set-billing-grid {
     grid-template-columns: 1fr;
   }
 }
@@ -449,5 +760,9 @@
 @media (max-width: 560px) {
   .set-categories-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .set-pm-item {
+    flex-wrap: wrap;
   }
 }

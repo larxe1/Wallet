@@ -7,7 +7,8 @@ import CategoryIcon, {
 } from './CategoryIcon';
 import './CategoryForm.css';
 
-const CategoryForm = ({ isOpen, onClose, onSave, category }) => {
+const CategoryForm = ({ isOpen, onClose, onSave, category, initialCategory }) => {
+  const activeCategory = initialCategory ?? category ?? null;
   const uid = useId();
   const titleId = `cat-modal-title-${uid}`;
   const nameFieldId = `cat-name-${uid}`;
@@ -18,14 +19,14 @@ const CategoryForm = ({ isOpen, onClose, onSave, category }) => {
   useEffect(() => {
     if (!isOpen) return;
 
-    if (category) {
-      setName(category.name || '');
-      setIcon(normalizeCategoryIconKey(category.icon, category.name));
+    if (activeCategory) {
+      setName(activeCategory.name || '');
+      setIcon(normalizeCategoryIconKey(activeCategory.icon, activeCategory.name));
     } else {
       setName('');
       setIcon('home');
     }
-  }, [category, isOpen]);
+  }, [activeCategory, isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -76,7 +77,7 @@ const CategoryForm = ({ isOpen, onClose, onSave, category }) => {
             transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
           >
             <div className="ww-cat-header">
-              <h2 id={titleId}>{category ? 'Edit Category' : 'Add Category'}</h2>
+              <h2 id={titleId}>{activeCategory ? 'Edit Category' : 'Add Category'}</h2>
               <button
                 type="button"
                 className="ww-cat-close"
@@ -142,7 +143,7 @@ const CategoryForm = ({ isOpen, onClose, onSave, category }) => {
                   Cancel
                 </button>
                 <button type="submit" className="ww-cat-save">
-                  {category ? 'Save Changes' : 'Save Category'}
+                  {activeCategory ? 'Save Changes' : 'Save Category'}
                 </button>
               </div>
             </form>

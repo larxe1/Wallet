@@ -619,14 +619,19 @@ const Calendar = () => {
           if (data.is_installment && data.installment_months > 1) {
             const { is_installment, installment_months, ...expenseData } = data;
             const startDate = parseLocalDate(expenseData.expense_date);
+            const groupId = crypto.randomUUID();
+            const baseDesc = (expenseData.description || '').trim() || 'Installment';
             const expensesToCreate = [];
 
             for (let i = 0; i < installment_months; i++) {
               const installmentDate = format(addMonths(startDate, i), 'yyyy-MM-dd');
               expensesToCreate.push({
                 ...expenseData,
-                description: `${expenseData.description} (Installment ${i + 1}/${installment_months})`,
+                description: `${baseDesc} (${i + 1}/${installment_months})`,
                 expense_date: installmentDate,
+                installment_group_id: groupId,
+                installment_index: i + 1,
+                installment_total: installment_months,
               });
             }
 

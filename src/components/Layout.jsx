@@ -12,10 +12,13 @@ import {
   SlidersHorizontal,
   TrendingUp,
   X,
+  Globe,
 } from 'lucide-react';
 import Sidebar from './Sidebar';
 import ChangelogModal from './ChangelogModal';
+import GlobalSearchModal from './GlobalSearchModal';
 import CategoryIcon from './CategoryIcon';
+import versionInfo from '../../version.json';
 import { useAutoPost } from '../hooks/useAutoPost';
 import { useAuth } from '../context/AuthContext';
 import { useExpenses } from '../hooks/useExpenses';
@@ -59,10 +62,12 @@ const Layout = () => {
     [now]
   );
 
-  const { expenses, fetchExpenses } = useExpenses(currentMonth, currentYear);
-  const { income, fetchIncome } = useIncome(currentMonth, currentYear);
+  const { expenses, fetchExpenses, fetchAllExpenses } = useExpenses(currentMonth, currentYear);
+  const { income, fetchIncome, fetchAllIncome } = useIncome(currentMonth, currentYear);
 
   const [isChangelogOpen, setIsChangelogOpen] = useState(false);
+  const [isGlobalSearchOpen, setIsGlobalSearchOpen] = useState(false);
+  const [globalSearchInitialQuery, setGlobalSearchInitialQuery] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
@@ -109,6 +114,19 @@ const Layout = () => {
     };
     window.addEventListener('keydown', handleGlobalKeyDown);
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+  }, []);
+
+  // CustomEvent listener to launch All-Time Global Search from anywhere (e.g. Expenses page)
+  useEffect(() => {
+    const handleOpenGlobalSearch = (event) => {
+      const nextQuery = typeof event?.detail?.query === 'string' ? event.detail.query : '';
+      setGlobalSearchInitialQuery(nextQuery);
+      setIsSearchOpen(false);
+      setActiveIndex(-1);
+      setIsGlobalSearchOpen(true);
+    };
+    window.addEventListener('moneytracker:open-global-search', handleOpenGlobalSearch);
+    return () => window.removeEventListener('moneytracker:open-global-search', handleOpenGlobalSearch);
   }, []);
 
   // Outside click closes search popover
@@ -262,9 +280,9 @@ const Layout = () => {
                 className="topbar-version-pill tabular-nums"
                 onClick={() => setIsChangelogOpen(true)}
                 title="View release notes"
-                aria-label="Version 1.3.0 release notes"
+                aria-label={`Version ${versionInfo.version} release notes`}
               >
-                v1.3.0
+                v{versionInfo.version}
               </button>
             </div>
 
@@ -309,6 +327,19 @@ const Layout = () => {
                     Ctrl K
                   </kbd>
                 )}
+                <button
+                  type="button"
+                  className="topbar-alltime-trigger"
+                  onClick={() => {
+                    setGlobalSearchInitialQuery(searchQuery.trim());
+                    setIsSearchOpen(false);
+                    setIsGlobalSearchOpen(true);
+                  }}
+                  title="Open All-Time Search across all months"
+                >
+                  <Globe size={13} aria-hidden="true" />
+                  <span>All-Time Search</span>
+                </button>
               </div>
 
               <AnimatePresence>
@@ -408,6 +439,25 @@ const Layout = () => {
                         No pages or current-month transactions match &ldquo;{searchQuery}&rdquo;
                       </div>
                     )}
+
+                    <div className="search-alltime-footer">
+                      <button
+                        type="button"
+                        className="search-alltime-btn"
+                        onClick={() => {
+                          setGlobalSearchInitialQuery(searchQuery.trim());
+                          setIsSearchOpen(false);
+                          setIsGlobalSearchOpen(true);
+                        }}
+                      >
+                        <Globe size={14} aria-hidden="true" />
+                        <span>
+                          All-Time Search
+                          {searchQuery.trim() ? ` for "${searchQuery.trim()}"` : ' & CSV Export'}
+                        </span>
+                        <ArrowRight size={14} aria-hidden="true" />
+                      </button>
+                    </div>
                   </motion.div>
                 )}
               </AnimatePresence>
@@ -441,6 +491,15 @@ const Layout = () => {
       </div>
 
       <ChangelogModal isOpen={isChangelogOpen} onClose={() => setIsChangelogOpen(false)} />
+
+      <GlobalSearchModal
+        isOpen={isGlobalSearchOpen}
+        initialQuery={globalSearchInitialQuery}
+        onClose={() => setIsGlobalSearchOpen(false)}
+        onNavigate={navigateWithTransition}
+        fetchAllExpenses={fetchAllExpenses}
+        fetchAllIncome={fetchAllIncome}
+      />
     </div>
   );
 };

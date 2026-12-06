@@ -66,6 +66,13 @@ data class Category(
 )
 
 @Serializable
+data class StatementDueOverride(
+    @SerialName("due_date") val dueDate: String? = null,
+    val paid: Boolean = false,
+    val estimated: Boolean = false
+)
+
+@Serializable
 data class PaymentMethod(
     val id: String,
     @SerialName("user_id") val userId: String = "",
@@ -73,6 +80,10 @@ data class PaymentMethod(
     val identifier: String? = null,
     val label: String,
     @SerialName("sort_order") val sortOrder: Int = 0,
+    @SerialName("statement_cutoff_day") val statementCutoffDay: Int? = null,
+    @SerialName("due_days_after_cutoff") val dueDaysAfterCutoff: Int? = null,
+    @SerialName("payment_due_day") val paymentDueDay: Int? = null,
+    @SerialName("statement_due_overrides") val statementDueOverrides: Map<String, StatementDueOverride> = emptyMap(),
     @SerialName("created_at") val createdAt: String? = null
 )
 
@@ -91,6 +102,10 @@ data class Expense(
     @SerialName("expense_class") val expenseClass: String? = null,
     @SerialName("variable_bill_id") val variableBillId: String? = null,
     @SerialName("use_emergency_fund") val useEmergencyFund: Boolean = false,
+    @SerialName("installment_group_id") val installmentGroupId: String? = null,
+    @SerialName("installment_index") val installmentIndex: Int? = null,
+    @SerialName("installment_total") val installmentTotal: Int? = null,
+    @SerialName("client_request_id") val clientRequestId: String? = null,
     @SerialName("created_at") val createdAt: String? = null,
     val wallets: WalletSummaryRef? = null,
     val categories: CategorySummaryRef? = null,
@@ -121,6 +136,7 @@ data class Income(
     @SerialName("budget_allocation") val budgetAllocation: String? = null,
     @SerialName("sinking_fund_id") val sinkingFundId: String? = null,
     @SerialName("allocation_splits") val allocationSplits: IncomeAllocationSplits? = null,
+    @SerialName("client_request_id") val clientRequestId: String? = null,
     @SerialName("created_at") val createdAt: String? = null,
     val wallets: WalletSummaryRef? = null,
     @Transient val isProjected: Boolean = false
@@ -224,12 +240,43 @@ data class CategoryInsert(
 )
 
 @Serializable
+data class CategoryUpdate(
+    val name: String,
+    val icon: String
+)
+
+@Serializable
+data class MergeCategoriesResult(
+    @SerialName("moved_expenses") val movedExpenses: Int = 0,
+    @SerialName("moved_recurring") val movedRecurring: Int = 0
+)
+
+data class EntityUsageCount(
+    val expensesCount: Int = 0,
+    val recurringCount: Int = 0
+) {
+    val totalCount: Int get() = expensesCount + recurringCount
+}
+
+@Serializable
 data class PaymentMethodInsert(
     @SerialName("user_id") val userId: String,
     val type: String,
     val label: String,
     val identifier: String? = null,
-    @SerialName("sort_order") val sortOrder: Int = 0
+    @SerialName("sort_order") val sortOrder: Int = 0,
+    @SerialName("statement_cutoff_day") val statementCutoffDay: Int? = null,
+    @SerialName("due_days_after_cutoff") val dueDaysAfterCutoff: Int? = null,
+    @SerialName("payment_due_day") val paymentDueDay: Int? = null,
+    @SerialName("statement_due_overrides") val statementDueOverrides: Map<String, StatementDueOverride>? = null
+)
+
+@Serializable
+data class PaymentMethodBillingUpdate(
+    @SerialName("statement_cutoff_day") val statementCutoffDay: Int? = null,
+    @SerialName("due_days_after_cutoff") val dueDaysAfterCutoff: Int? = null,
+    @SerialName("payment_due_day") val paymentDueDay: Int? = null,
+    @SerialName("statement_due_overrides") val statementDueOverrides: Map<String, StatementDueOverride> = emptyMap()
 )
 
 @Serializable
@@ -245,7 +292,11 @@ data class ExpenseInsert(
     @SerialName("recurring_id") val recurringId: String? = null,
     @SerialName("expense_class") val expenseClass: String? = null,
     @SerialName("variable_bill_id") val variableBillId: String? = null,
-    @SerialName("use_emergency_fund") val useEmergencyFund: Boolean = false
+    @SerialName("use_emergency_fund") val useEmergencyFund: Boolean = false,
+    @SerialName("installment_group_id") val installmentGroupId: String? = null,
+    @SerialName("installment_index") val installmentIndex: Int? = null,
+    @SerialName("installment_total") val installmentTotal: Int? = null,
+    @SerialName("client_request_id") val clientRequestId: String? = null
 )
 
 @Serializable
@@ -258,7 +309,20 @@ data class ExpenseUpdate(
     @SerialName("expense_date") val expenseDate: String,
     @SerialName("expense_class") val expenseClass: String? = null,
     @SerialName("variable_bill_id") val variableBillId: String? = null,
-    @SerialName("use_emergency_fund") val useEmergencyFund: Boolean = false
+    @SerialName("use_emergency_fund") val useEmergencyFund: Boolean = false,
+    @SerialName("installment_group_id") val installmentGroupId: String? = null,
+    @SerialName("installment_index") val installmentIndex: Int? = null,
+    @SerialName("installment_total") val installmentTotal: Int? = null,
+    @SerialName("client_request_id") val clientRequestId: String? = null
+)
+
+@Serializable
+data class InstallmentGroupUpdate(
+    @SerialName("wallet_id") val walletId: String? = null,
+    @SerialName("category_id") val categoryId: String? = null,
+    @SerialName("payment_method_id") val paymentMethodId: String? = null,
+    val amount: Double? = null,
+    val description: String? = null
 )
 
 @Serializable
@@ -271,7 +335,8 @@ data class IncomeInsert(
     @SerialName("recurring_id") val recurringId: String? = null,
     @SerialName("budget_allocation") val budgetAllocation: String? = null,
     @SerialName("sinking_fund_id") val sinkingFundId: String? = null,
-    @SerialName("allocation_splits") val allocationSplits: IncomeAllocationSplits? = null
+    @SerialName("allocation_splits") val allocationSplits: IncomeAllocationSplits? = null,
+    @SerialName("client_request_id") val clientRequestId: String? = null
 )
 
 @Serializable
@@ -702,6 +767,161 @@ data class CashOnHandPeriod(
 data class CashOnHandSummary(
     val thisMonth: CashOnHandPeriod = CashOnHandPeriod(),
     val allTime: CashOnHandPeriod = CashOnHandPeriod()
+)
+
+// --- v2.5 Offline Queue, Bill Reminders, Credit Card Statements, Installments & Closeout ---
+
+@Serializable
+data class PendingTransaction(
+    val id: String,
+    val clientRequestId: String,
+    val type: String, // "expense" | "income"
+    val expenseInsert: ExpenseInsert? = null,
+    val incomeInsert: IncomeInsert? = null,
+    val createdAtIso: String,
+    val attempts: Int = 0,
+    val lastError: String? = null
+)
+
+@Serializable
+data class BillReminderSettings(
+    val enabled: Boolean = false,
+    val leadDays: Int = 2,
+    val includeFlexible: Boolean = false,
+    val hourOfDay: Int = 9,
+    val minute: Int = 0
+)
+
+data class CreditCardStatement(
+    val cardId: String,
+    val cardLabel: String,
+    val statementYear: Int,
+    val statementMonth: Int,
+    val statementKey: String,
+    val label: String,
+    val hasBillingCycle: Boolean,
+    val cutoffDay: Int? = null,
+    val coverageStartYmd: String? = null,
+    val cutoffYmd: String? = null,
+    val dueDateYmd: String? = null,
+    val isDueEstimated: Boolean = false,
+    val isPaid: Boolean = false,
+    val status: String = "unconfigured", // "paid" | "overdue" | "statement_closed" | "open_cycle" | "unconfigured"
+    val daysUntilCutoff: Int? = null,
+    val daysUntilDue: Int? = null,
+    val totalAmount: Double = 0.0,
+    val transactionCount: Int = 0,
+    val transactions: List<Expense> = emptyList(),
+    val override: StatementDueOverride? = null
+)
+
+data class InstallmentPlan(
+    val groupId: String,
+    val title: String,
+    val totalMonths: Int,
+    val paidCount: Int,
+    val remainingCount: Int,
+    val monthlyAmount: Double,
+    val totalAmount: Double,
+    val remainingBalance: Double,
+    val nextDueDate: String? = null,
+    val endDate: String? = null,
+    val paymentMethodId: String? = null,
+    val categoryId: String? = null,
+    val walletId: String? = null,
+    val items: List<Expense> = emptyList(),
+    val isCompleted: Boolean = false,
+    val isLegacyGroup: Boolean = false
+)
+
+data class InstallmentPlanSummary(
+    val plans: List<InstallmentPlan> = emptyList(),
+    val activePlans: List<InstallmentPlan> = emptyList(),
+    val completedPlans: List<InstallmentPlan> = emptyList(),
+    val activeCount: Int = 0,
+    val totalMonthlyCommitment: Double = 0.0,
+    val totalRemainingBalance: Double = 0.0
+)
+
+data class SweepableLeftovers(
+    val grocery: Double = 0.0,
+    val utilities: Double = 0.0,
+    val wants: Double = 0.0,
+    val total: Double = 0.0
+)
+
+data class MonthCloseoutScorecard(
+    val income: Double = 0.0,
+    val spent: Double = 0.0,
+    val saved: Double = 0.0,
+    val wantsLeft: Double = 0.0,
+    val prevSpentDelta: Double? = null
+)
+
+data class MonthCloseoutSummary(
+    val year: Int,
+    val month: Int,
+    val todayYmd: String,
+    val unsettledVariableBills: List<VariableBillStatus> = emptyList(),
+    val unsettledVariableBillCount: Int = 0,
+    val projectedEfRemaining: Double = 0.0,
+    val sweepableLeftovers: SweepableLeftovers = SweepableLeftovers(),
+    val scorecard: MonthCloseoutScorecard = MonthCloseoutScorecard(),
+    val isReadyToClose: Boolean = false
+)
+
+data class UpcomingBillReminder(
+    val id: String,
+    val kind: String, // "recurring_expense" | "variable_bill" | "flexible_expense" | "credit_card_due"
+    val title: String,
+    val amount: Double,
+    val dueDateYmd: String,
+    val daysUntilDue: Int,
+    val isOverdue: Boolean = false,
+    val ruleId: String? = null,
+    val categoryId: String? = null,
+    val paymentMethodId: String? = null,
+    val loggedAmount: Double? = null,
+    val cardId: String? = null,
+    val statementKey: String? = null,
+    val isDueEstimated: Boolean = false
+)
+
+data class GlobalSearchFilters(
+    val typeFilter: String = "all", // "all" | "expense" | "income"
+    val categoryId: String? = null,
+    val paymentMethodId: String? = null,
+    val startDate: String? = null,
+    val endDate: String? = null
+)
+
+data class GlobalSearchResult(
+    val id: String,
+    val type: String, // "expense" | "income"
+    val dateStr: String,
+    val amount: Double,
+    val description: String,
+    val categoryId: String? = null,
+    val categoryName: String? = null,
+    val categoryIcon: String? = null,
+    val paymentMethodId: String? = null,
+    val paymentMethodLabel: String? = null,
+    val walletId: String,
+    val walletName: String? = null,
+    val expense: Expense? = null,
+    val income: Income? = null
+)
+
+data class MutationQueueResult<T>(
+    val data: T? = null,
+    val queuedOffline: Boolean = false
+)
+
+data class OfflineSyncOutcome(
+    val syncedCount: Int = 0,
+    val remainingCount: Int = 0,
+    val requiresAuth: Boolean = false,
+    val hitTransientError: Boolean = false
 )
 
 // --- Home Screen Widget Snapshot Models ---

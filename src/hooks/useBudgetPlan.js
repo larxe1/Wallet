@@ -9,6 +9,7 @@ import {
   todayLocalYmd,
   V2_4_MIGRATION_REQUIRED_ERROR,
 } from '../utils/budgetMath';
+import { fetchAllPages } from '../utils/supabasePagination';
 
 function normalizeBudgetSettings(raw, userId) {
   const merged = { ...DEFAULT_BUDGET_SETTINGS, ...(raw || {}) };
@@ -75,21 +76,30 @@ export const useBudgetPlan = (month, year) => {
           .select('*')
           .eq('user_id', user.id)
           .maybeSingle(),
-        supabase
-          .from('sinking_funds')
-          .select('*')
-          .eq('user_id', user.id)
-          .order('target_date', { ascending: true }),
-        supabase
-          .from('variable_bill_months')
-          .select('*')
-          .eq('user_id', user.id),
-        supabase
-          .from('bucket_transfers')
-          .select('*')
-          .eq('user_id', user.id)
-          .order('transfer_date', { ascending: false })
-          .order('created_at', { ascending: false }),
+        fetchAllPages(() =>
+          supabase
+            .from('sinking_funds')
+            .select('*')
+            .eq('user_id', user.id)
+            .order('target_date', { ascending: true })
+            .order('id', { ascending: true }),
+        ),
+        fetchAllPages(() =>
+          supabase
+            .from('variable_bill_months')
+            .select('*')
+            .eq('user_id', user.id)
+            .order('id', { ascending: true }),
+        ),
+        fetchAllPages(() =>
+          supabase
+            .from('bucket_transfers')
+            .select('*')
+            .eq('user_id', user.id)
+            .order('transfer_date', { ascending: false })
+            .order('created_at', { ascending: false })
+            .order('id', { ascending: true }),
+        ),
       ]);
 
       if (settingsRes.error) {

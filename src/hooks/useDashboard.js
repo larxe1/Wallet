@@ -11,6 +11,7 @@ import {
   toCents,
   todayLocalYmd,
 } from '../utils/budgetMath';
+import { fetchAllPages } from '../utils/supabasePagination';
 
 export const useDashboard = () => {
   const { user } = useAuth();
@@ -40,30 +41,40 @@ export const useDashboard = () => {
           anchorDate = new Date(safeYear, month1Based - 1, 1);
         }
 
-        // Parallel fetch: wallets, expenses, income, and active recurring rules
+        // Parallel paginated fetch: wallets, expenses, income, and active recurring rules
         const [walletsRes, expensesRes, incomeRes, recurringRes] = await Promise.all([
           supabase
             .from('wallets')
             .select('id, name, color, sort_order')
             .eq('user_id', user.id)
-            .order('sort_order', { ascending: true }),
-          supabase
-            .from('expenses')
-            .select(`
-              *,
-              categories(name, icon),
-              wallets(name)
-            `)
-            .eq('user_id', user.id),
-          supabase
-            .from('income')
-            .select('*')
-            .eq('user_id', user.id),
-          supabase
-            .from('recurring_transactions')
-            .select('*')
-            .eq('user_id', user.id)
-            .eq('is_active', true),
+            .order('sort_order', { ascending: true })
+            .order('id', { ascending: true }),
+          fetchAllPages(() =>
+            supabase
+              .from('expenses')
+              .select(`
+                *,
+                categories(name, icon),
+                wallets(name)
+              `)
+              .eq('user_id', user.id)
+              .order('id', { ascending: true }),
+          ),
+          fetchAllPages(() =>
+            supabase
+              .from('income')
+              .select('*')
+              .eq('user_id', user.id)
+              .order('id', { ascending: true }),
+          ),
+          fetchAllPages(() =>
+            supabase
+              .from('recurring_transactions')
+              .select('*')
+              .eq('user_id', user.id)
+              .eq('is_active', true)
+              .order('id', { ascending: true }),
+          ),
         ]);
 
         if (walletsRes.error) throw walletsRes.error;

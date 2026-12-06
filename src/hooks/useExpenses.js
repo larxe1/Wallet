@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import { format } from 'date-fns';
@@ -8,7 +8,9 @@ import {
   MIGRATION_REQUIRED_ERROR,
   resolveExpenseClass,
   V2_3_MIGRATION_REQUIRED_ERROR,
+  V2_5_MIGRATION_REQUIRED_ERROR,
 } from '../utils/budgetMath';
+import { fetchAllPages } from '../utils/supabasePagination';
 
 const EXPENSE_SELECT = `
   *,
@@ -27,16 +29,46 @@ function normalizeExpenseRow(row) {
     expense_class: resolvedClass,
     variable_bill_id: row.variable_bill_id ?? null,
     use_emergency_fund: Boolean(row.use_emergency_fund),
+    installment_group_id: row.installment_group_id ?? null,
+    installment_index: row.installment_index ?? null,
+    installment_total: row.installment_total ?? null,
+    client_request_id: row.client_request_id ?? null,
   };
 }
 
+function hasV25ExpenseFields(payload) {
+  return (
+    payload &&
+    ('installment_group_id' in payload ||
+      'installment_index' in payload ||
+      'installment_total' in payload ||
+      'client_request_id' in payload)
+  );
+}
+
+function stripV25ExpenseFields(payload) {
+  const {
+    installment_group_id: _ig,
+    installment_index: _ii,
+    installment_total: _it,
+    client_request_id: _cr,
+    ...rest
+  } = payload;
+  return rest;
+}
+
 function stripEmergencyFundField(payload) {
-  const { use_emergency_fund: _ef, ...rest } = payload;
+  const { use_emergency_fund: _ef, ...rest } = stripV25ExpenseFields(payload);
   return rest;
 }
 
 function stripV2ExpenseFields(payload) {
-  const { expense_class: _ec, variable_bill_id: _vb, use_emergency_fund: _ef, ...legacy } = payload;
+  const {
+    expense_class: _ec,
+    variable_bill_id: _vb,
+    use_emergency_fund: _ef,
+    ...legacy
+  } = stripV25ExpenseFields(payload);
   return legacy;
 }
 
@@ -46,11 +78,8 @@ export const useExpenses = (month, year) => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
-  const fetchExpenses = async (filters = {}) => {
-    if (!user) return;
-    setLoading(true);
-    setError(null);
-    try {
+  const buildExpensesQuery = useCallback(
+    (filters = {}) => () => {
       let query = supabase
         .from('expenses')
         .select(EXPENSE_SELECT)
@@ -79,9 +108,19 @@ export const useExpenses = (month, year) => {
           .lte('expense_date', format(end, 'yyyy-MM-dd'));
       }
 
-      query = query.order('expense_date', { ascending: false });
+      return query
+        .order('expense_date', { ascending: false })
+        .order('id', { ascending: true });
+    },
+    [user],
+  );
 
-      const { data: expenses, error: err } = await query;
+  const fetchExpenses = async (filters = {}) => {
+    if (!user) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const { data: expenses, error: err } = await fetchAllPages(buildExpensesQuery(filters));
 
       if (err) throw err;
       setData((expenses || []).map(normalizeExpenseRow));
@@ -91,6 +130,20 @@ export const useExpenses = (month, year) => {
       setLoading(false);
     }
   };
+
+  const fetchAllExpenses = useCallback(
+    async (filters = {}) => {
+      if (!user) return { data: [], error: null };
+      try {
+        const { data: expenses, error: err } = await fetchAllPages(buildExpensesQuery(filters));
+        if (err) throw err;
+        return { data: (expenses || []).map(normalizeExpenseRow), error: null };
+      } catch (err) {
+        return { data: null, error: err.message };
+      }
+    },
+    [user, buildExpensesQuery],
+  );
 
   useEffect(() => {
     if (month !== undefined && year !== undefined) {
@@ -122,6 +175,16 @@ export const useExpenses = (month, year) => {
         .insert([payload])
         .select(EXPENSE_SELECT)
         .single();
+
+      if (err && isSchemaMissingError(err) && hasV25ExpenseFields(payload)) {
+        const retryWithoutV25 = await supabase
+          .from('expenses')
+          .insert([stripV25ExpenseFields(payload)])
+          .select(EXPENSE_SELECT)
+          .single();
+        newExp = retryWithoutV25.data;
+        err = retryWithoutV25.error;
+      }
 
       if (err && isSchemaMissingError(err)) {
         if (payload.use_emergency_fund) {
@@ -185,6 +248,15 @@ export const useExpenses = (month, year) => {
         .from('expenses')
         .insert(payloads)
         .select(EXPENSE_SELECT);
+
+      if (err && isSchemaMissingError(err) && payloads.some(hasV25ExpenseFields)) {
+        const retryWithoutV25 = await supabase
+          .from('expenses')
+          .insert(payloads.map(stripV25ExpenseFields))
+          .select(EXPENSE_SELECT);
+        newExps = retryWithoutV25.data;
+        err = retryWithoutV25.error;
+      }
 
       if (err && isSchemaMissingError(err)) {
         if (payloads.some((p) => p.use_emergency_fund)) {
@@ -257,6 +329,18 @@ export const useExpenses = (month, year) => {
         .select(EXPENSE_SELECT)
         .single();
 
+      if (err && isSchemaMissingError(err) && hasV25ExpenseFields(cleanUpdates)) {
+        const retryWithoutV25 = await supabase
+          .from('expenses')
+          .update(stripV25ExpenseFields(cleanUpdates))
+          .eq('id', id)
+          .eq('user_id', user.id)
+          .select(EXPENSE_SELECT)
+          .single();
+        updated = retryWithoutV25.data;
+        err = retryWithoutV25.error;
+      }
+
       if (err && isSchemaMissingError(err)) {
         if (cleanUpdates.use_emergency_fund === true) {
           throw new Error(V2_3_MIGRATION_REQUIRED_ERROR);
@@ -322,15 +406,83 @@ export const useExpenses = (month, year) => {
     }
   };
 
+  const updateInstallmentGroup = async (groupId, updates) => {
+    if (!user) return { data: null, error: 'Not signed in' };
+    if (!groupId) return { data: null, error: 'Installment group ID is required.' };
+    setLoading(true);
+    setError(null);
+    try {
+      const {
+        id: _omitId,
+        user_id: _omitUser,
+        installment_group_id: _omitGroup,
+        installment_index: _omitIndex,
+        installment_total: _omitTotal,
+        ...cleanUpdates
+      } = updates || {};
+
+      const { data: updatedRows, error: err } = await supabase
+        .from('expenses')
+        .update(cleanUpdates)
+        .eq('user_id', user.id)
+        .eq('installment_group_id', groupId)
+        .select(EXPENSE_SELECT);
+
+      if (err) throw err;
+      const normalized = (updatedRows || []).map(normalizeExpenseRow);
+      const updatedMap = new Map(normalized.map((r) => [r.id, r]));
+      setData((prev) => prev.map((e) => updatedMap.get(e.id) || e));
+      return { data: normalized, error: null };
+    } catch (err) {
+      const msg = isSchemaMissingError(err) ? V2_5_MIGRATION_REQUIRED_ERROR : err.message;
+      setError(msg);
+      return { data: null, error: msg };
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const deleteFutureInstallments = async (groupId, fromDateYmd) => {
+    if (!user) return { deletedCount: 0, error: 'Not signed in' };
+    if (!groupId || !fromDateYmd) {
+      return { deletedCount: 0, error: 'Installment group ID and start date are required.' };
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const { data: deletedRows, error: err } = await supabase
+        .from('expenses')
+        .delete()
+        .eq('user_id', user.id)
+        .eq('installment_group_id', groupId)
+        .gte('expense_date', String(fromDateYmd).slice(0, 10))
+        .select('id');
+
+      if (err) throw err;
+      const deletedIds = new Set((deletedRows || []).map((r) => r.id));
+      setData((prev) => prev.filter((e) => !deletedIds.has(e.id)));
+      return { deletedCount: deletedIds.size, error: null };
+    } catch (err) {
+      const msg = isSchemaMissingError(err) ? V2_5_MIGRATION_REQUIRED_ERROR : err.message;
+      setError(msg);
+      return { deletedCount: 0, error: msg };
+    } finally {
+      setLoading(false);
+    }
+  };
+
   return {
     data,
     expenses: data,
     loading,
     error,
     fetchExpenses,
+    fetchAllExpenses,
     addExpense,
     addMultipleExpenses,
     updateExpense,
     deleteExpense,
+    updateInstallmentGroup,
+    deleteFutureInstallments,
   };
 };

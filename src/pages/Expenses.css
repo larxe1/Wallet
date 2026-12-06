@@ -391,6 +391,44 @@
   color: #F0B44A;
 }
 
+.exp-installment-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  background: rgba(142, 124, 248, 0.14);
+  border: 1px solid rgba(142, 124, 248, 0.3);
+  color: #B4A8FC;
+}
+
+.exp-all-months-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 13px;
+  border-radius: 10px;
+  background: rgba(40, 201, 145, 0.1);
+  border: 1px solid rgba(40, 201, 145, 0.28);
+  color: var(--accent-emerald-bright, #35D49A);
+  font-size: 0.82rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.exp-all-months-btn:hover {
+  background: rgba(40, 201, 145, 0.18);
+  border-color: rgba(40, 201, 145, 0.45);
+}
+
+.exp-all-months-btn:focus-visible {
+  outline: 2px solid var(--accent-emerald, #28C991);
+  outline-offset: 2px;
+}
+
 .exp-muted-text {
   color: var(--text-muted, #688676);
   font-weight: 400;

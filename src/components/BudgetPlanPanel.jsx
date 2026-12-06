@@ -21,6 +21,7 @@ import {
 import { formatCurrency, formatDate } from '../utils/format';
 import { formatYmd, todayLocalYmd } from '../utils/budgetMath';
 import BucketTransferModal, { BUCKET_LABELS } from './BucketTransferModal';
+import MonthCloseoutModal from './MonthCloseoutModal';
 import './BudgetPlanPanel.css';
 
 function defaultDateForViewedMonth(year, month1Based) {
@@ -90,6 +91,7 @@ export default function BudgetPlanPanel({
   onAssignIncome,
   onAddBucketTransfer,
   onDeleteBucketTransfer,
+  onOpenCloseout,
 }) {
   const [editingEmergency, setEditingEmergency] = useState(false);
   const [emergencyDraft, setEmergencyDraft] = useState({
@@ -121,6 +123,7 @@ export default function BudgetPlanPanel({
   const [transferModalOpen, setTransferModalOpen] = useState(false);
   const [transferInitialFrom, setTransferInitialFrom] = useState('emergency');
   const [transferInitialTo, setTransferInitialTo] = useState('wants');
+  const [closeoutModalOpen, setCloseoutModalOpen] = useState(false);
 
   const clearCloseTimer = () => {
     if (closeTimerRef.current) {
@@ -1199,6 +1202,17 @@ export default function BudgetPlanPanel({
             <div className="bp-header-actions">
               <button
                 type="button"
+                className="bp-btn-closeout"
+                onClick={() => {
+                  if (onOpenCloseout) onOpenCloseout();
+                  else setCloseoutModalOpen(true);
+                }}
+              >
+                <CheckCircle2 size={14} aria-hidden="true" />
+                <span>Close Month</span>
+              </button>
+              <button
+                type="button"
                 className="bp-btn-ghost"
                 onClick={() => {
                   setTransferInitialFrom('emergency');
@@ -2082,6 +2096,19 @@ export default function BudgetPlanPanel({
         onAddBucketTransfer={onAddBucketTransfer}
         onDeleteBucketTransfer={onDeleteBucketTransfer}
       />
+
+      {!onOpenCloseout && (
+        <MonthCloseoutModal
+          isOpen={closeoutModalOpen}
+          onClose={() => setCloseoutModalOpen(false)}
+          plan={plan}
+          bucketTransfers={bucketTransfers}
+          isPrivacyMode={isPrivacyMode}
+          saving={saving}
+          onToggleVariableBillSettled={onToggleVariableBillSettled}
+          onAddBucketTransfer={onAddBucketTransfer}
+        />
+      )}
     </section>
   );
 }

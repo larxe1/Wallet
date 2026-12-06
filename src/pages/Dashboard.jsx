@@ -16,6 +16,7 @@ import {
   RefreshCw,
   Plus,
   CalendarClock,
+  CreditCard,
 } from 'lucide-react';
 import { useDashboard } from '../hooks/useDashboard';
 import { useExpenses } from '../hooks/useExpenses';
@@ -28,6 +29,7 @@ import { usePaymentMethods } from '../hooks/usePaymentMethods';
 import { useFeedback } from '../context/FeedbackContext';
 import { formatCurrency, formatDate, parseLocalDate } from '../utils/format';
 import {
+  computeBudgetPlan,
   computeNextRecurringDate as computeNextRecurringYmd,
   resolveRecurringExpenseClass,
   todayLocalYmd,
@@ -40,6 +42,12 @@ import {
 } from '../utils/ledgerStart';
 import BalanceCard from '../components/BalanceCard';
 import BudgetPlanPanel from '../components/BudgetPlanPanel';
+import CreditCardStatementsModal, {
+  formatStatementCoverage,
+  getStatementBadgeMeta,
+  pickSummaryStatementForCard,
+} from '../components/CreditCardStatementsModal';
+import MonthCloseoutModal from '../components/MonthCloseoutModal';
 import SpendingChart from '../components/SpendingChart';
 import TrendChart from '../components/TrendChart';
 import CategoryPieChart from '../components/CategoryPieChart';
@@ -154,6 +162,9 @@ const Dashboard = () => {
 
   const [quickAddType, setQuickAddType] = useState(null); // 'expense' | 'income' | null
   const [editingIncome, setEditingIncome] = useState(null);
+  const [statementsModalOpen, setStatementsModalOpen] = useState(false);
+  const [selectedCardIdForModal, setSelectedCardIdForModal] = useState(null);
+  const [closeoutOpen, setCloseoutOpen] = useState(false);
 
   const catPopoverRef = useRef(null);
   const shouldReduceMotion = useReducedMotion();
@@ -170,6 +181,7 @@ const Dashboard = () => {
   const {
     budgetSettings,
     sinkingFunds,
+    variableBillMonths,
     bucketTransfers,
     schemaMigrationRequired,
     loading: budgetSaving,
@@ -184,7 +196,7 @@ const Dashboard = () => {
   } = useBudgetPlan(selectedMonth, selectedYear);
   const { wallets } = useWallets();
   const { categories } = useCategories();
-  const { paymentMethods } = usePaymentMethods();
+  const { paymentMethods, updatePaymentMethod } = usePaymentMethods();
   const { showToast, confirm } = useFeedback();
 
   useEffect(() => {
@@ -416,6 +428,74 @@ const Dashboard = () => {
     [recurring],
   );
 
+  const creditCardBillingSummary = useMemo(() => {
+    const creditCards = (paymentMethods || []).filter(
+      (pm) => String(pm?.type || '').toLowerCase() === 'credit',
+    );
+    if (creditCards.length === 0) {
+      return { hasCreditCards: false, configuredCards: [], unconfiguredCount: 0 };
+    }
+    const todayYmd = todayLocalYmd();
+    const allExpenses = dashboardData?.allExpenses || expenses || [];
+    const configured = creditCards
+      .filter((pm) => pm.statement_cutoff_day != null)
+      .map((card) => {
+        const statement = pickSummaryStatementForCard({
+          card,
+          expenses: allExpenses,
+          todayYmd,
+        });
+        return {
+          card,
+          statement,
+          badge: getStatementBadgeMeta(statement),
+        };
+      });
+
+    return {
+      hasCreditCards: true,
+      configuredCards: configured,
+      unconfiguredCount: creditCards.length - configured.length,
+    };
+  }, [paymentMethods, dashboardData?.allExpenses, expenses]);
+
+  const prevBudgetPlan = useMemo(() => {
+    if (!closeoutOpen) return null;
+    const prevMonth0 = selectedMonth === 0 ? 11 : selectedMonth - 1;
+    const prevYear = selectedMonth === 0 ? selectedYear - 1 : selectedYear;
+    const inLedger =
+      prevYear > LEDGER_START_YEAR ||
+      (prevYear === LEDGER_START_YEAR && prevMonth0 >= LEDGER_START_MONTH);
+    if (!inLedger || !dashboardData?.allExpenses || !dashboardData?.allIncome) {
+      return null;
+    }
+    return computeBudgetPlan({
+      year: prevYear,
+      month: prevMonth0 + 1,
+      monthExpenses: dashboardData.allExpenses,
+      monthIncome: dashboardData.allIncome,
+      allExpenses: dashboardData.allExpenses,
+      allIncome: dashboardData.allIncome,
+      recurring,
+      budgetSettings,
+      sinkingFunds,
+      variableBillMonths,
+      bucketTransfers,
+      todayYmd: todayLocalYmd(),
+    });
+  }, [
+    closeoutOpen,
+    selectedMonth,
+    selectedYear,
+    dashboardData?.allExpenses,
+    dashboardData?.allIncome,
+    recurring,
+    budgetSettings,
+    sinkingFunds,
+    variableBillMonths,
+    bucketTransfers,
+  ]);
+
   const periodIncome = Number(dashboardData?.periodIncome) || 0;
   const periodExpenses = Number(dashboardData?.periodExpenses) || 0;
   const cashOnHand = dashboardData?.cashOnHand ?? null;
@@ -519,12 +599,23 @@ const Dashboard = () => {
       if (formData.is_installment && formData.installment_months > 1) {
         const { is_installment, installment_months, ...expenseData } = formData;
         const startDate = parseLocalDate(expenseData.expense_date);
+        const installmentGroupId =
+          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+                const r = (Math.random() * 16) | 0;
+                const v = c === 'x' ? r : (r & 0x3) | 0x8;
+                return v.toString(16);
+              });
         const batch = [];
         for (let i = 0; i < installment_months; i++) {
           batch.push({
             ...expenseData,
             description: `${expenseData.description || 'Expense'} (Installment ${i + 1}/${installment_months})`,
             expense_date: format(addMonths(startDate, i), 'yyyy-MM-dd'),
+            installment_group_id: installmentGroupId,
+            installment_index: i + 1,
+            installment_total: installment_months,
           });
         }
         res = await addMultipleExpenses(batch);
@@ -660,6 +751,16 @@ const Dashboard = () => {
       showToast(res.error, 'error');
     } else {
       showToast('Bucket transfer removed', 'success');
+    }
+    return res;
+  };
+
+  const handleUpdatePaymentMethod = async (id, updates) => {
+    const res = await updatePaymentMethod(id, updates);
+    if (res?.error) {
+      showToast(res.error, 'error');
+    } else {
+      showToast('Statement updated', 'success');
     }
     return res;
   };
@@ -1336,6 +1437,128 @@ const Dashboard = () => {
         </aside>
       </div>
 
+      {/* Credit Card Billing Cycles Summary */}
+      {creditCardBillingSummary.hasCreditCards && (
+        <section className="dash-cc-card" aria-label="Credit Card Billing Cycles">
+          <div className="dash-cc-header">
+            <div className="dash-cc-title-group">
+              <span className="dash-cc-icon" aria-hidden="true">
+                <CreditCard size={16} />
+              </span>
+              <div>
+                <h2 className="dash-cc-title">Credit Card Billing Cycles</h2>
+                <p className="dash-cc-sub">
+                  Statement cut-off windows, due dates, and cycle spend
+                </p>
+              </div>
+            </div>
+
+            {creditCardBillingSummary.configuredCards.length > 0 ? (
+              <button
+                type="button"
+                className="dash-cc-view-btn"
+                onClick={() => {
+                  setSelectedCardIdForModal(
+                    creditCardBillingSummary.configuredCards[0]?.card?.id || null,
+                  );
+                  setStatementsModalOpen(true);
+                }}
+              >
+                <span>View Statements</span>
+                <ChevronRight size={14} aria-hidden="true" />
+              </button>
+            ) : (
+              <Link to="/settings" className="dash-cc-view-btn">
+                <span>Configure in Settings</span>
+                <ChevronRight size={14} aria-hidden="true" />
+              </Link>
+            )}
+          </div>
+
+          {creditCardBillingSummary.configuredCards.length === 0 ? (
+            <div className="dash-cc-prompt">
+              <p>
+                Set a statement cut-off day on your credit card(s) in Settings to track billing
+                windows and due dates automatically.
+              </p>
+            </div>
+          ) : (
+            <div className="dash-cc-grid">
+              {creditCardBillingSummary.configuredCards.map(({ card, statement, badge }) => {
+                if (!statement) return null;
+                return (
+                  <div key={card.id} className={`dash-cc-item is-${badge.tone}`}>
+                    <div className="dash-cc-item-top">
+                      <div className="dash-cc-item-title">
+                        <strong>{card.label}</strong>
+                        <span className={`dash-cc-status is-${badge.tone}`}>{badge.label}</span>
+                      </div>
+                      <span className="dash-cc-amount tabular-nums">
+                        {formatCurrency(statement.totalAmount, { masked: isPrivacyMode })}
+                      </span>
+                    </div>
+
+                    <div className="dash-cc-item-meta">
+                      <div>
+                        <span className="dash-cc-meta-label">Coverage</span>
+                        <span className="dash-cc-meta-val">
+                          {formatStatementCoverage(statement.coverageStartYmd, statement.cutoffYmd)}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="dash-cc-meta-label">Cut-Off</span>
+                        <span className="dash-cc-meta-val">
+                          {statement.cutoffYmd ? formatDate(statement.cutoffYmd, 'MMM d, yyyy') : '—'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="dash-cc-meta-label">Due Date</span>
+                        <span className="dash-cc-meta-val dash-cc-due-wrap">
+                          <span>
+                            {statement.dueDateYmd
+                              ? formatDate(statement.dueDateYmd, 'MMM d, yyyy')
+                              : 'Not set'}
+                          </span>
+                          {statement.dueDateYmd && statement.isDueEstimated && (
+                            <span className="dash-cc-est-pill">(est.)</span>
+                          )}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="dash-cc-item-foot">
+                      <span className="dash-cc-tx-count">
+                        {statement.transactionCount}{' '}
+                        {statement.transactionCount === 1 ? 'charge' : 'charges'} in cycle
+                      </span>
+                      <button
+                        type="button"
+                        className="dash-cc-item-btn"
+                        onClick={() => {
+                          setSelectedCardIdForModal(card.id);
+                          setStatementsModalOpen(true);
+                        }}
+                      >
+                        View Statements
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {creditCardBillingSummary.configuredCards.length > 0 &&
+            creditCardBillingSummary.unconfiguredCount > 0 && (
+              <p className="dash-cc-footnote">
+                {creditCardBillingSummary.unconfiguredCount} credit{' '}
+                {creditCardBillingSummary.unconfiguredCount === 1 ? 'card has' : 'cards have'} no
+                cut-off day set. <Link to="/settings">Configure in Settings</Link>
+              </p>
+            )}
+        </section>
+      )}
+
       {/* Zero-Based Budget Plan & Money Left Waterfall */}
       <div className="dash-budget-wrap">
         <BudgetPlanPanel
@@ -1354,8 +1577,35 @@ const Dashboard = () => {
           onToggleVariableBillSettled={handleToggleVariableBillSettled}
           onLogFlexibleRecurring={handleLogFlexibleRecurring}
           onAssignIncome={handleAssignIncome}
+          onOpenCloseout={() => setCloseoutOpen(true)}
         />
       </div>
+
+      <CreditCardStatementsModal
+        isOpen={statementsModalOpen}
+        onClose={() => setStatementsModalOpen(false)}
+        paymentMethods={paymentMethods}
+        initialCardId={selectedCardIdForModal}
+        allExpenses={dashboardData?.allExpenses || expenses || []}
+        categories={categories}
+        anchorYear={selectedYear}
+        anchorMonth={selectedMonth + 1}
+        isPrivacyMode={isPrivacyMode}
+        onUpdatePaymentMethod={handleUpdatePaymentMethod}
+      />
+
+      <MonthCloseoutModal
+        isOpen={closeoutOpen}
+        onClose={() => setCloseoutOpen(false)}
+        plan={budgetPlan}
+        prevPlan={prevBudgetPlan}
+        bucketTransfers={bucketTransfers}
+        sinkingFunds={sinkingFunds}
+        isPrivacyMode={isPrivacyMode}
+        saving={budgetSaving}
+        onToggleVariableBillSettled={handleToggleVariableBillSettled}
+        onAddBucketTransfer={handleAddBucketTransfer}
+      />
 
       {/* Quick-Add Expense / Income Modals */}
       <ExpenseForm

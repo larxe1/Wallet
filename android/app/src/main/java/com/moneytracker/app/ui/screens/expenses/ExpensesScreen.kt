@@ -27,15 +27,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.ManageSearch
 import androidx.compose.material.icons.rounded.Receipt
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.ShoppingBag
 import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.DropdownMenu
@@ -48,6 +53,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -64,6 +70,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -79,6 +86,8 @@ import com.moneytracker.app.ui.components.ConfirmDeleteDialog
 import com.moneytracker.app.ui.components.EmeraldPrimaryButton
 import com.moneytracker.app.ui.components.EmptyStateCard
 import com.moneytracker.app.ui.components.ExpenseFormSheet
+import com.moneytracker.app.ui.components.GlobalSearchSheet
+import com.moneytracker.app.ui.components.InstallmentsSheet
 import com.moneytracker.app.ui.components.KpiStatTile
 import com.moneytracker.app.ui.components.MonthSelectorPill
 import com.moneytracker.app.ui.components.ObsidianSurfaceCard
@@ -115,6 +124,8 @@ fun ExpensesScreen(
     var showCategoryFilterSheet by remember { mutableStateOf(false) }
     var showPaymentFilterSheet by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
+    var showInstallmentsSheet by remember { mutableStateOf(false) }
+    var showGlobalSearchSheet by remember { mutableStateOf(false) }
 
     LaunchedEffect(uiState.message, uiState.error) {
         val msg = uiState.error ?: uiState.message
@@ -146,6 +157,139 @@ fun ExpensesScreen(
                         onChange = { month, year -> viewModel.setMonthYear(year, month) },
                         modifier = Modifier.fillMaxWidth()
                     )
+                }
+
+                if (uiState.pendingOfflineCount > 0) {
+                    item(key = "offline_banner") {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            color = ObsidianColors.JadeElevated,
+                            border = BorderStroke(1.dp, ObsidianColors.Warning.copy(alpha = 0.5f))
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CloudOff,
+                                        contentDescription = null,
+                                        tint = ObsidianColors.Warning,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "${uiState.pendingOfflineCount} offline ${if (uiState.pendingOfflineCount == 1) "log" else "logs"} waiting to sync",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = ObsidianColors.TextPrimary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Surface(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .clickable(role = Role.Button) { viewModel.syncOfflineQueueNow() },
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = ObsidianColors.EmeraldPrimary
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Sync,
+                                            contentDescription = null,
+                                            tint = ObsidianColors.TextOnAccent,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = "Sync Now",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = ObsidianColors.TextOnAccent
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Installments Tracker + All-Time Search Action Row
+                item(key = "tools_row") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        val activePlans = uiState.installmentPlans.activeCount
+                        OutlinedButton(
+                            onClick = { showInstallmentsSheet = true },
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (activePlans > 0) ObsidianColors.ElectricViolet.copy(alpha = 0.55f) else ObsidianColors.Hairline
+                            ),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = if (activePlans > 0) ObsidianColors.ElectricViolet.copy(alpha = 0.12f) else ObsidianColors.JadeSurface,
+                                contentColor = ObsidianColors.TextPrimary
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Layers,
+                                contentDescription = null,
+                                tint = ObsidianColors.ElectricViolet,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (activePlans > 0) "Installments ($activePlans)" else "Installments",
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = { showGlobalSearchSheet = true },
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, ObsidianColors.EmeraldPrimary.copy(alpha = 0.45f)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = ObsidianColors.JadeSurface,
+                                contentColor = ObsidianColors.EmeraldBright
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ManageSearch,
+                                contentDescription = null,
+                                tint = ObsidianColors.EmeraldPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "All-Time Search",
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
 
             // 3 KPI Tiles: Total Spent (or Matching Total) + Essential + Wants
@@ -641,6 +785,32 @@ fun ExpensesScreen(
             }
         )
     }
+
+    if (showInstallmentsSheet) {
+        InstallmentsSheet(
+            summary = uiState.installmentPlans,
+            categories = uiState.categories,
+            paymentMethods = uiState.paymentMethods,
+            onUpdatePlan = { groupId, update, onComplete ->
+                viewModel.updateInstallmentGroup(groupId, update, onComplete)
+            },
+            onDeleteFuture = { groupId, fromDateYmd, onComplete ->
+                viewModel.deleteFutureInstallments(groupId, fromDateYmd, onComplete)
+            },
+            onDismiss = { showInstallmentsSheet = false }
+        )
+    }
+
+    if (showGlobalSearchSheet) {
+        GlobalSearchSheet(
+            categories = uiState.categories,
+            paymentMethods = uiState.paymentMethods,
+            wallets = uiState.wallets,
+            onSearch = { q, filters -> viewModel.searchAllTransactions(q, filters) },
+            onSnackbar = onSnackbar,
+            onDismiss = { showGlobalSearchSheet = false }
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -774,6 +944,22 @@ private fun ExpenseLedgerCard(
                             maxLines = 1,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
+                    }
+
+                    if (expense.installmentIndex != null && expense.installmentTotal != null) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = ObsidianColors.ElectricViolet.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, ObsidianColors.ElectricViolet.copy(alpha = 0.4f))
+                        ) {
+                            Text(
+                                text = "Installment ${expense.installmentIndex}/${expense.installmentTotal}",
+                                style = MonoStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                                color = ObsidianColors.ElectricViolet,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
                     }
                 }
             }

@@ -1,8 +1,9 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import { format } from 'date-fns';
 import {
+  buildAllocationSplitsPayload,
   INCOME_ALLOCATIONS,
   isIncomeAllocationConstraintError,
   isSchemaMissingError,
@@ -10,6 +11,7 @@ import {
   toCents,
   V2_3_MIGRATION_REQUIRED_ERROR,
 } from '../utils/budgetMath';
+import { fetchAllPages } from '../utils/supabasePagination';
 
 const INCOME_ALLOCATION_MIGRATION_ERROR = V2_3_MIGRATION_REQUIRED_ERROR;
 const V2_1_INCOME_ALLOCATIONS = new Set(['exclude', 'budget', 'wants', 'emergency', 'sinking']);
@@ -21,6 +23,11 @@ const INCOME_SELECT = `
 
 function isIncomeMigrationError(err) {
   return isSchemaMissingError(err) || isIncomeAllocationConstraintError(err);
+}
+
+function stripV25IncomeFields(payload) {
+  const { client_request_id: _cid, ...rest } = payload;
+  return rest;
 }
 
 function normalizeIncomePayload(input, existingRow = null, isUpdate = false) {
@@ -54,8 +61,10 @@ function normalizeIncomePayload(input, existingRow = null, isUpdate = false) {
     if (amountRef !== undefined && amountRef !== null) {
       const norm = normalizeAllocationSplits(rawSplits, toCents(amountRef));
       payload.allocation_splits = {
+        ...buildAllocationSplitsPayload(rawSplits, amountRef),
         wants: norm.wants,
         grocery: norm.grocery,
+        utilities: norm.utilities,
         emergency: norm.emergency,
         sinking: norm.sinking,
         sinking_fund_id: norm.sinking_fund_id,
@@ -64,8 +73,10 @@ function normalizeIncomePayload(input, existingRow = null, isUpdate = false) {
     } else {
       const norm = normalizeAllocationSplits(rawSplits, Number.MAX_SAFE_INTEGER);
       payload.allocation_splits = {
+        ...buildAllocationSplitsPayload(rawSplits, null),
         wants: norm.wants,
         grocery: norm.grocery,
+        utilities: norm.utilities,
         emergency: norm.emergency,
         sinking: norm.sinking,
         sinking_fund_id: norm.sinking_fund_id,
@@ -89,11 +100,8 @@ export const useIncome = (month, year) => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
-  const fetchIncome = async (filters = {}) => {
-    if (!user) return;
-    setLoading(true);
-    setError(null);
-    try {
+  const buildIncomeQuery = useCallback(
+    (filters = {}) => () => {
       let query = supabase
         .from('income')
         .select(INCOME_SELECT)
@@ -116,9 +124,19 @@ export const useIncome = (month, year) => {
           .lte('income_date', format(end, 'yyyy-MM-dd'));
       }
 
-      query = query.order('income_date', { ascending: false });
+      return query
+        .order('income_date', { ascending: false })
+        .order('id', { ascending: true });
+    },
+    [user],
+  );
 
-      const { data: income, error: err } = await query;
+  const fetchIncome = async (filters = {}) => {
+    if (!user) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const { data: income, error: err } = await fetchAllPages(buildIncomeQuery(filters));
 
       if (err) throw err;
       setData(income || []);
@@ -128,6 +146,20 @@ export const useIncome = (month, year) => {
       setLoading(false);
     }
   };
+
+  const fetchAllIncome = useCallback(
+    async (filters = {}) => {
+      if (!user) return { data: [], error: null };
+      try {
+        const { data: income, error: err } = await fetchAllPages(buildIncomeQuery(filters));
+        if (err) throw err;
+        return { data: income || [], error: null };
+      } catch (err) {
+        return { data: null, error: err.message };
+      }
+    },
+    [user, buildIncomeQuery],
+  );
 
   useEffect(() => {
     if (month !== undefined && year !== undefined) {
@@ -152,13 +184,25 @@ export const useIncome = (month, year) => {
         .select(INCOME_SELECT)
         .single();
 
+      let currentPayload = payload;
+      if (err && isSchemaMissingError(err) && 'client_request_id' in currentPayload) {
+        currentPayload = stripV25IncomeFields(currentPayload);
+        const retryWithoutV25 = await supabase
+          .from('income')
+          .insert([currentPayload])
+          .select(INCOME_SELECT)
+          .single();
+        newInc = retryWithoutV25.data;
+        err = retryWithoutV25.error;
+      }
+
       if (
         err &&
         isSchemaMissingError(err) &&
-        V2_1_INCOME_ALLOCATIONS.has(payload.budget_allocation) &&
-        !payload.allocation_splits
+        V2_1_INCOME_ALLOCATIONS.has(currentPayload.budget_allocation) &&
+        !currentPayload.allocation_splits
       ) {
-        const { allocation_splits: _omitSplits, ...v21Payload } = payload;
+        const { allocation_splits: _omitSplits, ...v21Payload } = currentPayload;
         const retryV21 = await supabase
           .from('income')
           .insert([v21Payload])
@@ -273,6 +317,7 @@ export const useIncome = (month, year) => {
     loading,
     error,
     fetchIncome,
+    fetchAllIncome,
     addIncome,
     updateIncome,
     deleteIncome,

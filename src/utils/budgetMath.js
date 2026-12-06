@@ -9,6 +9,9 @@ export const V2_3_MIGRATION_REQUIRED_ERROR =
 export const V2_4_MIGRATION_REQUIRED_ERROR =
   'Run supabase/migrations/20261206_v2_4_utilities_budget_and_bucket_transfers.sql in Supabase SQL Editor first.';
 
+export const V2_5_MIGRATION_REQUIRED_ERROR =
+  'Run supabase/migrations/20261206_v2_5_billing_installments_safety.sql in Supabase SQL Editor first.';
+
 export const LEDGER_START_YMD = `${String(LEDGER_START_YEAR).padStart(4, '0')}-${String(LEDGER_START_MONTH + 1).padStart(2, '0')}-01`;
 
 export function isOnOrAfterLedgerStart(dateStr) {
@@ -120,6 +123,27 @@ export function normalizeAllocationSplits(splits, totalAmountCents) {
     sinking_fund_id: sinkingFundId,
     allocated: fromCents(allocatedCents),
     unallocated: fromCents(unallocatedCents),
+  };
+}
+
+/**
+ * Builds the canonical JSON payload for `income.allocation_splits`, preserving all split buckets
+ * (including `utilities`).
+ */
+export function buildAllocationSplitsPayload(rawSplits, amountRef) {
+  const capCents =
+    amountRef !== undefined && amountRef !== null
+      ? toCents(amountRef)
+      : Number.MAX_SAFE_INTEGER;
+  const norm = normalizeAllocationSplits(rawSplits, capCents);
+  return {
+    wants: norm.wants,
+    grocery: norm.grocery,
+    utilities: norm.utilities,
+    emergency: norm.emergency,
+    sinking: norm.sinking,
+    sinking_fund_id: norm.sinking_fund_id,
+    next_month: norm.next_month,
   };
 }
 
@@ -2103,4 +2127,759 @@ export function computeCashOnHand({
       currentMonthUnposted.unpostedRecurringOutflowCents,
     ),
   };
+}
+
+// =====================================================================
+// v2.5 Core Math: Credit Card Statements, Installments, Month Closeout,
+// and Bill Reminders (zero pacing warnings)
+// =====================================================================
+
+function diffDaysYmd(fromYmd, toYmd) {
+  const a = parseYmd(fromYmd);
+  const b = parseYmd(toYmd);
+  if (!a || !b) return null;
+  const msA = Date.UTC(a.year, a.month - 1, a.day);
+  const msB = Date.UTC(b.year, b.month - 1, b.day);
+  return Math.round((msB - msA) / 86400000);
+}
+
+function rollWeekendToMondayYmd(ymd) {
+  const p = parseYmd(ymd);
+  if (!p) return ymd;
+  const dow = new Date(Date.UTC(p.year, p.month - 1, p.day)).getUTCDay();
+  if (dow === 6) return addDaysYmd(ymd, 2); // Saturday -> Monday
+  if (dow === 0) return addDaysYmd(ymd, 1); // Sunday -> Monday
+  return ymd;
+}
+
+/**
+ * Computes a single credit card statement cycle for `(statementYear, statementMonth 1..12)`.
+ *
+ * Coverage:
+ * - Cutoff date = clamped `statement_cutoff_day` in `(statementYear, statementMonth)`
+ * - Coverage start = day after previous month's clamped `statement_cutoff_day`
+ *
+ * Due date resolution priority:
+ * 1. `statement_due_overrides[YYYY-MM].due_date` (`isDueEstimated = Boolean(override.estimated)`)
+ * 2. `due_days_after_cutoff`: `cutoff + due_days_after_cutoff`, rolled forward to Monday if Sat/Sun (`isDueEstimated = true`)
+ * 3. `payment_due_day`: clamped day in same month if `payment_due_day > cutoffDay` else next month (`isDueEstimated = true`)
+ */
+export function computeCreditCardStatement({
+  card,
+  statementYear,
+  statementMonth,
+  expenses = [],
+  todayYmd = todayLocalYmd(),
+}) {
+  const safeYear = Number(statementYear);
+  const safeMonth = Math.min(12, Math.max(1, Number(statementMonth)));
+  const statementKey = `${String(safeYear).padStart(4, '0')}-${String(safeMonth).padStart(2, '0')}`;
+  const label = `${SHORT_MONTH_NAMES[safeMonth - 1]} ${safeYear}`;
+
+  const today = parseYmd(todayYmd) || parseYmd(todayLocalYmd());
+  const todayStr = formatYmd(today.year, today.month, today.day);
+
+  const rawCutoff = card?.statement_cutoff_day;
+  const cutoffSetting =
+    rawCutoff !== null && rawCutoff !== undefined && rawCutoff !== ''
+      ? Math.floor(Number(rawCutoff))
+      : NaN;
+
+  if (!Number.isInteger(cutoffSetting) || cutoffSetting < 1 || cutoffSetting > 31) {
+    return {
+      cardId: card?.id ?? null,
+      cardLabel: card?.label ?? '',
+      statementYear: safeYear,
+      statementMonth: safeMonth,
+      statementKey,
+      label,
+      hasBillingCycle: false,
+      cutoffDay: null,
+      coverageStartYmd: null,
+      cutoffYmd: null,
+      dueDateYmd: null,
+      isDueEstimated: false,
+      isPaid: false,
+      status: 'unconfigured',
+      daysUntilCutoff: null,
+      daysUntilDue: null,
+      totalAmount: 0,
+      transactionCount: 0,
+      transactions: [],
+      override: null,
+    };
+  }
+
+  const cutoffDay = Math.min(cutoffSetting, daysInMonth(safeYear, safeMonth));
+  const cutoffYmd = formatYmd(safeYear, safeMonth, cutoffDay);
+
+  const prevYear = safeMonth === 1 ? safeYear - 1 : safeYear;
+  const prevMonth = safeMonth === 1 ? 12 : safeMonth - 1;
+  const prevCutoffDay = Math.min(cutoffSetting, daysInMonth(prevYear, prevMonth));
+  const prevCutoffYmd = formatYmd(prevYear, prevMonth, prevCutoffDay);
+  const coverageStartYmd = addDaysYmd(prevCutoffYmd, 1);
+
+  const overrides =
+    card?.statement_due_overrides &&
+    typeof card.statement_due_overrides === 'object' &&
+    !Array.isArray(card.statement_due_overrides)
+      ? card.statement_due_overrides
+      : {};
+  const override = overrides[statementKey] && typeof overrides[statementKey] === 'object'
+    ? overrides[statementKey]
+    : null;
+
+  let dueDateYmd = null;
+  let isDueEstimated = false;
+
+  if (override?.due_date && parseYmd(override.due_date)) {
+    dueDateYmd = String(override.due_date).slice(0, 10);
+    isDueEstimated = Boolean(override.estimated);
+  } else {
+    const rawDueDays = card?.due_days_after_cutoff;
+    const dueDaysAfterCutoff =
+      rawDueDays !== null && rawDueDays !== undefined && rawDueDays !== ''
+        ? Math.floor(Number(rawDueDays))
+        : NaN;
+
+    const rawPayDueDay = card?.payment_due_day;
+    const paymentDueDay =
+      rawPayDueDay !== null && rawPayDueDay !== undefined && rawPayDueDay !== ''
+        ? Math.floor(Number(rawPayDueDay))
+        : NaN;
+
+    if (Number.isInteger(dueDaysAfterCutoff) && dueDaysAfterCutoff >= 1 && dueDaysAfterCutoff <= 60) {
+      dueDateYmd = rollWeekendToMondayYmd(addDaysYmd(cutoffYmd, dueDaysAfterCutoff));
+      isDueEstimated = true;
+    } else if (Number.isInteger(paymentDueDay) && paymentDueDay >= 1 && paymentDueDay <= 31) {
+      const sameMonth = paymentDueDay > cutoffDay;
+      const dueYear = sameMonth ? safeYear : safeMonth === 12 ? safeYear + 1 : safeYear;
+      const dueMonth = sameMonth ? safeMonth : safeMonth === 12 ? 1 : safeMonth + 1;
+      const clampedDueDay = Math.min(paymentDueDay, daysInMonth(dueYear, dueMonth));
+      dueDateYmd = formatYmd(dueYear, dueMonth, clampedDueDay);
+      isDueEstimated = true;
+    }
+  }
+
+  const isPaid = Boolean(override?.paid);
+  let status = 'open_cycle';
+  if (isPaid) {
+    status = 'paid';
+  } else if (dueDateYmd && todayStr > dueDateYmd) {
+    status = 'overdue';
+  } else if (todayStr > cutoffYmd) {
+    status = 'statement_closed';
+  }
+
+  const transactions = (expenses || [])
+    .filter((exp) => {
+      if (!exp || exp.payment_method_id !== card?.id) return false;
+      const d = String(exp.expense_date || '').slice(0, 10);
+      return d >= coverageStartYmd && d <= cutoffYmd;
+    })
+    .sort((a, b) => {
+      const da = String(a.expense_date || '').slice(0, 10);
+      const db = String(b.expense_date || '').slice(0, 10);
+      if (db !== da) return db.localeCompare(da);
+      return String(a.id || '').localeCompare(String(b.id || ''));
+    });
+
+  const totalAmountCents = transactions.reduce((sum, exp) => sum + toCents(exp.amount), 0);
+
+  return {
+    cardId: card?.id ?? null,
+    cardLabel: card?.label ?? '',
+    statementYear: safeYear,
+    statementMonth: safeMonth,
+    statementKey,
+    label,
+    hasBillingCycle: true,
+    cutoffDay,
+    coverageStartYmd,
+    cutoffYmd,
+    dueDateYmd,
+    isDueEstimated,
+    isPaid,
+    status,
+    daysUntilCutoff: diffDaysYmd(todayStr, cutoffYmd),
+    daysUntilDue: dueDateYmd ? diffDaysYmd(todayStr, dueDateYmd) : null,
+    totalAmount: fromCents(totalAmountCents),
+    transactionCount: transactions.length,
+    transactions,
+    override,
+  };
+}
+
+/**
+ * Lists credit card statements around `(anchorYear, anchorMonth)` from `-monthsBack` to `+monthsForward`.
+ */
+export function listCreditCardStatements({
+  card,
+  anchorYear,
+  anchorMonth,
+  expenses = [],
+  todayYmd = todayLocalYmd(),
+  monthsBack = 2,
+  monthsForward = 1,
+}) {
+  const today = parseYmd(todayYmd) || parseYmd(todayLocalYmd());
+  const baseYear = anchorYear != null ? Number(anchorYear) : today.year;
+  const baseMonth =
+    anchorMonth != null ? Math.min(12, Math.max(1, Number(anchorMonth))) : today.month;
+
+  const safeBack = Math.max(0, Math.floor(Number(monthsBack) || 0));
+  const safeForward = Math.max(0, Math.floor(Number(monthsForward) || 0));
+  const baseTotalMonths = baseYear * 12 + (baseMonth - 1);
+
+  const results = [];
+  for (let offset = -safeBack; offset <= safeForward; offset++) {
+    const tm = baseTotalMonths + offset;
+    const y = Math.floor(tm / 12);
+    const m = (tm % 12) + 1;
+    results.push(
+      computeCreditCardStatement({
+        card,
+        statementYear: y,
+        statementMonth: m,
+        expenses,
+        todayYmd,
+      }),
+    );
+  }
+  return results;
+}
+
+const INSTALLMENT_SUFFIX_RE = /^(.*?)\s*\((\d+)\/(\d+)\)\s*$/;
+
+function parseInstallmentDescription(description) {
+  const raw = String(description || '').trim();
+  const match = raw.match(INSTALLMENT_SUFFIX_RE);
+  if (!match) return null;
+  const index = Number(match[2]);
+  const total = Number(match[3]);
+  if (
+    !Number.isInteger(index) ||
+    !Number.isInteger(total) ||
+    total < 2 ||
+    index < 1 ||
+    index > total
+  ) {
+    return null;
+  }
+  return {
+    title: match[1].trim() || 'Installment',
+    index,
+    total,
+  };
+}
+
+function stripInstallmentSuffix(description) {
+  const parsed = parseInstallmentDescription(description);
+  if (parsed) return parsed.title;
+  return String(description || '').trim() || 'Installment';
+}
+
+function buildInstallmentPlanSummary({ groupId, rawItems, isLegacyGroup, todayStr }) {
+  const sortedItems = [...rawItems].sort((a, b) => {
+    const idxA =
+      a.installment_index != null
+        ? Number(a.installment_index)
+        : (parseInstallmentDescription(a.description)?.index ?? Number.POSITIVE_INFINITY);
+    const idxB =
+      b.installment_index != null
+        ? Number(b.installment_index)
+        : (parseInstallmentDescription(b.description)?.index ?? Number.POSITIVE_INFINITY);
+    if (idxA !== idxB) return idxA - idxB;
+    const dateA = String(a.expense_date || '').slice(0, 10);
+    const dateB = String(b.expense_date || '').slice(0, 10);
+    if (dateA !== dateB) return dateA.localeCompare(dateB);
+    return String(a.id || '').localeCompare(String(b.id || ''));
+  });
+
+  const first = sortedItems[0];
+  const parsedFirst = parseInstallmentDescription(first.description);
+  const title = stripInstallmentSuffix(first.description);
+
+  const explicitTotalItem = sortedItems.find(
+    (e) => Number.isInteger(Number(e.installment_total)) && Number(e.installment_total) >= 2,
+  );
+  const totalMonths = explicitTotalItem
+    ? Math.max(sortedItems.length, Number(explicitTotalItem.installment_total))
+    : parsedFirst
+      ? Math.max(sortedItems.length, parsedFirst.total)
+      : sortedItems.length;
+
+  const paidItems = [];
+  const unpaidItems = [];
+  for (const item of sortedItems) {
+    const d = String(item.expense_date || '').slice(0, 10);
+    if (d && d <= todayStr) {
+      paidItems.push(item);
+    } else {
+      unpaidItems.push(item);
+    }
+  }
+
+  const paidCount = paidItems.length;
+  const remainingCount = unpaidItems.length;
+  const totalAmountCents = sortedItems.reduce((sum, e) => sum + toCents(e.amount), 0);
+  const remainingBalanceCents = unpaidItems.reduce((sum, e) => sum + toCents(e.amount), 0);
+  const monthlyAmountCents = toCents((unpaidItems[0] || first).amount);
+
+  return {
+    groupId,
+    title,
+    totalMonths,
+    paidCount,
+    remainingCount,
+    monthlyAmount: fromCents(monthlyAmountCents),
+    totalAmount: fromCents(totalAmountCents),
+    remainingBalance: fromCents(remainingBalanceCents),
+    nextDueDate:
+      unpaidItems.length > 0 ? String(unpaidItems[0].expense_date || '').slice(0, 10) : null,
+    endDate:
+      sortedItems.length > 0
+        ? String(sortedItems[sortedItems.length - 1].expense_date || '').slice(0, 10)
+        : null,
+    paymentMethodId: first.payment_method_id ?? null,
+    categoryId: first.category_id ?? null,
+    walletId: first.wallet_id ?? null,
+    items: sortedItems,
+    isCompleted: remainingCount === 0,
+    isLegacyGroup,
+  };
+}
+
+/**
+ * Groups expenses into installment plans.
+ * - Primary grouping: explicit `installment_group_id`.
+ * - Legacy fallback: rows lacking `installment_group_id` sharing `(wallet_id, category_id, payment_method_id, amount)`
+ *   whose descriptions end with ` (k/N)` and whose dates advance monthly (at least 2 distinct monthly installments).
+ */
+export function computeInstallmentPlans(allExpenses = [], todayYmd = todayLocalYmd()) {
+  const today = parseYmd(todayYmd) || parseYmd(todayLocalYmd());
+  const todayStr = formatYmd(today.year, today.month, today.day);
+
+  const explicitGroups = new Map();
+  const legacyBuckets = new Map();
+
+  for (const exp of allExpenses || []) {
+    if (!exp) continue;
+    const gid = exp.installment_group_id;
+    if (gid) {
+      const key = String(gid);
+      if (!explicitGroups.has(key)) explicitGroups.set(key, []);
+      explicitGroups.get(key).push(exp);
+      continue;
+    }
+
+    const parsedDesc = parseInstallmentDescription(exp.description);
+    const parsedDate = parseYmd(exp.expense_date);
+    if (!parsedDesc || !parsedDate) continue;
+
+    // Monthly progression invariant: (year * 12 + (month - 1)) - (index - 1) is constant across a monthly plan
+    const impliedStartMonthNum =
+      parsedDate.year * 12 + (parsedDate.month - 1) - (parsedDesc.index - 1);
+    const bucketKey = [
+      exp.wallet_id ?? '',
+      exp.category_id ?? '',
+      exp.payment_method_id ?? '',
+      toCents(exp.amount),
+      parsedDesc.title.toLowerCase(),
+      parsedDesc.total,
+      impliedStartMonthNum,
+    ].join('|');
+
+    if (!legacyBuckets.has(bucketKey)) {
+      legacyBuckets.set(bucketKey, []);
+    }
+    legacyBuckets.get(bucketKey).push({ exp, parsedDesc, parsedDate });
+  }
+
+  const plans = [];
+
+  for (const [groupId, items] of explicitGroups.entries()) {
+    plans.push(
+      buildInstallmentPlanSummary({
+        groupId,
+        rawItems: items,
+        isLegacyGroup: false,
+        todayStr,
+      }),
+    );
+  }
+
+  for (const [bucketKey, entries] of legacyBuckets.entries()) {
+    if (entries.length < 2) continue;
+    const distinctIndices = new Set(entries.map((e) => e.parsedDesc.index));
+    const distinctMonths = new Set(
+      entries.map((e) => `${e.parsedDate.year}-${String(e.parsedDate.month).padStart(2, '0')}`),
+    );
+    if (distinctIndices.size < 2 || distinctMonths.size < 2) continue;
+
+    plans.push(
+      buildInstallmentPlanSummary({
+        groupId: `legacy:${bucketKey}`,
+        rawItems: entries.map((e) => e.exp),
+        isLegacyGroup: true,
+        todayStr,
+      }),
+    );
+  }
+
+  plans.sort((a, b) => {
+    if (a.isCompleted !== b.isCompleted) return a.isCompleted ? 1 : -1;
+    if (!a.isCompleted) {
+      const da = a.nextDueDate || '9999-12-31';
+      const db = b.nextDueDate || '9999-12-31';
+      if (da !== db) return da.localeCompare(db);
+    } else {
+      const ea = a.endDate || '';
+      const eb = b.endDate || '';
+      if (eb !== ea) return eb.localeCompare(ea);
+    }
+    return a.title.localeCompare(b.title);
+  });
+
+  const activePlans = plans.filter((p) => !p.isCompleted);
+  const completedPlans = plans.filter((p) => p.isCompleted);
+
+  const totalMonthlyCommitmentCents = activePlans.reduce(
+    (sum, p) => sum + toCents(p.monthlyAmount),
+    0,
+  );
+  const totalRemainingBalanceCents = activePlans.reduce(
+    (sum, p) => sum + toCents(p.remainingBalance),
+    0,
+  );
+
+  return {
+    plans,
+    activePlans,
+    completedPlans,
+    activeCount: activePlans.length,
+    totalMonthlyCommitment: fromCents(totalMonthlyCommitmentCents),
+    totalRemainingBalance: fromCents(totalRemainingBalanceCents),
+  };
+}
+
+function computePlanTotalSpentCents(plan) {
+  if (!plan) return 0;
+  const variableActualCents = (plan.variableBills || []).reduce(
+    (sum, vb) => sum + toCents(vb.actual),
+    0,
+  );
+  return (
+    toCents(plan.postedEssentialExpenses) +
+    variableActualCents +
+    toCents(plan.grocerySpent) +
+    toCents(plan.utilitiesSpent) +
+    toCents(plan.postedNonEssentialExpenses) +
+    toCents(plan.monthEmergencyFundSpent)
+  );
+}
+
+/**
+ * Computes the Month-End Closeout Wizard summary from a computed budget plan (and optional previous month plan).
+ */
+export function computeMonthCloseoutSummary({
+  plan,
+  prevPlan = null,
+  bucketTransfers = [],
+  todayYmd = todayLocalYmd(),
+}) {
+  const today = parseYmd(todayYmd) || parseYmd(todayLocalYmd());
+  const todayStr = formatYmd(today.year, today.month, today.day);
+
+  const unsettledVariableBills = (plan?.variableBills || []).filter((b) => !b.isSettled);
+
+  // Determine already-locked monthly EF plan amount
+  let lockedEfCents = toCents(plan?.monthEfLockedFromPlan);
+  if (
+    plan?.monthEfLockedFromPlan == null &&
+    Array.isArray(bucketTransfers) &&
+    bucketTransfers.length > 0 &&
+    plan?.year &&
+    plan?.month
+  ) {
+    const monthStart = formatYmd(plan.year, plan.month, 1);
+    const monthEnd = formatYmd(plan.year, plan.month, daysInMonth(plan.year, plan.month));
+    lockedEfCents = bucketTransfers.reduce((sum, t) => {
+      if (!t) return sum;
+      const d = String(t.transfer_date ?? t.transferDate ?? '').slice(0, 10);
+      const fromBucket = String(t.from_bucket ?? t.fromBucket ?? '').trim().toLowerCase();
+      const toBucket = String(t.to_bucket ?? t.toBucket ?? '').trim().toLowerCase();
+      if (
+        d >= monthStart &&
+        d <= monthEnd &&
+        fromBucket === 'monthly_ef_plan' &&
+        toBucket === 'emergency'
+      ) {
+        return sum + Math.max(0, toCents(t.amount));
+      }
+      return sum;
+    }, 0);
+  }
+
+  const projectedEfRemainingCents =
+    plan?.monthEmergencyPlanRemaining != null && plan?.monthEfLockedFromPlan != null
+      ? Math.max(0, toCents(plan.monthEmergencyPlanRemaining))
+      : Math.max(0, toCents(plan?.emergencyAllocation) - lockedEfCents);
+
+  const groceryLeftoverCents = Math.max(0, toCents(plan?.groceryRemaining));
+  const utilitiesLeftoverCents = plan?.utilitiesBudgetActive
+    ? Math.max(0, toCents(plan?.utilitiesRemaining))
+    : 0;
+  const wantsLeftoverCents = Math.max(0, toCents(plan?.wantsLeftMonth));
+  const sweepableTotalCents = groceryLeftoverCents + utilitiesLeftoverCents + wantsLeftoverCents;
+
+  const incomeCents = toCents(plan?.plannedIncome);
+  const spentCents = computePlanTotalSpentCents(plan);
+  const savedCents =
+    toCents(plan?.emergencyAllocation) +
+    toCents(plan?.sinkingFundMonthly) +
+    toCents(plan?.monthDirectEmergencyIncome) +
+    toCents(plan?.monthDirectSinkingIncome) +
+    toCents(plan?.savedForNextMonth);
+  const wantsLeftCents = toCents(plan?.wantsLeftMonth);
+
+  const prevSpentDelta =
+    prevPlan != null ? fromCents(spentCents - computePlanTotalSpentCents(prevPlan)) : null;
+
+  return {
+    year: plan?.year ?? null,
+    month: plan?.month ?? null,
+    todayYmd: todayStr,
+    unsettledVariableBills,
+    unsettledVariableBillCount: unsettledVariableBills.length,
+    projectedEfRemaining: fromCents(projectedEfRemainingCents),
+    sweepableLeftovers: {
+      grocery: fromCents(groceryLeftoverCents),
+      utilities: fromCents(utilitiesLeftoverCents),
+      wants: fromCents(wantsLeftoverCents),
+      total: fromCents(sweepableTotalCents),
+    },
+    scorecard: {
+      income: fromCents(incomeCents),
+      spent: fromCents(spentCents),
+      saved: fromCents(savedCents),
+      wantsLeft: fromCents(wantsLeftCents),
+      prevSpentDelta,
+    },
+    isReadyToClose: unsettledVariableBills.length === 0 && projectedEfRemainingCents === 0,
+  };
+}
+
+/**
+ * Computes upcoming bill reminders ONLY (zero pacing warnings):
+ * 1. Upcoming active recurring expenses within `[todayYmd, todayYmd + leadDays]` not yet logged
+ * 2. Active unsettled variable bills due within `[monthStart, todayYmd + leadDays]`
+ * 3. Unlogged flexible monthly expenses (near end of month or when `includeFlexible` is true)
+ * 4. Unpaid credit card statements whose `dueDateYmd` falls within `[todayYmd, todayYmd + leadDays]`
+ */
+export function computeUpcomingBillReminders({
+  recurring = [],
+  paymentMethods = [],
+  monthExpenses = [],
+  allExpenses = null,
+  variableBillMonths = [],
+  todayYmd = todayLocalYmd(),
+  leadDays = 2,
+  includeFlexible = false,
+}) {
+  const today = parseYmd(todayYmd) || parseYmd(todayLocalYmd());
+  const todayStr = formatYmd(today.year, today.month, today.day);
+  const safeLeadDays = Math.max(0, Math.floor(Number(leadDays) || 0));
+  const windowEndYmd = addDaysYmd(todayStr, safeLeadDays);
+  const windowEnd = parseYmd(windowEndYmd) || today;
+
+  const maxDayThisMonth = daysInMonth(today.year, today.month);
+  const monthStart = formatYmd(today.year, today.month, 1);
+  const monthEnd = formatYmd(today.year, today.month, maxDayThisMonth);
+  const daysLeftInMonth = maxDayThisMonth - today.day;
+
+  const expensePool = allExpenses != null ? allExpenses : monthExpenses || [];
+  const currentMonthExpenses = (monthExpenses || []).filter((e) => {
+    const d = String(e?.expense_date || '').slice(0, 10);
+    return d >= monthStart && d <= monthEnd;
+  });
+
+  const settledVariableBillIds = new Set(
+    (variableBillMonths || [])
+      .filter(
+        (vbm) =>
+          vbm &&
+          Boolean(vbm.is_settled) &&
+          Number(vbm.year) === today.year &&
+          Number(vbm.month) === today.month,
+      )
+      .map((vbm) => vbm.recurring_id),
+  );
+
+  const reminders = [];
+  const activeExpenseRules = (recurring || []).filter(
+    (r) => r && r.is_active !== false && String(r.type || 'expense').toLowerCase() === 'expense',
+  );
+  const activeVariableBills = activeExpenseRules.filter((r) => Boolean(r.is_variable_bill));
+
+  // Months overlapped by [todayStr, windowEndYmd]
+  const targetMonths = [{ year: today.year, month: today.month }];
+  if (windowEnd.year !== today.year || windowEnd.month !== today.month) {
+    targetMonths.push({ year: windowEnd.year, month: windowEnd.month });
+  }
+
+  for (const rule of activeExpenseRules) {
+    const freq = String(rule.frequency_type || 'monthly').toLowerCase();
+    const title = rule.description || rule.categories?.name || 'Recurring Bill';
+
+    // 2. Variable bills (unsettled & due)
+    if (rule.is_variable_bill) {
+      if (settledVariableBillIds.has(rule.id)) continue;
+
+      const occurrences =
+        freq === 'flexible_monthly'
+          ? []
+          : getRecurringOccurrencesInMonth(rule, today.year, today.month);
+      const isDueThisMonth =
+        freq === 'monthly' || freq === 'flexible_monthly' || occurrences.length > 0;
+      if (!isDueThisMonth) continue;
+
+      const dueDateYmd = occurrences[0] || monthEnd;
+      if (dueDateYmd > windowEndYmd) continue;
+
+      const matched = currentMonthExpenses.filter((e) => {
+        if (isEmergencyFundExpense(e)) return false;
+        if (e.variable_bill_id === rule.id || e.recurring_id === rule.id) return true;
+        if (e.category_id && !e.variable_bill_id && !e.recurring_id) {
+          return resolveUniqueVariableBillForCategory(e.category_id, activeVariableBills)?.id === rule.id;
+        }
+        return false;
+      });
+      const loggedCents = matched.reduce((sum, e) => sum + toCents(e.amount), 0);
+
+      reminders.push({
+        id: `variable-${rule.id}-${today.year}-${String(today.month).padStart(2, '0')}`,
+        kind: 'variable_bill',
+        title,
+        amount: fromCents(toCents(rule.amount)),
+        loggedAmount: fromCents(loggedCents),
+        dueDateYmd,
+        daysUntilDue: diffDaysYmd(todayStr, dueDateYmd),
+        isOverdue: dueDateYmd < todayStr,
+        ruleId: rule.id,
+        categoryId: rule.category_id ?? null,
+        paymentMethodId: rule.payment_method_id ?? null,
+      });
+      continue;
+    }
+
+    // 3. Flexible monthly expenses not yet logged this month
+    if (freq === 'flexible_monthly') {
+      const alreadyLogged = currentMonthExpenses.some(
+        (e) =>
+          !isEmergencyFundExpense(e) &&
+          (e.recurring_id === rule.id || e.variable_bill_id === rule.id),
+      );
+      if (alreadyLogged) continue;
+
+      const nearEndOfMonth = daysLeftInMonth <= Math.max(5, safeLeadDays);
+      if (!includeFlexible && !nearEndOfMonth) continue;
+
+      reminders.push({
+        id: `flexible-${rule.id}-${today.year}-${String(today.month).padStart(2, '0')}`,
+        kind: 'flexible_expense',
+        title,
+        amount: fromCents(toCents(rule.amount)),
+        dueDateYmd: monthEnd,
+        daysUntilDue: daysLeftInMonth,
+        isOverdue: false,
+        ruleId: rule.id,
+        categoryId: rule.category_id ?? null,
+        paymentMethodId: rule.payment_method_id ?? null,
+      });
+      continue;
+    }
+
+    // 1. Scheduled recurring expenses within [todayStr, windowEndYmd] not yet logged
+    for (const tm of targetMonths) {
+      const occurrences = getRecurringOccurrencesInMonth(rule, tm.year, tm.month);
+      if (!occurrences.length) continue;
+
+      const tmStart = formatYmd(tm.year, tm.month, 1);
+      const tmEnd = formatYmd(tm.year, tm.month, daysInMonth(tm.year, tm.month));
+      const tmPostedDates = expensePool
+        .filter((e) => {
+          if (!e || isEmergencyFundExpense(e)) return false;
+          const d = String(e.expense_date || '').slice(0, 10);
+          if (d < tmStart || d > tmEnd) return false;
+          return e.recurring_id === rule.id || matchesRecurringExpenseRow(e, rule);
+        })
+        .map((e) => String(e.expense_date || '').slice(0, 10));
+
+      const remaining = suppressPostedOccurrences(occurrences, tmPostedDates);
+      for (const occYmd of remaining) {
+        if (occYmd < todayStr || occYmd > windowEndYmd) continue;
+        reminders.push({
+          id: `recurring-${rule.id}-${occYmd}`,
+          kind: 'recurring_expense',
+          title,
+          amount: fromCents(toCents(rule.amount)),
+          dueDateYmd: occYmd,
+          daysUntilDue: diffDaysYmd(todayStr, occYmd),
+          isOverdue: false,
+          ruleId: rule.id,
+          categoryId: rule.category_id ?? null,
+          paymentMethodId: rule.payment_method_id ?? null,
+        });
+      }
+    }
+  }
+
+  // 4. Unpaid credit card statements due within [todayStr, windowEndYmd]
+  const seenStatementKeys = new Set();
+  for (const pm of paymentMethods || []) {
+    if (!pm || String(pm.type || '').toLowerCase() !== 'credit') continue;
+    if (pm.statement_cutoff_day == null) continue;
+
+    const statements = listCreditCardStatements({
+      card: pm,
+      anchorYear: today.year,
+      anchorMonth: today.month,
+      expenses: expensePool,
+      todayYmd: todayStr,
+      monthsBack: 2,
+      monthsForward: 1,
+    });
+
+    for (const stmt of statements) {
+      if (!stmt.hasBillingCycle || stmt.isPaid || !stmt.dueDateYmd) continue;
+      if (stmt.dueDateYmd < todayStr || stmt.dueDateYmd > windowEndYmd) continue;
+      const dedupKey = `${pm.id}|${stmt.statementKey}`;
+      if (seenStatementKeys.has(dedupKey)) continue;
+      seenStatementKeys.add(dedupKey);
+
+      reminders.push({
+        id: `cc-due-${pm.id}-${stmt.statementKey}`,
+        kind: 'credit_card_due',
+        title: `${pm.label} Statement (${stmt.label})`,
+        amount: stmt.totalAmount,
+        dueDateYmd: stmt.dueDateYmd,
+        daysUntilDue: stmt.daysUntilDue,
+        isOverdue: false,
+        cardId: pm.id,
+        statementKey: stmt.statementKey,
+        isDueEstimated: stmt.isDueEstimated,
+      });
+    }
+  }
+
+  reminders.sort((a, b) => {
+    const da = a.dueDateYmd || '9999-12-31';
+    const db = b.dueDateYmd || '9999-12-31';
+    if (da !== db) return da.localeCompare(db);
+    if (a.kind !== b.kind) return a.kind.localeCompare(b.kind);
+    return a.title.localeCompare(b.title);
+  });
+
+  return reminders;
 }

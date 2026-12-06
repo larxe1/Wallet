@@ -30,6 +30,9 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.CreditCard
+import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -41,6 +44,7 @@ import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -80,15 +84,18 @@ import com.moneytracker.app.data.model.BudgetBreakdownItem
 import com.moneytracker.app.data.model.BudgetPlanSummary
 import com.moneytracker.app.data.model.CashOnHandSummary
 import com.moneytracker.app.data.model.Category
+import com.moneytracker.app.data.model.CreditCardStatement
 import com.moneytracker.app.data.model.DashboardTimeframe
 import com.moneytracker.app.data.model.ExtraAllocationItem
 import com.moneytracker.app.data.model.FlexiblePendingItem
 import com.moneytracker.app.data.model.Income
 import com.moneytracker.app.data.model.OtherCashItem
 import com.moneytracker.app.data.model.PaceDeltaTone
+import com.moneytracker.app.data.model.PaymentMethod
 import com.moneytracker.app.data.model.RecentTxItem
 import com.moneytracker.app.data.model.SinkingFund
 import com.moneytracker.app.data.model.SinkingFundContribution
+import com.moneytracker.app.data.model.StatementDueOverride
 import com.moneytracker.app.data.model.VariableBillStatus
 import com.moneytracker.app.data.model.WantsCategoryItem
 import com.moneytracker.app.domain.FinanceMath
@@ -96,12 +103,14 @@ import com.moneytracker.app.ui.components.BucketTransferSheet
 import com.moneytracker.app.ui.components.CategoryAveragesList
 import com.moneytracker.app.ui.components.CategoryDonutChart
 import com.moneytracker.app.ui.components.CategoryIcon
+import com.moneytracker.app.ui.components.CreditCardStatementsSheet
 import com.moneytracker.app.ui.components.EmeraldPrimaryButton
 import com.moneytracker.app.ui.components.EmergencyFundSheet
 import com.moneytracker.app.ui.components.ExpenseFormSheet
 import com.moneytracker.app.ui.components.FlexibleRecurringLogSheet
 import com.moneytracker.app.ui.components.IncomeFormSheet
 import com.moneytracker.app.ui.components.KpiStatTile
+import com.moneytracker.app.ui.components.MonthCloseoutSheet
 import com.moneytracker.app.ui.components.MonthSelectorPill
 import com.moneytracker.app.ui.components.ObsidianSegmentedPill
 import com.moneytracker.app.ui.components.ObsidianSurfaceCard
@@ -109,6 +118,7 @@ import com.moneytracker.app.ui.components.SinkingFundFormSheet
 import com.moneytracker.app.ui.components.SinkingFundTopUpSheet
 import com.moneytracker.app.ui.components.SpendingPaceSparkline
 import com.moneytracker.app.ui.components.TrendBarChart
+import com.moneytracker.app.ui.components.statementStatusBadgeMeta
 import com.moneytracker.app.ui.theme.MonoStyle
 import com.moneytracker.app.ui.theme.ObsidianColors
 import com.moneytracker.app.viewmodel.DashboardChartTab
@@ -139,6 +149,9 @@ fun DashboardScreen(
     var editingSinkingFund by remember { mutableStateOf<SinkingFund?>(null) }
     var topUpFund by remember { mutableStateOf<SinkingFund?>(null) }
     var loggingFlexibleItem by remember { mutableStateOf<FlexiblePendingItem?>(null) }
+    var selectedStatementCardId by remember { mutableStateOf<String?>(null) }
+    var showStatementsSheet by remember { mutableStateOf(false) }
+    var showCloseoutSheet by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         if (state.summary == null && !state.isLoading) {
@@ -236,6 +249,15 @@ fun DashboardScreen(
             if (state.schemaMigrationRequired) {
                 item(key = "migration_banner") {
                     SchemaMigrationBanner()
+                }
+            }
+
+            if (state.pendingOfflineCount > 0) {
+                item(key = "offline_queue_banner") {
+                    OfflineQueueBanner(
+                        pendingCount = state.pendingOfflineCount,
+                        onSyncNow = { viewModel.syncOfflineQueueNow() }
+                    )
                 }
             }
 
@@ -340,6 +362,11 @@ fun DashboardScreen(
                         isPrivacyMode = state.isPrivacyMode,
                         onConfigureEmergency = { showEmergencySheet = true },
                         onOpenTransfer = { showTransferSheet = true },
+                        onOpenCloseout = if (state.monthCloseoutSummary != null) {
+                            { showCloseoutSheet = true }
+                        } else {
+                            null
+                        },
                         onLockMonthlyEf = {
                             viewModel.lockMonthlyEfIntoSettled(budgetPlan.monthEmergencyPlanRemaining)
                         }
@@ -403,6 +430,21 @@ fun DashboardScreen(
                             onLogItem = { item -> loggingFlexibleItem = item }
                         )
                     }
+                }
+            }
+
+            // Credit Card Billing Cycles Summary Card
+            val creditCards = state.paymentMethods.filter { it.type.equals("credit", ignoreCase = true) }
+            if (creditCards.isNotEmpty()) {
+                item(key = "credit_card_cycles") {
+                    CreditCardBillingCyclesCard(
+                        statements = state.currentCardStatements,
+                        isPrivacyMode = state.isPrivacyMode,
+                        onOpenStatements = { cardId ->
+                            selectedStatementCardId = cardId ?: creditCards.firstOrNull()?.id
+                            showStatementsSheet = true
+                        }
+                    )
                 }
             }
 
@@ -957,6 +999,91 @@ fun DashboardScreen(
                     }
                 }
             }
+        )
+    }
+
+    if (showStatementsSheet) {
+        val creditCards = state.paymentMethods.filter { it.type.equals("credit", ignoreCase = true) }
+        CreditCardStatementsSheet(
+            cards = creditCards,
+            statementsByCard = state.creditCardStatements,
+            initialCardId = selectedStatementCardId,
+            categories = state.categories,
+            isPrivacyMode = state.isPrivacyMode,
+            onSaveDueOverride = { card, key, dueYmd, paid, estimated, onComplete ->
+                viewModel.saveStatementDueOverride(
+                    card = card,
+                    statementKey = key,
+                    dueDateYmd = dueYmd,
+                    paid = paid,
+                    estimated = estimated,
+                    onComplete = onComplete
+                )
+            },
+            onClearDueOverride = { card, key, keepPaid, onComplete ->
+                if (!keepPaid) {
+                    viewModel.saveStatementDueOverride(
+                        card = card,
+                        statementKey = key,
+                        dueDateYmd = null,
+                        paid = null,
+                        estimated = false,
+                        onComplete = onComplete
+                    )
+                } else {
+                    val nextOverrides = card.statementDueOverrides.toMutableMap().apply {
+                        put(key, StatementDueOverride(dueDate = null, paid = true, estimated = false))
+                    }
+                    viewModel.savePaymentMethodBilling(
+                        cardId = card.id,
+                        statementCutoffDay = card.statementCutoffDay,
+                        dueDaysAfterCutoff = card.dueDaysAfterCutoff,
+                        paymentDueDay = card.paymentDueDay,
+                        statementDueOverrides = nextOverrides,
+                        onComplete = onComplete
+                    )
+                }
+            },
+            onTogglePaid = { card, key, paid, onComplete ->
+                viewModel.toggleStatementPaid(
+                    card = card,
+                    statementKey = key,
+                    paid = paid,
+                    onComplete = onComplete
+                )
+            },
+            onDismiss = { showStatementsSheet = false }
+        )
+    }
+
+    val closeoutSummary = state.monthCloseoutSummary
+    if (showCloseoutSheet && closeoutSummary != null) {
+        MonthCloseoutSheet(
+            summary = closeoutSummary,
+            sinkingFunds = state.sinkingFunds,
+            isPrivacyMode = state.isPrivacyMode,
+            onToggleVariableBillSettled = { ruleId, nextSettled ->
+                viewModel.toggleVariableBillSettled(ruleId, nextSettled)
+            },
+            onLockProjectedEf = { amount, transferDate, onComplete ->
+                viewModel.lockMonthlyEfIntoSettled(
+                    amount = amount,
+                    transferDate = transferDate,
+                    onComplete = onComplete
+                )
+            },
+            onSweepLeftover = { transferDate, fromBucket, toBucket, toSinkingFundId, amount, note, onComplete ->
+                viewModel.addBucketTransfer(
+                    transferDate = transferDate,
+                    fromBucket = fromBucket,
+                    toBucket = toBucket,
+                    toSinkingFundId = toSinkingFundId,
+                    amount = amount,
+                    note = note,
+                    onComplete = onComplete
+                )
+            },
+            onDismiss = { showCloseoutSheet = false }
         )
     }
 }
@@ -1541,6 +1668,7 @@ private fun MoneyLeftBreakdownCard(
     isPrivacyMode: Boolean,
     onConfigureEmergency: () -> Unit,
     onOpenTransfer: () -> Unit,
+    onOpenCloseout: (() -> Unit)? = null,
     onLockMonthlyEf: () -> Unit
 ) {
     val settings = plan.budgetSettings
@@ -1586,33 +1714,68 @@ private fun MoneyLeftBreakdownCard(
             Text(
                 text = "Budget",
                 style = MaterialTheme.typography.titleLarge,
-                color = ObsidianColors.TextPrimary
+                color = ObsidianColors.TextPrimary,
+                modifier = Modifier.weight(1f)
             )
-            Surface(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .clickable(role = Role.Button, onClick = onOpenTransfer),
-                shape = RoundedCornerShape(999.dp),
-                color = ObsidianColors.JadeElevated,
-                border = BorderStroke(1.dp, ObsidianColors.HairlineHover)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                if (onOpenCloseout != null) {
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(role = Role.Button, onClick = onOpenCloseout),
+                        shape = RoundedCornerShape(999.dp),
+                        color = ObsidianColors.EmeraldPrimary.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, ObsidianColors.EmeraldPrimary.copy(alpha = 0.45f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DoneAll,
+                                contentDescription = null,
+                                tint = ObsidianColors.EmeraldBright,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "Close Month",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = ObsidianColors.EmeraldBright,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+                Surface(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable(role = Role.Button, onClick = onOpenTransfer),
+                    shape = RoundedCornerShape(999.dp),
+                    color = ObsidianColors.JadeElevated,
+                    border = BorderStroke(1.dp, ObsidianColors.HairlineHover)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.SwapHoriz,
-                        contentDescription = null,
-                        tint = ObsidianColors.EmeraldPrimary,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Text(
-                        text = "Transfer",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = ObsidianColors.TextPrimary,
-                        maxLines = 1
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SwapHoriz,
+                            contentDescription = null,
+                            tint = ObsidianColors.EmeraldPrimary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = "Transfer",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = ObsidianColors.TextPrimary,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }
@@ -3363,6 +3526,229 @@ private fun ExtraWindfallIncomeCard(
                                         color = ObsidianColors.TextOnAccent,
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                                         maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OfflineQueueBanner(
+    pendingCount: Int,
+    onSyncNow: () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = ObsidianColors.JadeElevated,
+        border = BorderStroke(1.dp, ObsidianColors.Warning.copy(alpha = 0.5f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.CloudOff,
+                    contentDescription = null,
+                    tint = ObsidianColors.Warning,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "$pendingCount offline ${if (pendingCount == 1) "log" else "logs"} waiting to sync",
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = ObsidianColors.TextPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Surface(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable(role = Role.Button, onClick = onSyncNow),
+                shape = RoundedCornerShape(999.dp),
+                color = ObsidianColors.EmeraldPrimary,
+                border = BorderStroke(1.dp, ObsidianColors.EmeraldBright)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Sync,
+                        contentDescription = null,
+                        tint = ObsidianColors.TextOnAccent,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "Sync Now",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = ObsidianColors.TextOnAccent,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CreditCardBillingCyclesCard(
+    statements: List<CreditCardStatement>,
+    isPrivacyMode: Boolean,
+    onOpenStatements: (cardId: String?) -> Unit
+) {
+    ObsidianSurfaceCard(
+        modifier = Modifier.fillMaxWidth(),
+        cornerRadius = 22.dp,
+        contentPadding = PaddingValues(16.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.CreditCard,
+                    contentDescription = null,
+                    tint = ObsidianColors.ElectricViolet,
+                    modifier = Modifier.size(20.dp)
+                )
+                Text(
+                    text = "Credit Card Cycles",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = ObsidianColors.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            TextButton(
+                onClick = { onOpenStatements(statements.firstOrNull()?.cardId) },
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Text(
+                    text = "Statements",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = ObsidianColors.EmeraldPrimary
+                )
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = ObsidianColors.EmeraldPrimary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            statements.forEach { stmt ->
+                val (statusLabel, statusColor) = statementStatusBadgeMeta(stmt.status)
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(role = Role.Button) { onOpenStatements(stmt.cardId) },
+                    shape = RoundedCornerShape(14.dp),
+                    color = ObsidianColors.JadeElevated,
+                    border = BorderStroke(1.dp, ObsidianColors.Hairline)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    text = stmt.cardLabel,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = ObsidianColors.TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = statusColor.copy(alpha = 0.16f)
+                                ) {
+                                    Text(
+                                        text = statusLabel,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = statusColor,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                            if (stmt.hasBillingCycle) {
+                                Text(
+                                    text = FinanceMath.formatPhpCurrency(stmt.totalAmount, masked = isPrivacyMode),
+                                    style = MonoStyle.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold),
+                                    color = ObsidianColors.TextPrimary
+                                )
+                            }
+                        }
+
+                        if (!stmt.hasBillingCycle) {
+                            Text(
+                                text = "Set cut-off day in Settings → Payment Methods to track billing cycles.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ObsidianColors.TextSecondary
+                            )
+                        } else {
+                            val startText = FinanceMath.formatDateDisplay(stmt.coverageStartYmd, "MMM d")
+                            val cutoffText = FinanceMath.formatDateDisplay(stmt.cutoffYmd, "MMM d")
+                            Text(
+                                text = "Window: $startText – $cutoffText · Cut-off ${FinanceMath.formatDateDisplay(stmt.cutoffYmd, "MMM d")}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ObsidianColors.TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                val dueText = stmt.dueDateYmd?.let {
+                                    FinanceMath.formatDateDisplay(it, "MMM dd, yyyy")
+                                } ?: "Not set"
+                                Text(
+                                    text = "Due: $dueText",
+                                    style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                                    color = ObsidianColors.EmeraldBright
+                                )
+                                if (stmt.isDueEstimated) {
+                                    Text(
+                                        text = "(est.)",
+                                        style = MonoStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                                        color = ObsidianColors.Warning
                                     )
                                 }
                             }

@@ -11,6 +11,11 @@ import {
   todayLocalYmd,
 } from '../utils/budgetMath';
 
+function isUniqueViolationError(err) {
+  if (!err) return false;
+  return String(err.code || '') === '23505';
+}
+
 export const useAutoPost = () => {
   const { user } = useAuth();
   const hasRun = useRef(false);
@@ -89,6 +94,9 @@ export const useAutoPost = () => {
               budget_allocation: 'budget',
             };
             const { error } = await supabase.from('income').insert([payload]);
+            if (error && isUniqueViolationError(error)) {
+              return { skippedDuplicate: true };
+            }
             if (error && isSchemaMissingError(error)) {
               const {
                 recurring_id: _omittedRec,
@@ -96,6 +104,9 @@ export const useAutoPost = () => {
                 ...legacyPayload
               } = payload;
               const { error: retryErr } = await supabase.from('income').insert([legacyPayload]);
+              if (retryErr && isUniqueViolationError(retryErr)) {
+                return { skippedDuplicate: true };
+              }
               if (retryErr) throw retryErr;
             } else if (error) {
               throw error;
@@ -114,14 +125,21 @@ export const useAutoPost = () => {
               expense_class: resolveRecurringExpenseClass(item),
             };
             const { error } = await supabase.from('expenses').insert([payload]);
+            if (error && isUniqueViolationError(error)) {
+              return { skippedDuplicate: true };
+            }
             if (error && isSchemaMissingError(error)) {
               const { expense_class: _omitted, ...legacyPayload } = payload;
               const { error: retryErr } = await supabase.from('expenses').insert([legacyPayload]);
+              if (retryErr && isUniqueViolationError(retryErr)) {
+                return { skippedDuplicate: true };
+              }
               if (retryErr) throw retryErr;
             } else if (error) {
               throw error;
             }
           }
+          return { skippedDuplicate: false };
         };
 
         for (const item of recRes.data) {

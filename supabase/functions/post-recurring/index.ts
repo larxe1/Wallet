@@ -37,6 +37,11 @@ function addDaysYmd(ymd: string, days: number): string {
   return formatYmd(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate())
 }
 
+function isUniqueViolationError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false
+  return String(err.code || '') === '23505'
+}
+
 function computeDueDatesForRule(
   rule: Record<string, unknown>,
   today: { year: number; month: number; day: number; ymd: string },
@@ -178,13 +183,18 @@ Deno.serve(async (_req) => {
 
         const insertError = await insertRecurringRow(supabase, rule, dueDate, isIncome)
         if (insertError) {
-          console.error(`Error inserting ${table} for recurring_id ${rule.id}:`, insertError)
-          errorCount++
-          continue
+          if (isUniqueViolationError(insertError)) {
+            skippedCount++
+            lastPostedToRecord = dueDate
+          } else {
+            console.error(`Error inserting ${table} for recurring_id ${rule.id}:`, insertError)
+            errorCount++
+            continue
+          }
+        } else {
+          lastPostedToRecord = dueDate
+          postedCount++
         }
-
-        lastPostedToRecord = dueDate
-        postedCount++
       } else if (freq === 'interval') {
         const table = isIncome ? 'income' : 'expenses'
         const dateCol = isIncome ? 'income_date' : 'expense_date'
@@ -218,6 +228,12 @@ Deno.serve(async (_req) => {
 
           const insertError = await insertRecurringRow(supabase, rule, dueDate, isIncome)
           if (insertError) {
+            if (isUniqueViolationError(insertError)) {
+              existingDateSet.add(dueDate)
+              lastPostedToRecord = dueDate
+              skippedCount++
+              continue
+            }
             console.error(`Error inserting interval ${table} for recurring_id ${rule.id}:`, insertError)
             errorCount++
             continue

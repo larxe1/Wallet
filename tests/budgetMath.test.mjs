@@ -1,10 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {
   computeBudgetPlan,
   computeCashOnHand,
+  computeCreditCardStatement,
+  computeInstallmentPlans,
+  computeMonthCloseoutSummary,
   computeNextRecurringDate,
   computeTodaySpent,
+  computeUpcomingBillReminders,
   DEFAULT_BUDGET_SETTINGS,
   defaultExpenseClassForCategory,
   fromCents,
@@ -20,6 +25,7 @@ import {
   isSchemaMissingError,
   isUtilitiesBudgetExpense,
   isUtilitiesCategory,
+  listCreditCardStatements,
   matchesRecurringExpenseRow,
   matchesRecurringIncomeRow,
   monthsInclusive,
@@ -29,7 +35,12 @@ import {
   resolveIncomeAllocation,
   resolveUniqueVariableBillForCategory,
   toCents,
+  V2_5_MIGRATION_REQUIRED_ERROR,
 } from '../src/utils/budgetMath.js';
+
+const GOLDEN = JSON.parse(
+  fs.readFileSync(new URL('./fixtures/budget_golden_cases.json', import.meta.url), 'utf8'),
+);
 
 const EPS = 1e-6;
 function assertNear(actual, expected, msg) {
@@ -2480,4 +2491,231 @@ test('v2.4 Utilities Budget (Option 4A): active vs inactive fallback, variable b
       (b) => b.label === 'Utilities Overage' && b.amount === -1000,
     ),
   );
+});
+
+test('v2.5 golden: RCBC 2026-09..2027-01 statements, overdue status, and listCreditCardStatements', () => {
+  assert.ok(V2_5_MIGRATION_REQUIRED_ERROR.includes('20261206_v2_5_billing_installments_safety.sql'));
+
+  const { card, expenses, todayYmd, cases } = GOLDEN.rcbcStatements;
+  for (const c of cases) {
+    const stmt = computeCreditCardStatement({
+      card,
+      statementYear: c.statementYear,
+      statementMonth: c.statementMonth,
+      expenses,
+      todayYmd,
+    });
+    assert.equal(stmt.hasBillingCycle, true);
+    assert.equal(stmt.statementKey, c.expected.statementKey);
+    assert.equal(stmt.coverageStartYmd, c.expected.coverageStartYmd);
+    assert.equal(stmt.cutoffYmd, c.expected.cutoffYmd);
+    assert.equal(stmt.dueDateYmd, c.expected.dueDateYmd);
+    assert.equal(stmt.isDueEstimated, c.expected.isDueEstimated);
+    assert.equal(stmt.isPaid, c.expected.isPaid);
+    assert.equal(stmt.status, c.expected.status);
+    assertNear(stmt.totalAmount, c.expected.totalAmount, `totalAmount ${c.expected.statementKey}`);
+    assert.equal(stmt.transactionCount, c.expected.transactionCount);
+  }
+
+  // Overdue check when todayYmd > dueDateYmd and unpaid
+  const overdueStmt = computeCreditCardStatement({
+    card,
+    statementYear: 2026,
+    statementMonth: 12,
+    expenses,
+    todayYmd: '2027-01-05',
+  });
+  assert.equal(overdueStmt.status, 'overdue');
+
+  // Unconfigured card returns graceful unconfigured state
+  const unconfigured = computeCreditCardStatement({
+    card: { id: 'pm-cash', label: 'Cash', type: 'cash' },
+    statementYear: 2026,
+    statementMonth: 12,
+    expenses,
+    todayYmd,
+  });
+  assert.equal(unconfigured.hasBillingCycle, false);
+  assert.equal(unconfigured.status, 'unconfigured');
+
+  // listCreditCardStatements anchor 2026-12 with monthsBack=2, monthsForward=1 -> Oct, Nov, Dec, Jan
+  const listed = listCreditCardStatements({
+    card,
+    anchorYear: 2026,
+    anchorMonth: 12,
+    expenses,
+    todayYmd,
+    monthsBack: 2,
+    monthsForward: 1,
+  });
+  assert.deepEqual(
+    listed.map((s) => s.statementKey),
+    ['2026-10', '2026-11', '2026-12', '2027-01'],
+  );
+});
+
+test('v2.5 golden: short-month cut-off clamping (Jan/Feb/Mar, leap & non-leap) and weekend Monday roll-forward', () => {
+  for (const c of GOLDEN.shortMonthCutoffClamping) {
+    const stmt = computeCreditCardStatement({
+      card: { id: 'pm-clamp', type: 'credit', label: c.label, statement_cutoff_day: c.cutoffDay },
+      statementYear: c.statementYear,
+      statementMonth: c.statementMonth,
+      expenses: [],
+      todayYmd: '2027-01-15',
+    });
+    assert.equal(stmt.coverageStartYmd, c.expectedCoverageStartYmd, c.label);
+    assert.equal(stmt.cutoffYmd, c.expectedCutoffYmd, c.label);
+  }
+
+  for (const c of GOLDEN.weekendDueDateRollForward) {
+    const stmt = computeCreditCardStatement({
+      card: c.card,
+      statementYear: c.statementYear,
+      statementMonth: c.statementMonth,
+      expenses: [],
+      todayYmd: c.todayYmd,
+    });
+    assert.equal(stmt.dueDateYmd, c.expectedDueDateYmd, c.label);
+    assert.equal(stmt.isDueEstimated, c.expectedIsDueEstimated, c.label);
+  }
+});
+
+test('v2.5 golden: computeInstallmentPlans (explicit group, legacy fallback, completed, decoy rejection)', () => {
+  const { expenses, todayYmd, expected } = GOLDEN.installmentPlans;
+  const result = computeInstallmentPlans(expenses, todayYmd);
+
+  assert.equal(result.plans.length, expected.totalPlans);
+  assert.equal(result.activeCount, expected.activeCount);
+  assert.equal(result.activePlans.length, expected.activeCount);
+  assert.equal(result.completedPlans.length, expected.completedCount);
+  assertNear(result.totalMonthlyCommitment, expected.totalMonthlyCommitment);
+  assertNear(result.totalRemainingBalance, expected.totalRemainingBalance);
+
+  const macbook = result.plans.find((p) => p.groupId === 'grp-macbook');
+  assert.ok(macbook);
+  assert.equal(macbook.title, expected.macbook.title);
+  assert.equal(macbook.totalMonths, expected.macbook.totalMonths);
+  assert.equal(macbook.paidCount, expected.macbook.paidCount);
+  assert.equal(macbook.remainingCount, expected.macbook.remainingCount);
+  assertNear(macbook.monthlyAmount, expected.macbook.monthlyAmount);
+  assertNear(macbook.totalAmount, expected.macbook.totalAmount);
+  assertNear(macbook.remainingBalance, expected.macbook.remainingBalance);
+  assert.equal(macbook.nextDueDate, expected.macbook.nextDueDate);
+  assert.equal(macbook.endDate, expected.macbook.endDate);
+  assert.equal(macbook.isCompleted, expected.macbook.isCompleted);
+  assert.equal(macbook.isLegacyGroup, expected.macbook.isLegacyGroup);
+  assert.equal(macbook.items.length, 6);
+
+  const desk = result.plans.find((p) => p.title === 'Standing Desk');
+  assert.ok(desk);
+  assert.equal(desk.totalMonths, expected.standingDesk.totalMonths);
+  assert.equal(desk.paidCount, expected.standingDesk.paidCount);
+  assert.equal(desk.remainingCount, expected.standingDesk.remainingCount);
+  assertNear(desk.monthlyAmount, expected.standingDesk.monthlyAmount);
+  assertNear(desk.totalAmount, expected.standingDesk.totalAmount);
+  assertNear(desk.remainingBalance, expected.standingDesk.remainingBalance);
+  assert.equal(desk.nextDueDate, expected.standingDesk.nextDueDate);
+  assert.equal(desk.endDate, expected.standingDesk.endDate);
+  assert.equal(desk.isCompleted, expected.standingDesk.isCompleted);
+  assert.equal(desk.isLegacyGroup, expected.standingDesk.isLegacyGroup);
+
+  const airpods = result.plans.find((p) => p.groupId === 'grp-airpods');
+  assert.ok(airpods);
+  assert.equal(airpods.paidCount, expected.airpods.paidCount);
+  assert.equal(airpods.remainingCount, expected.airpods.remainingCount);
+  assertNear(airpods.remainingBalance, expected.airpods.remainingBalance);
+  assert.equal(airpods.nextDueDate, expected.airpods.nextDueDate);
+  assert.equal(airpods.endDate, expected.airpods.endDate);
+  assert.equal(airpods.isCompleted, expected.airpods.isCompleted);
+  assert.equal(airpods.isLegacyGroup, expected.airpods.isLegacyGroup);
+
+  // Decoy with same-month dates must NOT be grouped as a monthly installment plan
+  assert.equal(result.plans.some((p) => p.title === 'Not Monthly'), false);
+});
+
+test('v2.5 golden: computeMonthCloseoutSummary', () => {
+  const { currentInput, prevInput, todayYmd, expected } = GOLDEN.monthCloseout;
+  const plan = computeBudgetPlan({ ...currentInput, todayYmd });
+  const prevPlan = computeBudgetPlan({ ...prevInput, todayYmd: '2026-12-31' });
+  const closeout = computeMonthCloseoutSummary({
+    plan,
+    prevPlan,
+    bucketTransfers: currentInput.bucketTransfers,
+    todayYmd,
+  });
+
+  assert.equal(closeout.unsettledVariableBillCount, expected.unsettledVariableBillCount);
+  assert.equal(closeout.unsettledVariableBills.length, expected.unsettledVariableBillCount);
+  assertNear(closeout.projectedEfRemaining, expected.projectedEfRemaining);
+  assertNear(closeout.sweepableLeftovers.grocery, expected.sweepableLeftovers.grocery);
+  assertNear(closeout.sweepableLeftovers.utilities, expected.sweepableLeftovers.utilities);
+  assertNear(closeout.sweepableLeftovers.wants, expected.sweepableLeftovers.wants);
+  assertNear(closeout.sweepableLeftovers.total, expected.sweepableLeftovers.total);
+  assertNear(closeout.scorecard.income, expected.scorecard.income);
+  assertNear(closeout.scorecard.spent, expected.scorecard.spent);
+  assertNear(closeout.scorecard.saved, expected.scorecard.saved);
+  assertNear(closeout.scorecard.wantsLeft, expected.scorecard.wantsLeft);
+  assertNear(closeout.scorecard.prevSpentDelta, expected.scorecard.prevSpentDelta);
+  assert.equal(closeout.isReadyToClose, expected.isReadyToClose);
+});
+
+test('v2.5 golden: computeUpcomingBillReminders (bills & CC due only, ZERO pacing warnings)', () => {
+  const br = GOLDEN.billReminders;
+  const reminders = computeUpcomingBillReminders({
+    recurring: br.recurring,
+    paymentMethods: br.paymentMethods,
+    monthExpenses: br.monthExpenses,
+    allExpenses: br.allExpenses,
+    variableBillMonths: br.variableBillMonths,
+    todayYmd: br.todayYmd,
+    leadDays: br.leadDays,
+  });
+
+  assert.deepEqual(
+    reminders.map((r) => r.id),
+    br.expectedIds,
+  );
+  assert.deepEqual(
+    reminders.map((r) => r.kind),
+    br.expectedKinds,
+  );
+
+  // Strictly verify ZERO pacing warnings
+  const allowedKinds = new Set([
+    'recurring_expense',
+    'variable_bill',
+    'flexible_expense',
+    'credit_card_due',
+  ]);
+  for (const r of reminders) {
+    assert.ok(allowedKinds.has(r.kind), `Unexpected reminder kind: ${r.kind}`);
+    assert.equal(String(r.title).toLowerCase().includes('pacing'), false);
+  }
+
+  // Flexible monthly appears near end of month or when includeFlexible=true
+  const eomReminders = computeUpcomingBillReminders({
+    recurring: br.recurring,
+    paymentMethods: br.paymentMethods,
+    monthExpenses: br.monthExpenses,
+    allExpenses: br.allExpenses,
+    variableBillMonths: br.variableBillMonths,
+    todayYmd: '2027-01-28',
+    leadDays: 2,
+  });
+  assert.ok(eomReminders.some((r) => r.kind === 'flexible_expense' && r.ruleId === 'r-flex'));
+});
+
+test('v2.5 golden: core budget waterfall exact reconciliation', () => {
+  const { input, expected } = GOLDEN.coreBudgetWaterfall;
+  const plan = computeBudgetPlan(input);
+
+  assert.equal(plan.plannedIncome, expected.plannedIncome);
+  assert.equal(plan.committedEssentials, expected.committedEssentials);
+  assert.equal(plan.sinkingFundMonthly, expected.sinkingFundMonthly);
+  assert.equal(plan.groceryBudget, expected.groceryBudget);
+  assert.equal(plan.utilitiesBudget, expected.utilitiesBudget);
+  assert.equal(plan.moneyLeftToAllocate, expected.moneyLeftToAllocate);
+  assert.equal(plan.emergencyAllocation, expected.emergencyAllocation);
+  assert.equal(plan.wantsAllowance, expected.wantsAllowance);
+  assert.equal(plan.wantsLeftMonth, expected.wantsLeftMonth);
 });

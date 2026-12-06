@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { buildAiFinanceMarkdown, buildAiFinancePrintHtml } from '../utils/aiFinanceExport';
+import { todayLocalYmd } from '../utils/budgetMath';
 import './AiExportModal.css';
 
 function slugifyPeriod(periodLabel) {
@@ -44,7 +45,7 @@ export default function AiExportModal({
   const [showPreview, setShowPreview] = useState(true);
   const copyTimerRef = useRef(null);
 
-  const generatedDate = useMemo(() => new Date().toISOString().slice(0, 10), [isOpen]);
+  const generatedDate = useMemo(() => todayLocalYmd(), [isOpen]);
 
   const markdownReport = useMemo(() => {
     if (!isOpen) return '';

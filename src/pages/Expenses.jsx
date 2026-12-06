@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { motion } from 'motion/react';
 import {
@@ -12,6 +12,7 @@ import {
   ShieldCheck,
   Sparkles,
   RotateCcw,
+  Globe,
 } from 'lucide-react';
 import { format, addMonths } from 'date-fns';
 import { useExpenses } from '../hooks/useExpenses';
@@ -33,10 +34,22 @@ import {
   clampToLedgerStart,
 } from '../utils/ledgerStart';
 import ExpenseForm from '../components/ExpenseForm';
+import InstallmentsPanel from '../components/InstallmentsPanel';
 import MonthSelector from '../components/MonthSelector';
 import MultiSelectDropdown from '../components/MultiSelectDropdown';
 import CategoryIcon from '../components/CategoryIcon';
 import './Expenses.css';
+
+function getInstallmentBadgeText(expense) {
+  if (expense?.installment_index && expense?.installment_total) {
+    return `Installment ${expense.installment_index}/${expense.installment_total}`;
+  }
+  const match = String(expense?.description || '').match(/\((\d+)\/(\d+)\)\s*$/);
+  if (match) {
+    return `Installment ${match[1]}/${match[2]}`;
+  }
+  return null;
+}
 
 const Expenses = () => {
   const currentDate = new Date();
@@ -46,23 +59,48 @@ const Expenses = () => {
   );
   const [searchParams, setSearchParams] = useSearchParams();
   const urlQuery = searchParams.get('q') || '';
+  const urlMonthParam = searchParams.get('month');
+  const urlYearParam = searchParams.get('year');
 
-  const [selectedMonth, setSelectedMonth] = useState(initialPeriod.month);
-  const [selectedYear, setSelectedYear] = useState(initialPeriod.year);
+  const [selectedMonth, setSelectedMonth] = useState(() => {
+    if (urlMonthParam !== null && urlYearParam !== null) {
+      const m = Number(urlMonthParam);
+      const y = Number(urlYearParam);
+      if (Number.isInteger(m) && m >= 0 && m <= 11 && Number.isInteger(y)) {
+        return clampToLedgerStart(m, y).month;
+      }
+    }
+    return initialPeriod.month;
+  });
+  const [selectedYear, setSelectedYear] = useState(() => {
+    if (urlMonthParam !== null && urlYearParam !== null) {
+      const m = Number(urlMonthParam);
+      const y = Number(urlYearParam);
+      if (Number.isInteger(m) && m >= 0 && m <= 11 && Number.isInteger(y)) {
+        return clampToLedgerStart(m, y).year;
+      }
+    }
+    return initialPeriod.year;
+  });
   const [selectedCategoryIds, setSelectedCategoryIds] = useState(new Set());
   const [selectedPaymentMethodIds, setSelectedPaymentMethodIds] = useState(new Set());
   const [searchQuery, setSearchQuery] = useState(urlQuery);
   const [sortOrder, setSortOrder] = useState('date_desc');
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingExpense, setEditingExpense] = useState(null);
+  const [allExpenses, setAllExpenses] = useState([]);
+  const [allExpensesLoading, setAllExpensesLoading] = useState(false);
 
   const {
     expenses,
     loading,
+    fetchAllExpenses,
     deleteExpense,
     addExpense,
     addMultipleExpenses,
     updateExpense,
+    updateInstallmentGroup,
+    deleteFutureInstallments,
   } = useExpenses(selectedMonth, selectedYear);
   const { recurring } = useRecurring();
   const { wallets } = useWallets();
@@ -76,6 +114,34 @@ const Expenses = () => {
   useEffect(() => {
     setSearchQuery(urlQuery);
   }, [urlQuery]);
+
+  useEffect(() => {
+    if (urlMonthParam !== null && urlYearParam !== null) {
+      const m = Number(urlMonthParam);
+      const y = Number(urlYearParam);
+      if (Number.isInteger(m) && m >= 0 && m <= 11 && Number.isInteger(y)) {
+        const clamped = clampToLedgerStart(m, y);
+        setSelectedMonth(clamped.month);
+        setSelectedYear(clamped.year);
+      }
+    }
+  }, [urlMonthParam, urlYearParam]);
+
+  const refreshAllExpenses = useCallback(async () => {
+    setAllExpensesLoading(true);
+    try {
+      const res = await fetchAllExpenses();
+      if (!res?.error && Array.isArray(res?.data)) {
+        setAllExpenses(res.data);
+      }
+    } finally {
+      setAllExpensesLoading(false);
+    }
+  }, [fetchAllExpenses]);
+
+  useEffect(() => {
+    refreshAllExpenses();
+  }, [refreshAllExpenses]);
 
   const categoryMap = useMemo(() => {
     const map = new Map();
@@ -125,6 +191,7 @@ const Expenses = () => {
       showToast(`Failed to delete expense: ${result.error}`, 'error');
     } else {
       showToast('Expense deleted', 'success');
+      refreshAllExpenses();
     }
   };
 
@@ -292,6 +359,27 @@ const Expenses = () => {
         </div>
       </section>
 
+      <InstallmentsPanel
+        allExpenses={allExpenses}
+        loading={allExpensesLoading}
+        categories={categories}
+        paymentMethods={paymentMethods}
+        onUpdatePlan={async (groupId, updates) => {
+          const res = await updateInstallmentGroup(groupId, updates);
+          if (!res?.error) {
+            refreshAllExpenses();
+          }
+          return res;
+        }}
+        onCancelFuture={async (groupId, fromDateYmd) => {
+          const res = await deleteFutureInstallments(groupId, fromDateYmd);
+          if (!res?.error) {
+            refreshAllExpenses();
+          }
+          return res;
+        }}
+      />
+
       <section className="exp-filters-panel" aria-label="Expense filters">
         <div className="exp-controls-row">
           <div className="exp-search-wrap">
@@ -315,6 +403,22 @@ const Expenses = () => {
               </button>
             )}
           </div>
+
+          <button
+            type="button"
+            className="exp-all-months-btn"
+            onClick={() =>
+              window.dispatchEvent(
+                new CustomEvent('moneytracker:open-global-search', {
+                  detail: { query: searchQuery.trim() },
+                }),
+              )
+            }
+            title="Search across all months and income"
+          >
+            <Globe size={14} aria-hidden="true" />
+            <span>All Months</span>
+          </button>
 
           <MultiSelectDropdown
             options={categories.map((c) => ({ id: c.id, label: c.name }))}
@@ -422,6 +526,7 @@ const Expenses = () => {
                     !isEmergencyFund && expense.variable_bill_id
                       ? variableBillMap.get(expense.variable_bill_id)
                       : null;
+                  const installmentBadge = getInstallmentBadgeText(expense);
 
                   return (
                     <motion.tr
@@ -487,6 +592,9 @@ const Expenses = () => {
                               <span className="exp-bill-pill">
                                 {linkedBill.description || 'Variable Bill'}
                               </span>
+                            )}
+                            {installmentBadge && (
+                              <span className="exp-installment-pill">{installmentBadge}</span>
                             )}
                           </div>
                         </div>
@@ -570,6 +678,7 @@ const Expenses = () => {
                 !isEmergencyFund &&
                 utilitiesBudgetActive &&
                 isUtilitiesBudgetExpense(expense, catName);
+              const installmentBadge = getInstallmentBadgeText(expense);
 
               return (
                 <motion.article
@@ -639,6 +748,9 @@ const Expenses = () => {
                     ) : (
                       <span className="exp-class-pill is-wants">Wants</span>
                     )}
+                    {installmentBadge && (
+                      <span className="exp-installment-pill">{installmentBadge}</span>
+                    )}
                   </div>
 
                   <div className="exp-mobile-bottom">
@@ -698,14 +810,19 @@ const Expenses = () => {
           } else if (data.is_installment && data.installment_months > 1) {
             const { is_installment, installment_months, ...expenseData } = data;
             const startDate = parseLocalDate(expenseData.expense_date);
+            const groupId = crypto.randomUUID();
+            const baseDesc = (expenseData.description || '').trim() || 'Installment';
             const expensesToCreate = [];
 
             for (let i = 0; i < installment_months; i++) {
               const installmentDate = format(addMonths(startDate, i), 'yyyy-MM-dd');
               expensesToCreate.push({
                 ...expenseData,
-                description: `${expenseData.description} (Installment ${i + 1}/${installment_months})`,
+                description: `${baseDesc} (${i + 1}/${installment_months})`,
                 expense_date: installmentDate,
+                installment_group_id: groupId,
+                installment_index: i + 1,
+                installment_total: installment_months,
               });
             }
 
@@ -724,6 +841,7 @@ const Expenses = () => {
             }
             showToast('Expense added', 'success');
           }
+          refreshAllExpenses();
           handleCloseForm();
         }}
         wallets={wallets}

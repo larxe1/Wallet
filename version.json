@@ -1,6 +1,6 @@
 {
-  "version": "1.4.3",
-  "build": 9,
-  "releasedAt": "2026-12-06T04:12:00Z",
-  "releaseNotes": "Emergency Fund now separates Settled EF Balance from Projected EF with a 1-click lock into Settled EF, adds wallet-to-wallet transfers across Emergency Fund, Grocery, Utilities, Wants, and Sinking Funds, adds a dedicated Utilities/Bills monthly budget, persists Dashboard Category Breakdown filters, moves Export for AI into Settings, and adds Today/Yesterday quick date pills across forms and the Android widget quick-log."
+  "version": "1.5.0",
+  "build": 10,
+  "releasedAt": "2026-12-06T09:30:00Z",
+  "releaseNotes": "Added credit card billing cycle tracking with statement cut-off coverage, due date overrides, and paid status; a guided Month-End Closeout Wizard; a true Installment Tracker with progress bars, plan editing, and early payoff cleanup; All-Time Global Search with date, category, and payment method filters plus CSV export; category rename/merge and payment method delete guards; full JSON backup export and file integrity verification; and Android offline transaction queuing with local bill and statement due reminders."
 }

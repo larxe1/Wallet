@@ -2,15 +2,19 @@ package com.moneytracker.app
 
 import com.moneytracker.app.data.model.BucketTransfer
 import com.moneytracker.app.data.model.BudgetSettings
+import com.moneytracker.app.data.model.Category
 import com.moneytracker.app.data.model.CategorySummaryRef
 import com.moneytracker.app.data.model.DashboardTimeframe
 import com.moneytracker.app.data.model.Expense
 import com.moneytracker.app.data.model.ExpenseInsert
+import com.moneytracker.app.data.model.GlobalSearchFilters
 import com.moneytracker.app.data.model.Income
 import com.moneytracker.app.data.model.IncomeAllocationSplits
 import com.moneytracker.app.data.model.PaceDeltaTone
+import com.moneytracker.app.data.model.PaymentMethod
 import com.moneytracker.app.data.model.RecurringTransaction
 import com.moneytracker.app.data.model.SinkingFund
+import com.moneytracker.app.data.model.StatementDueOverride
 import com.moneytracker.app.data.model.TrendPoint
 import com.moneytracker.app.data.model.VariableBillMonth
 import com.moneytracker.app.data.model.Wallet
@@ -21,12 +25,24 @@ import com.moneytracker.app.data.remote.SupabaseException
 import com.moneytracker.app.domain.FinanceMath
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.double
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import java.time.LocalDate
 import java.time.YearMonth
 
@@ -2510,5 +2526,452 @@ class FinanceMathTest {
         assertEquals(3500.0, janPlan.priorMonthAutoSweep.toWants, 1e-6)
         assertEquals(3500.0, janPlan.priorMonthAutoSweep.toEmergency, 1e-6)
         assertEquals(3500.0, janPlan.emergencyAllocation, 1e-6)
+    }
+
+    // =====================================================================
+    // v2.5 Golden Fixtures Parity Tests (tests/fixtures/budget_golden_cases.json)
+    // =====================================================================
+
+    private val goldenJson = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+        coerceInputValues = true
+    }
+
+    private fun loadGoldenRoot(): JsonObject {
+        val candidates = listOf(
+            File("../../tests/fixtures/budget_golden_cases.json"),
+            File("../tests/fixtures/budget_golden_cases.json"),
+            File("../../../tests/fixtures/budget_golden_cases.json"),
+            File("tests/fixtures/budget_golden_cases.json")
+        )
+        val file = candidates.firstOrNull { it.exists() && it.isFile }
+            ?: error("Could not locate tests/fixtures/budget_golden_cases.json from ${File(".").absolutePath}")
+        return goldenJson.parseToJsonElement(file.readText()).jsonObject
+    }
+
+    private fun parseExpensesArray(arr: JsonArray): List<Expense> {
+        return arr.map { el ->
+            val obj = el.jsonObject
+            val catObj = obj["categories"] as? JsonObject
+            val catRef = catObj?.get("name")?.jsonPrimitive?.contentOrNull?.let { CategorySummaryRef(it) }
+            Expense(
+                id = obj["id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                walletId = obj["wallet_id"]?.jsonPrimitive?.contentOrNull ?: "w1",
+                categoryId = obj["category_id"]?.jsonPrimitive?.contentOrNull,
+                paymentMethodId = obj["payment_method_id"]?.jsonPrimitive?.contentOrNull,
+                amount = obj["amount"]!!.jsonPrimitive.double,
+                description = obj["description"]?.jsonPrimitive?.contentOrNull,
+                expenseDate = obj["expense_date"]!!.jsonPrimitive.content,
+                recurringId = obj["recurring_id"]?.jsonPrimitive?.contentOrNull,
+                expenseClass = obj["expense_class"]?.jsonPrimitive?.contentOrNull,
+                variableBillId = obj["variable_bill_id"]?.jsonPrimitive?.contentOrNull,
+                useEmergencyFund = obj["use_emergency_fund"]?.jsonPrimitive?.booleanOrNull ?: false,
+                installmentGroupId = obj["installment_group_id"]?.jsonPrimitive?.contentOrNull,
+                installmentIndex = obj["installment_index"]?.jsonPrimitive?.intOrNull,
+                installmentTotal = obj["installment_total"]?.jsonPrimitive?.intOrNull,
+                categories = catRef
+            )
+        }
+    }
+
+    private fun parseIncomeArray(arr: JsonArray): List<Income> {
+        return arr.map { el ->
+            val obj = el.jsonObject
+            Income(
+                id = obj["id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                walletId = obj["wallet_id"]?.jsonPrimitive?.contentOrNull ?: "w1",
+                amount = obj["amount"]!!.jsonPrimitive.double,
+                description = obj["description"]?.jsonPrimitive?.contentOrNull,
+                incomeDate = obj["income_date"]!!.jsonPrimitive.content,
+                recurringId = obj["recurring_id"]?.jsonPrimitive?.contentOrNull,
+                budgetAllocation = obj["budget_allocation"]?.jsonPrimitive?.contentOrNull
+            )
+        }
+    }
+
+    private fun parseRecurringArray(arr: JsonArray): List<RecurringTransaction> {
+        return arr.map { el ->
+            val obj = el.jsonObject
+            RecurringTransaction(
+                id = obj["id"]!!.jsonPrimitive.content,
+                type = obj["type"]?.jsonPrimitive?.contentOrNull ?: "expense",
+                amount = obj["amount"]!!.jsonPrimitive.double,
+                description = obj["description"]?.jsonPrimitive?.contentOrNull,
+                walletId = obj["wallet_id"]?.jsonPrimitive?.contentOrNull ?: "w1",
+                categoryId = obj["category_id"]?.jsonPrimitive?.contentOrNull,
+                paymentMethodId = obj["payment_method_id"]?.jsonPrimitive?.contentOrNull,
+                frequencyType = obj["frequency_type"]?.jsonPrimitive?.contentOrNull ?: "monthly",
+                dayOfMonth = obj["day_of_month"]?.jsonPrimitive?.intOrNull,
+                startDate = obj["start_date"]?.jsonPrimitive?.contentOrNull,
+                intervalDays = obj["interval_days"]?.jsonPrimitive?.intOrNull,
+                isActive = obj["is_active"]?.jsonPrimitive?.booleanOrNull ?: true,
+                expenseClass = obj["expense_class"]?.jsonPrimitive?.contentOrNull,
+                endOfMonth = obj["end_of_month"]?.jsonPrimitive?.booleanOrNull ?: false,
+                isVariableBill = obj["is_variable_bill"]?.jsonPrimitive?.booleanOrNull ?: false,
+                spilloverWantsPct = obj["spillover_wants_pct"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull() ?: 50.0
+            )
+        }
+    }
+
+    private fun parsePaymentMethod(obj: JsonObject): PaymentMethod {
+        val overridesObj = obj["statement_due_overrides"] as? JsonObject
+        val overrides = overridesObj?.entries?.associate { (k, v) ->
+            val ov = v.jsonObject
+            k to StatementDueOverride(
+                dueDate = ov["due_date"]?.jsonPrimitive?.contentOrNull,
+                paid = ov["paid"]?.jsonPrimitive?.booleanOrNull ?: false,
+                estimated = ov["estimated"]?.jsonPrimitive?.booleanOrNull ?: false
+            )
+        } ?: emptyMap()
+        return PaymentMethod(
+            id = obj["id"]!!.jsonPrimitive.content,
+            type = obj["type"]?.jsonPrimitive?.contentOrNull ?: "credit",
+            label = obj["label"]!!.jsonPrimitive.content,
+            statementCutoffDay = obj["statement_cutoff_day"]?.jsonPrimitive?.intOrNull,
+            dueDaysAfterCutoff = obj["due_days_after_cutoff"]?.jsonPrimitive?.intOrNull,
+            paymentDueDay = obj["payment_due_day"]?.jsonPrimitive?.intOrNull,
+            statementDueOverrides = overrides
+        )
+    }
+
+    @Test
+    fun v25Golden_rcbcStatements_shortMonthClamping_andWeekendRollForward() {
+        val root = loadGoldenRoot()
+
+        // 1. RCBC 2026-09..2027-01 statements
+        val rcbc = root["rcbcStatements"]!!.jsonObject
+        val card = parsePaymentMethod(rcbc["card"]!!.jsonObject)
+        val expenses = parseExpensesArray(rcbc["expenses"]!!.jsonArray)
+        val today = LocalDate.parse(rcbc["todayYmd"]!!.jsonPrimitive.content)
+
+        for (caseEl in rcbc["cases"]!!.jsonArray) {
+            val c = caseEl.jsonObject
+            val exp = c["expected"]!!.jsonObject
+            val stmt = FinanceMath.computeCreditCardStatement(
+                card = card,
+                statementYear = c["statementYear"]!!.jsonPrimitive.int,
+                statementMonth = c["statementMonth"]!!.jsonPrimitive.int,
+                expenses = expenses,
+                today = today
+            )
+            assertTrue(stmt.hasBillingCycle)
+            assertEquals(exp["statementKey"]!!.jsonPrimitive.content, stmt.statementKey)
+            assertEquals(exp["coverageStartYmd"]!!.jsonPrimitive.content, stmt.coverageStartYmd)
+            assertEquals(exp["cutoffYmd"]!!.jsonPrimitive.content, stmt.cutoffYmd)
+            assertEquals(exp["dueDateYmd"]!!.jsonPrimitive.content, stmt.dueDateYmd)
+            assertEquals(exp["isDueEstimated"]!!.jsonPrimitive.boolean, stmt.isDueEstimated)
+            assertEquals(exp["isPaid"]!!.jsonPrimitive.boolean, stmt.isPaid)
+            assertEquals(exp["status"]!!.jsonPrimitive.content, stmt.status)
+            assertEquals(exp["totalAmount"]!!.jsonPrimitive.double, stmt.totalAmount, 1e-6)
+            assertEquals(exp["transactionCount"]!!.jsonPrimitive.int, stmt.transactionCount)
+        }
+
+        val listed = FinanceMath.listCreditCardStatements(
+            card = card,
+            anchorYear = 2026,
+            anchorMonth = 12,
+            expenses = expenses,
+            today = today,
+            monthsBack = 2,
+            monthsForward = 1
+        )
+        assertEquals(listOf("2026-10", "2026-11", "2026-12", "2027-01"), listed.map { it.statementKey })
+
+        // 2. Short-month cut-off clamping
+        for (caseEl in root["shortMonthCutoffClamping"]!!.jsonArray) {
+            val c = caseEl.jsonObject
+            val label = c["label"]!!.jsonPrimitive.content
+            val stmt = FinanceMath.computeCreditCardStatement(
+                card = PaymentMethod(
+                    id = "pm-clamp",
+                    type = "credit",
+                    label = label,
+                    statementCutoffDay = c["cutoffDay"]!!.jsonPrimitive.int
+                ),
+                statementYear = c["statementYear"]!!.jsonPrimitive.int,
+                statementMonth = c["statementMonth"]!!.jsonPrimitive.int,
+                today = LocalDate.of(2027, 1, 15)
+            )
+            assertEquals(label, c["expectedCoverageStartYmd"]!!.jsonPrimitive.content, stmt.coverageStartYmd)
+            assertEquals(label, c["expectedCutoffYmd"]!!.jsonPrimitive.content, stmt.cutoffYmd)
+        }
+
+        // 3. Weekend due-date Monday roll-forward & payment_due_day fallback
+        for (caseEl in root["weekendDueDateRollForward"]!!.jsonArray) {
+            val c = caseEl.jsonObject
+            val label = c["label"]!!.jsonPrimitive.content
+            val stmt = FinanceMath.computeCreditCardStatement(
+                card = parsePaymentMethod(c["card"]!!.jsonObject),
+                statementYear = c["statementYear"]!!.jsonPrimitive.int,
+                statementMonth = c["statementMonth"]!!.jsonPrimitive.int,
+                today = LocalDate.parse(c["todayYmd"]!!.jsonPrimitive.content)
+            )
+            assertEquals(label, c["expectedDueDateYmd"]!!.jsonPrimitive.content, stmt.dueDateYmd)
+            assertEquals(label, c["expectedIsDueEstimated"]!!.jsonPrimitive.boolean, stmt.isDueEstimated)
+        }
+    }
+
+    @Test
+    fun v25Golden_installmentPlans_monthCloseout_billReminders_andWaterfall() {
+        val root = loadGoldenRoot()
+
+        // 4. Installment plans
+        val instObj = root["installmentPlans"]!!.jsonObject
+        val instExp = instObj["expected"]!!.jsonObject
+        val instRes = FinanceMath.computeInstallmentPlans(
+            allExpenses = parseExpensesArray(instObj["expenses"]!!.jsonArray),
+            today = LocalDate.parse(instObj["todayYmd"]!!.jsonPrimitive.content)
+        )
+        assertEquals(instExp["totalPlans"]!!.jsonPrimitive.int, instRes.plans.size)
+        assertEquals(instExp["activeCount"]!!.jsonPrimitive.int, instRes.activeCount)
+        assertEquals(instExp["completedCount"]!!.jsonPrimitive.int, instRes.completedPlans.size)
+        assertEquals(instExp["totalMonthlyCommitment"]!!.jsonPrimitive.double, instRes.totalMonthlyCommitment, 1e-6)
+        assertEquals(instExp["totalRemainingBalance"]!!.jsonPrimitive.double, instRes.totalRemainingBalance, 1e-6)
+
+        val macbook = instRes.plans.first { it.groupId == "grp-macbook" }
+        val macExp = instExp["macbook"]!!.jsonObject
+        assertEquals(macExp["title"]!!.jsonPrimitive.content, macbook.title)
+        assertEquals(macExp["totalMonths"]!!.jsonPrimitive.int, macbook.totalMonths)
+        assertEquals(macExp["paidCount"]!!.jsonPrimitive.int, macbook.paidCount)
+        assertEquals(macExp["remainingCount"]!!.jsonPrimitive.int, macbook.remainingCount)
+        assertEquals(macExp["remainingBalance"]!!.jsonPrimitive.double, macbook.remainingBalance, 1e-6)
+        assertEquals(macExp["nextDueDate"]!!.jsonPrimitive.content, macbook.nextDueDate)
+        assertEquals(macExp["endDate"]!!.jsonPrimitive.content, macbook.endDate)
+        assertFalse(macbook.isLegacyGroup)
+
+        val desk = instRes.plans.first { it.title == "Standing Desk" }
+        assertTrue(desk.isLegacyGroup)
+        assertEquals(2000.0, desk.remainingBalance, 1e-6)
+        assertFalse(instRes.plans.any { it.title == "Not Monthly" })
+
+        // 5. Month Closeout Summary
+        val coObj = root["monthCloseout"]!!.jsonObject
+        val curIn = coObj["currentInput"]!!.jsonObject
+        val prevIn = coObj["prevInput"]!!.jsonObject
+        val coToday = LocalDate.parse(coObj["todayYmd"]!!.jsonPrimitive.content)
+        val curSettingsObj = curIn["budgetSettings"]!!.jsonObject
+        val curTransfers = curIn["bucketTransfers"]!!.jsonArray.map { el ->
+            val o = el.jsonObject
+            BucketTransfer(
+                id = o["id"]!!.jsonPrimitive.content,
+                transferDate = o["transfer_date"]!!.jsonPrimitive.content,
+                fromBucket = o["from_bucket"]!!.jsonPrimitive.content,
+                toBucket = o["to_bucket"]!!.jsonPrimitive.content,
+                amount = o["amount"]!!.jsonPrimitive.double
+            )
+        }
+        val curFunds = curIn["sinkingFunds"]!!.jsonArray.map { el ->
+            val o = el.jsonObject
+            SinkingFund(
+                id = o["id"]!!.jsonPrimitive.content,
+                name = o["name"]!!.jsonPrimitive.content,
+                targetAmount = o["target_amount"]!!.jsonPrimitive.double,
+                savedAmount = o["saved_amount"]!!.jsonPrimitive.double,
+                targetDate = o["target_date"]!!.jsonPrimitive.content,
+                monthlyOverride = o["monthly_override"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull(),
+                isActive = o["is_active"]?.jsonPrimitive?.booleanOrNull ?: true
+            )
+        }
+        val curPlan = FinanceMath.computeBudgetPlan(
+            year = curIn["year"]!!.jsonPrimitive.int,
+            month = curIn["month"]!!.jsonPrimitive.int,
+            monthExpenses = parseExpensesArray(curIn["monthExpenses"]!!.jsonArray),
+            monthIncome = parseIncomeArray(curIn["monthIncome"]!!.jsonArray),
+            recurring = parseRecurringArray(curIn["recurring"]!!.jsonArray),
+            budgetSettings = BudgetSettings(
+                emergencyMode = curSettingsObj["emergency_mode"]!!.jsonPrimitive.content,
+                emergencyValue = curSettingsObj["emergency_value"]!!.jsonPrimitive.double,
+                groceryBudget = curSettingsObj["grocery_budget"]!!.jsonPrimitive.double,
+                utilitiesBudget = curSettingsObj["utilities_budget"]!!.jsonPrimitive.double
+            ),
+            sinkingFunds = curFunds,
+            bucketTransfers = curTransfers,
+            today = coToday
+        )
+        val prevSettingsObj = prevIn["budgetSettings"]!!.jsonObject
+        val prevPlan = FinanceMath.computeBudgetPlan(
+            year = prevIn["year"]!!.jsonPrimitive.int,
+            month = prevIn["month"]!!.jsonPrimitive.int,
+            monthExpenses = parseExpensesArray(prevIn["monthExpenses"]!!.jsonArray),
+            monthIncome = parseIncomeArray(prevIn["monthIncome"]!!.jsonArray),
+            recurring = emptyList(),
+            budgetSettings = BudgetSettings(
+                emergencyMode = prevSettingsObj["emergency_mode"]!!.jsonPrimitive.content,
+                emergencyValue = prevSettingsObj["emergency_value"]!!.jsonPrimitive.double,
+                groceryBudget = prevSettingsObj["grocery_budget"]!!.jsonPrimitive.double,
+                utilitiesBudget = prevSettingsObj["utilities_budget"]!!.jsonPrimitive.double
+            ),
+            today = LocalDate.of(2026, 12, 31)
+        )
+        val closeout = FinanceMath.computeMonthCloseoutSummary(
+            plan = curPlan,
+            prevPlan = prevPlan,
+            bucketTransfers = curTransfers,
+            today = coToday
+        )
+        val coExp = coObj["expected"]!!.jsonObject
+        assertEquals(coExp["unsettledVariableBillCount"]!!.jsonPrimitive.int, closeout.unsettledVariableBillCount)
+        assertEquals(coExp["projectedEfRemaining"]!!.jsonPrimitive.double, closeout.projectedEfRemaining, 1e-6)
+        val swExp = coExp["sweepableLeftovers"]!!.jsonObject
+        assertEquals(swExp["grocery"]!!.jsonPrimitive.double, closeout.sweepableLeftovers.grocery, 1e-6)
+        assertEquals(swExp["utilities"]!!.jsonPrimitive.double, closeout.sweepableLeftovers.utilities, 1e-6)
+        assertEquals(swExp["wants"]!!.jsonPrimitive.double, closeout.sweepableLeftovers.wants, 1e-6)
+        assertEquals(swExp["total"]!!.jsonPrimitive.double, closeout.sweepableLeftovers.total, 1e-6)
+        val scExp = coExp["scorecard"]!!.jsonObject
+        assertEquals(scExp["income"]!!.jsonPrimitive.double, closeout.scorecard.income, 1e-6)
+        assertEquals(scExp["spent"]!!.jsonPrimitive.double, closeout.scorecard.spent, 1e-6)
+        assertEquals(scExp["saved"]!!.jsonPrimitive.double, closeout.scorecard.saved, 1e-6)
+        assertEquals(scExp["wantsLeft"]!!.jsonPrimitive.double, closeout.scorecard.wantsLeft, 1e-6)
+        assertEquals(scExp["prevSpentDelta"]!!.jsonPrimitive.double, closeout.scorecard.prevSpentDelta!!, 1e-6)
+        assertEquals(coExp["isReadyToClose"]!!.jsonPrimitive.boolean, closeout.isReadyToClose)
+
+        // 6. Bill reminders (zero pacing warnings)
+        val brObj = root["billReminders"]!!.jsonObject
+        val reminders = FinanceMath.computeUpcomingBillReminders(
+            recurring = parseRecurringArray(brObj["recurring"]!!.jsonArray),
+            paymentMethods = brObj["paymentMethods"]!!.jsonArray.map { parsePaymentMethod(it.jsonObject) },
+            monthExpenses = parseExpensesArray(brObj["monthExpenses"]!!.jsonArray),
+            allExpenses = parseExpensesArray(brObj["allExpenses"]!!.jsonArray),
+            variableBillMonths = brObj["variableBillMonths"]!!.jsonArray.map { el ->
+                val o = el.jsonObject
+                VariableBillMonth(
+                    recurringId = o["recurring_id"]!!.jsonPrimitive.content,
+                    year = o["year"]!!.jsonPrimitive.int,
+                    month = o["month"]!!.jsonPrimitive.int,
+                    isSettled = o["is_settled"]!!.jsonPrimitive.boolean
+                )
+            },
+            today = LocalDate.parse(brObj["todayYmd"]!!.jsonPrimitive.content),
+            leadDays = brObj["leadDays"]!!.jsonPrimitive.int
+        )
+        assertEquals(
+            brObj["expectedIds"]!!.jsonArray.map { it.jsonPrimitive.content },
+            reminders.map { it.id }
+        )
+        assertEquals(
+            brObj["expectedKinds"]!!.jsonArray.map { it.jsonPrimitive.content },
+            reminders.map { it.kind }
+        )
+
+        // 7. Core budget waterfall golden case
+        val wfObj = root["coreBudgetWaterfall"]!!.jsonObject
+        val wfIn = wfObj["input"]!!.jsonObject
+        val wfExp = wfObj["expected"]!!.jsonObject
+        val wfSettings = wfIn["budgetSettings"]!!.jsonObject
+        val wfPlan = FinanceMath.computeBudgetPlan(
+            year = wfIn["year"]!!.jsonPrimitive.int,
+            month = wfIn["month"]!!.jsonPrimitive.int,
+            monthExpenses = parseExpensesArray(wfIn["monthExpenses"]!!.jsonArray),
+            monthIncome = parseIncomeArray(wfIn["monthIncome"]!!.jsonArray),
+            recurring = parseRecurringArray(wfIn["recurring"]!!.jsonArray),
+            budgetSettings = BudgetSettings(
+                emergencyMode = wfSettings["emergency_mode"]!!.jsonPrimitive.content,
+                emergencyValue = wfSettings["emergency_value"]!!.jsonPrimitive.double,
+                groceryBudget = wfSettings["grocery_budget"]!!.jsonPrimitive.double,
+                utilitiesBudget = wfSettings["utilities_budget"]!!.jsonPrimitive.double
+            ),
+            sinkingFunds = wfIn["sinkingFunds"]!!.jsonArray.map { el ->
+                val o = el.jsonObject
+                SinkingFund(
+                    id = o["id"]!!.jsonPrimitive.content,
+                    name = o["name"]!!.jsonPrimitive.content,
+                    targetAmount = o["target_amount"]!!.jsonPrimitive.double,
+                    savedAmount = o["saved_amount"]!!.jsonPrimitive.double,
+                    targetDate = o["target_date"]!!.jsonPrimitive.content,
+                    isActive = o["is_active"]?.jsonPrimitive?.booleanOrNull ?: true
+                )
+            },
+            today = LocalDate.parse(wfIn["todayYmd"]!!.jsonPrimitive.content)
+        )
+        assertEquals(wfExp["plannedIncome"]!!.jsonPrimitive.double, wfPlan.plannedIncome, 1e-6)
+        assertEquals(wfExp["committedEssentials"]!!.jsonPrimitive.double, wfPlan.committedEssentials, 1e-6)
+        assertEquals(wfExp["sinkingFundMonthly"]!!.jsonPrimitive.double, wfPlan.sinkingFundMonthly, 1e-6)
+        assertEquals(wfExp["groceryBudget"]!!.jsonPrimitive.double, wfPlan.groceryBudget, 1e-6)
+        assertEquals(wfExp["utilitiesBudget"]!!.jsonPrimitive.double, wfPlan.utilitiesBudget, 1e-6)
+        assertEquals(wfExp["moneyLeftToAllocate"]!!.jsonPrimitive.double, wfPlan.moneyLeftToAllocate, 1e-6)
+        assertEquals(wfExp["emergencyAllocation"]!!.jsonPrimitive.double, wfPlan.emergencyAllocation, 1e-6)
+        assertEquals(wfExp["wantsAllowance"]!!.jsonPrimitive.double, wfPlan.wantsAllowance, 1e-6)
+        assertEquals(wfExp["wantsLeftMonth"]!!.jsonPrimitive.double, wfPlan.wantsLeftMonth, 1e-6)
+    }
+
+    @Test
+    fun v25DataSafety_csvFormulaInjection_backupJson_andGlobalSearch() {
+        assertEquals("'=SUM(A1:A5)", FinanceMath.sanitizeCsvCell("=SUM(A1:A5)"))
+        assertEquals("'+cmd|calc", FinanceMath.sanitizeCsvCell("+cmd|calc"))
+        assertEquals("'-2+3", FinanceMath.sanitizeCsvCell("-2+3"))
+        assertEquals("'@SUM(1+1)", FinanceMath.sanitizeCsvCell("@SUM(1+1)"))
+        assertEquals("\"'=1,2\"", FinanceMath.sanitizeCsvCell("=1,2"))
+        assertEquals("Grocery Run", FinanceMath.sanitizeCsvCell("Grocery Run"))
+
+        val expenses = listOf(
+            Expense(
+                id = "e1",
+                walletId = "w1",
+                categoryId = "c1",
+                paymentMethodId = "pm1",
+                amount = 185.5,
+                description = "=CMD(\"evil\"), coffee",
+                expenseDate = "2026-12-05",
+                expenseClass = "non_essential",
+                installmentIndex = 1,
+                installmentTotal = 3
+            )
+        )
+        val income = listOf(
+            Income(
+                id = "i1",
+                walletId = "w1",
+                amount = 25000.0,
+                description = "+Bonus Pay",
+                incomeDate = "2026-12-06",
+                budgetAllocation = "split"
+            )
+        )
+        val categories = listOf(Category(id = "c1", name = "Restaurant"))
+        val pms = listOf(PaymentMethod(id = "pm1", type = "credit", label = "RCBC Credit Card"))
+        val wallets = listOf(Wallet(id = "w1", name = "My Wallet"))
+
+        val csv = FinanceMath.buildTransactionsCsv(expenses, income, categories, pms, wallets)
+        val lines = csv.split("\r\n")
+        assertEquals(3, lines.size)
+        assertTrue(lines[1].contains("'+Bonus Pay"))
+        assertTrue(lines[2].contains("\"'=CMD(\"\"evil\"\"), coffee\""))
+        assertTrue(lines[2].endsWith(",1/3"))
+
+        val backup = FinanceMath.buildFullBackupJson(
+            exportedAt = "2026-12-06T12:00:00Z",
+            appVersion = "1.5.0",
+            wallets = wallets,
+            categories = categories,
+            paymentMethods = pms,
+            expenses = expenses,
+            income = income
+        )
+        val parsedBackup = goldenJson.parseToJsonElement(backup).jsonObject
+        assertEquals(FinanceMath.BACKUP_SCHEMA_VERSION, parsedBackup["schema_version"]!!.jsonPrimitive.content)
+        assertEquals(1, parsedBackup["counts"]!!.jsonObject["expenses"]!!.jsonPrimitive.int)
+
+        val searchAll = FinanceMath.searchAllTransactions(
+            expenses = expenses,
+            income = income,
+            categories = categories,
+            paymentMethods = pms,
+            wallets = wallets,
+            query = "bonus"
+        )
+        assertEquals(1, searchAll.size)
+        assertEquals("income", searchAll.first().type)
+
+        val searchByCard = FinanceMath.searchAllTransactions(
+            expenses = expenses,
+            income = income,
+            categories = categories,
+            paymentMethods = pms,
+            wallets = wallets,
+            filters = GlobalSearchFilters(paymentMethodId = "pm1")
+        )
+        assertEquals(1, searchByCard.size)
+        assertEquals("expense", searchByCard.first().type)
     }
 }
