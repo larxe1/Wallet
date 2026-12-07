@@ -6,6 +6,7 @@ import {
   DEFAULT_BUDGET_SETTINGS,
   isSchemaMissingError,
   MIGRATION_REQUIRED_ERROR,
+  toCents,
   todayLocalYmd,
   V2_4_MIGRATION_REQUIRED_ERROR,
 } from '../utils/budgetMath';
@@ -33,6 +34,18 @@ function normalizeBudgetSettings(raw, userId) {
     ? Math.max(0, rawUtilities)
     : DEFAULT_BUDGET_SETTINGS.utilities_budget;
   return merged;
+}
+
+function isMissingDeleteSinkingFundRpcError(err) {
+  if (!err) return false;
+  if (isSchemaMissingError(err)) return true;
+  const code = String(err.code || '').toUpperCase();
+  const msg = String(err.message || err.details || err.hint || err || '');
+  return (
+    code === 'PGRST202' ||
+    code === '42883' ||
+    /function.*delete_sinking_fund_clean.*does not exist/i.test(msg)
+  );
 }
 
 function sortBucketTransfersDesc(list) {
@@ -336,19 +349,102 @@ export const useBudgetPlan = (month, year) => {
     }
   };
 
+  const cleanupSinkingFundFallback = async (id) => {
+    const [fromTransferRes, toTransferRes] = await Promise.all([
+      supabase
+        .from('bucket_transfers')
+        .delete()
+        .eq('user_id', user.id)
+        .eq('from_sinking_fund_id', id),
+      supabase
+        .from('bucket_transfers')
+        .delete()
+        .eq('user_id', user.id)
+        .eq('to_sinking_fund_id', id),
+    ]);
+    if (fromTransferRes.error && !isSchemaMissingError(fromTransferRes.error)) {
+      throw fromTransferRes.error;
+    }
+    if (toTransferRes.error && !isSchemaMissingError(toTransferRes.error)) {
+      throw toTransferRes.error;
+    }
+
+    const { error: directIncErr } = await supabase
+      .from('income')
+      .update({ budget_allocation: 'exclude', sinking_fund_id: null })
+      .eq('user_id', user.id)
+      .eq('budget_allocation', 'sinking')
+      .eq('sinking_fund_id', id);
+    if (directIncErr && !isSchemaMissingError(directIncErr)) {
+      throw directIncErr;
+    }
+
+    const { data: splitRows, error: splitFetchErr } = await supabase
+      .from('income')
+      .select('id, sinking_fund_id, allocation_splits')
+      .eq('user_id', user.id)
+      .eq('budget_allocation', 'split');
+    if (splitFetchErr) {
+      if (!isSchemaMissingError(splitFetchErr)) {
+        throw splitFetchErr;
+      }
+    } else if (Array.isArray(splitRows)) {
+      const remainingSplitKeys = ['wants', 'grocery', 'utilities', 'emergency', 'next_month'];
+      for (const row of splitRows) {
+        const splits =
+          row.allocation_splits && typeof row.allocation_splits === 'object'
+            ? row.allocation_splits
+            : {};
+        if (row.sinking_fund_id !== id && splits.sinking_fund_id !== id) {
+          continue;
+        }
+        const { sinking: _omitSinking, sinking_fund_id: _omitFundId, ...cleanedSplits } = splits;
+        const remainingCents = remainingSplitKeys.reduce(
+          (sum, key) => sum + Math.max(0, toCents(cleanedSplits[key])),
+          0,
+        );
+        const updatePayload =
+          remainingCents <= 0
+            ? { budget_allocation: 'exclude', allocation_splits: null, sinking_fund_id: null }
+            : { allocation_splits: cleanedSplits, sinking_fund_id: null };
+        const { error: splitUpdateErr } = await supabase
+          .from('income')
+          .update(updatePayload)
+          .eq('id', row.id)
+          .eq('user_id', user.id);
+        if (splitUpdateErr) throw splitUpdateErr;
+      }
+    }
+
+    const { error: deleteFundErr } = await supabase
+      .from('sinking_funds')
+      .delete()
+      .eq('id', id)
+      .eq('user_id', user.id);
+    if (deleteFundErr) throw deleteFundErr;
+  };
+
   const deleteSinkingFund = async (id) => {
     if (!user) return { error: 'Not signed in' };
     setLoading(true);
     setError(null);
     try {
-      const { error: err } = await supabase
-        .from('sinking_funds')
-        .delete()
-        .eq('id', id)
-        .eq('user_id', user.id);
+      const { error: rpcErr } = await supabase.rpc('delete_sinking_fund_clean', {
+        p_fund_id: id,
+      });
 
-      if (err) throw err;
+      if (rpcErr) {
+        if (isMissingDeleteSinkingFundRpcError(rpcErr)) {
+          await cleanupSinkingFundFallback(id);
+        } else {
+          throw rpcErr;
+        }
+      }
+
       setSinkingFunds((prev) => prev.filter((f) => f.id !== id));
+      setBucketTransfers((prev) =>
+        prev.filter((t) => t.from_sinking_fund_id !== id && t.to_sinking_fund_id !== id),
+      );
       return { error: null };
     } catch (err) {
       const msg = isSchemaMissingError(err) ? MIGRATION_REQUIRED_ERROR : err.message;

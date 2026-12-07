@@ -367,6 +367,27 @@ export function monthsInclusive(fromYear, fromMonth, toYear, toMonth) {
 }
 
 /**
+ * Returns true when a recurring rule has started by (year, month 1..12).
+ * Rules with null/blank/unparseable start_date are treated as already started.
+ */
+export function isRecurringStartedForMonth(rule, year, month) {
+  const start = parseYmd(rule?.start_date);
+  if (!start) return true;
+  const safeMonth = Math.min(12, Math.max(1, Number(month)));
+  return Number(year) * 12 + safeMonth >= start.year * 12 + start.month;
+}
+
+function isVariableBillDueInMonth(rule, year, month, hasLinkedExpenses = false) {
+  if (hasLinkedExpenses) return true;
+  const freq = String(rule?.frequency_type || 'monthly').toLowerCase();
+  const isFlexibleDue =
+    freq === 'flexible_monthly' && isRecurringStartedForMonth(rule, year, month);
+  const isScheduledDue =
+    freq !== 'flexible_monthly' && getRecurringOccurrencesInMonth(rule, year, month).length > 0;
+  return isFlexibleDue || isScheduledDue;
+}
+
+/**
  * Returns all occurrence dates ('YYYY-MM-DD') for a single active recurring rule in (year, month 1..12).
  * flexible_monthly returns [] (no fixed calendar day).
  */
@@ -417,7 +438,13 @@ export function getRecurringOccurrencesInMonth(rule, year, month) {
   // Default: monthly
   const desiredDay = Math.max(1, Number(rule.day_of_month || 1));
   const clampedDay = endOfMonth ? maxDay : Math.min(desiredDay, maxDay);
-  return [formatYmd(year, safeMonth, clampedDay)];
+  const occ = formatYmd(year, safeMonth, clampedDay);
+  const start = parseYmd(rule.start_date);
+  if (start) {
+    const startStr = formatYmd(start.year, start.month, start.day);
+    if (occ < startStr) return [];
+  }
+  return [occ];
 }
 
 /**
@@ -481,6 +508,7 @@ export function projectRecurringForMonth(
     const isIncome = String(rule.type || 'expense').toLowerCase() === 'income';
 
     if (freq === 'flexible_monthly') {
+      if (!isRecurringStartedForMonth(rule, year, safeMonth)) continue;
       if (isIncome) {
         const matched = monthInc.filter((i) => matchesRecurringIncomeRow(i, rule));
         flexibleItems.push({
@@ -566,6 +594,10 @@ export function computeNextRecurringDate(rule, todayYmd = todayLocalYmd()) {
   const endOfMonth = Boolean(rule.end_of_month);
 
   if (freq === 'flexible_monthly') {
+    const start = parseYmd(rule.start_date);
+    if (start && start.year * 12 + start.month > today.year * 12 + today.month) {
+      return formatYmd(start.year, start.month, 1);
+    }
     const lp = parseYmd(lastPostedStr);
     if (lp && lp.year === today.year && lp.month === today.month) {
       const nextMonth = today.month === 12 ? 1 : today.month + 1;
@@ -613,11 +645,16 @@ export function computeNextRecurringDate(rule, todayYmd = todayLocalYmd()) {
 
   // Monthly
   const dom = Math.max(1, Number(rule.day_of_month || 1));
-  const curMax = daysInMonth(today.year, today.month);
-  let candidate = formatYmd(today.year, today.month, endOfMonth ? curMax : Math.min(dom, curMax));
-  if (candidate < todayStr || (candidate === todayStr && lastPostedStr === todayStr)) {
-    const nextMonth = today.month === 12 ? 1 : today.month + 1;
-    const nextYear = today.month === 12 ? today.year + 1 : today.year;
+  const start = parseYmd(rule.start_date);
+  const startStr = start ? formatYmd(start.year, start.month, start.day) : null;
+  const useStartFloor = Boolean(start && startStr > todayStr);
+  const floor = useStartFloor ? start : today;
+  const floorStr = useStartFloor ? startStr : todayStr;
+  const curMax = daysInMonth(floor.year, floor.month);
+  let candidate = formatYmd(floor.year, floor.month, endOfMonth ? curMax : Math.min(dom, curMax));
+  if (candidate < floorStr || (candidate === todayStr && lastPostedStr === todayStr)) {
+    const nextMonth = floor.month === 12 ? 1 : floor.month + 1;
+    const nextYear = floor.month === 12 ? floor.year + 1 : floor.year;
     const nextMax = daysInMonth(nextYear, nextMonth);
     candidate = formatYmd(nextYear, nextMonth, endOfMonth ? nextMax : Math.min(dom, nextMax));
   }
@@ -764,6 +801,9 @@ export function computeBudgetPlan({
   }
 
   // 0. Inter-bucket transfers (user-scoped, filtered to >= LEDGER_START_YMD)
+  const existingSinkingFundIds = new Set(
+    (sinkingFunds || []).map((f) => f?.id).filter(Boolean),
+  );
   let allTimeEfNetTransferCents = 0;
   const allTimeSinkingTransferNetByFundCents = new Map();
   let monthEfLockedFromPlanCents = 0;
@@ -786,6 +826,12 @@ export function computeBudgetPlan({
     const toBucket = String(t.to_bucket ?? t.toBucket ?? '').trim().toLowerCase();
     const fromSinkingFundId = t.from_sinking_fund_id ?? t.fromSinkingFundId ?? null;
     const toSinkingFundId = t.to_sinking_fund_id ?? t.toSinkingFundId ?? null;
+    const isOrphanSinkingTransfer =
+      (fromBucket === 'sinking' &&
+        (!fromSinkingFundId || !existingSinkingFundIds.has(fromSinkingFundId))) ||
+      (toBucket === 'sinking' &&
+        (!toSinkingFundId || !existingSinkingFundIds.has(toSinkingFundId)));
+    if (isOrphanSinkingTransfer) return;
 
     // All-time cumulative transfers (EF & Sinking Funds)
     if (toBucket === 'emergency') {
@@ -906,8 +952,14 @@ export function computeBudgetPlan({
       monthDirectEmergencyIncomeCents += amountCents;
       extraAllocationItems.push({ id, label, amount, target: 'emergency', date });
     } else if (alloc === 'sinking') {
-      monthDirectSinkingIncomeCents += amountCents;
-      extraAllocationItems.push({ id, label, amount, target: 'sinking', date });
+      const fundId = inc.sinking_fund_id ?? inc.sinkingFundId ?? null;
+      if (fundId && existingSinkingFundIds.has(fundId)) {
+        monthDirectSinkingIncomeCents += amountCents;
+        extraAllocationItems.push({ id, label, amount, target: 'sinking', date });
+      } else {
+        otherCashTotalCents += amountCents;
+        otherCashItems.push({ id, label, amount, date });
+      }
     } else if (alloc === 'next_month') {
       savedForNextMonthCents += amountCents;
       extraAllocationItems.push({ id, label, amount, target: 'next_month', date });
@@ -941,8 +993,14 @@ export function computeBudgetPlan({
       }
       if (split.sinkingCents > 0) {
         const amt = fromCents(split.sinkingCents);
-        monthDirectSinkingIncomeCents += split.sinkingCents;
-        extraAllocationItems.push({ id, label, amount: amt, target: 'sinking', date });
+        const splitFundId = split.sinkingFundId ?? inc.sinking_fund_id ?? inc.sinkingFundId ?? null;
+        if (splitFundId && existingSinkingFundIds.has(splitFundId)) {
+          monthDirectSinkingIncomeCents += split.sinkingCents;
+          extraAllocationItems.push({ id, label, amount: amt, target: 'sinking', date });
+        } else {
+          otherCashTotalCents += split.sinkingCents;
+          otherCashItems.push({ id, label, amount: amt, date });
+        }
       }
       if (split.nextMonthCents > 0) {
         const amt = fromCents(split.nextMonthCents);
@@ -983,7 +1041,7 @@ export function computeBudgetPlan({
       allTimeDirectEmergencyIncomeCents += amountCents;
     } else if (alloc === 'sinking') {
       const fundId = inc.sinking_fund_id ?? inc.sinkingFundId ?? null;
-      if (fundId) {
+      if (fundId && existingSinkingFundIds.has(fundId)) {
         const prev = allTimeDirectSinkingByFundCents.get(fundId) || 0;
         allTimeDirectSinkingByFundCents.set(fundId, prev + amountCents);
       }
@@ -1008,7 +1066,7 @@ export function computeBudgetPlan({
         allTimeDirectEmergencyIncomeCents += split.emergencyCents;
       }
       const splitFundId = split.sinkingFundId ?? inc.sinking_fund_id ?? inc.sinkingFundId ?? null;
-      if (split.sinkingCents > 0 && splitFundId) {
+      if (split.sinkingCents > 0 && splitFundId && existingSinkingFundIds.has(splitFundId)) {
         const prev = allTimeDirectSinkingByFundCents.get(splitFundId) || 0;
         allTimeDirectSinkingByFundCents.set(splitFundId, prev + split.sinkingCents);
       }
@@ -1042,6 +1100,7 @@ export function computeBudgetPlan({
     const amountCents = toCents(rule.amount);
 
     if (freq === 'flexible_monthly') {
+      if (!isRecurringStartedForMonth(rule, safeYear, safeMonth)) continue;
       const posted = scopedIncome.some((i) => matchesRecurringIncomeRow(i, rule));
       if (!posted) {
         unpostedRecurringIncomeCents += amountCents;
@@ -1119,13 +1178,8 @@ export function computeBudgetPlan({
   const variableBillExpenseRefs = new Set();
 
   for (const rule of activeVariableBills) {
-    const freq = String(rule.frequency_type || 'monthly').toLowerCase();
     const linked = scopedExpenses.filter((e) => matchesVariableBillForPlan(e, rule));
-    const isDue =
-      freq === 'monthly' ||
-      freq === 'flexible_monthly' ||
-      getRecurringOccurrencesInMonth(rule, safeYear, safeMonth).length > 0 ||
-      linked.length > 0;
+    const isDue = isVariableBillDueInMonth(rule, safeYear, safeMonth, linked.length > 0);
     if (!isDue) continue;
 
     linked.forEach((e) => {
@@ -1206,6 +1260,7 @@ export function computeBudgetPlan({
     let unpostedCount = 0;
 
     if (freq === 'flexible_monthly') {
+      if (!isRecurringStartedForMonth(rule, safeYear, safeMonth)) continue;
       const posted = scopedExpenses.some(
         (e) => !isEmergencyFundExpense(e) && e.recurring_id === rule.id,
       );
@@ -1423,13 +1478,13 @@ export function computeBudgetPlan({
 
     const prevBillSweepItems = [];
     for (const rule of activeVariableBills) {
-      const freq = String(rule.frequency_type || 'monthly').toLowerCase();
       const prevLinked = prevScopedExpenses.filter((e) => matchesVariableBillForPlan(e, rule));
-      const isDuePrev =
-        freq === 'monthly' ||
-        freq === 'flexible_monthly' ||
-        getRecurringOccurrencesInMonth(rule, prevYear, prevMonth).length > 0 ||
-        prevLinked.length > 0;
+      const isDuePrev = isVariableBillDueInMonth(
+        rule,
+        prevYear,
+        prevMonth,
+        prevLinked.length > 0,
+      );
       if (!isDuePrev) continue;
 
       prevLinked.forEach((e) => {
@@ -1801,7 +1856,11 @@ export function computeBudgetPlan({
 
   // 8. Flexible monthly pending items
   const flexiblePendingItems = activeRecurring
-    .filter((r) => String(r.frequency_type || '').toLowerCase() === 'flexible_monthly')
+    .filter(
+      (r) =>
+        String(r.frequency_type || '').toLowerCase() === 'flexible_monthly' &&
+        isRecurringStartedForMonth(r, safeYear, safeMonth),
+    )
     .map((rule) => {
       const isIncome = String(rule.type || 'expense').toLowerCase() === 'income';
       if (isIncome) {
@@ -1977,7 +2036,9 @@ function computeUnpostedRecurringForMonth(
     if (isIncome) {
       const scheduledOccurrences =
         freq === 'flexible_monthly'
-          ? 1
+          ? isRecurringStartedForMonth(rule, safeYear, safeMonth)
+            ? 1
+            : 0
           : getRecurringOccurrencesInMonth(rule, safeYear, safeMonth).length;
       if (scheduledOccurrences <= 0) continue;
       const postedMatches = monthIncome.filter((i) => matchesRecurringIncomeRow(i, rule)).length;
@@ -1985,18 +2046,16 @@ function computeUnpostedRecurringForMonth(
       unpostedRecurringInflowCents += unpostedCount * ruleAmountCents;
     } else if (rule.is_variable_bill) {
       const linked = monthExpenses.filter((e) => matchesRecurringExpenseRow(e, rule));
-      const isDue =
-        freq === 'monthly' ||
-        freq === 'flexible_monthly' ||
-        getRecurringOccurrencesInMonth(rule, safeYear, safeMonth).length > 0 ||
-        linked.length > 0;
+      const isDue = isVariableBillDueInMonth(rule, safeYear, safeMonth, linked.length > 0);
       if (!isDue) continue;
       const paidForBillInMonthCents = linked.reduce((s, e) => s + toCents(e.amount), 0);
       unpostedRecurringOutflowCents += Math.max(0, ruleAmountCents - paidForBillInMonthCents);
     } else {
       const scheduledOccurrences =
         freq === 'flexible_monthly'
-          ? 1
+          ? isRecurringStartedForMonth(rule, safeYear, safeMonth)
+            ? 1
+            : 0
           : getRecurringOccurrencesInMonth(rule, safeYear, safeMonth).length;
       if (scheduledOccurrences <= 0) continue;
       const postedMatches = monthExpenses.filter((e) =>
@@ -2740,8 +2799,10 @@ export function computeUpcomingBillReminders({
         freq === 'flexible_monthly'
           ? []
           : getRecurringOccurrencesInMonth(rule, today.year, today.month);
-      const isDueThisMonth =
-        freq === 'monthly' || freq === 'flexible_monthly' || occurrences.length > 0;
+      const isFlexibleDue =
+        freq === 'flexible_monthly' && isRecurringStartedForMonth(rule, today.year, today.month);
+      const isScheduledDue = freq !== 'flexible_monthly' && occurrences.length > 0;
+      const isDueThisMonth = isFlexibleDue || isScheduledDue;
       if (!isDueThisMonth) continue;
 
       const dueDateYmd = occurrences[0] || monthEnd;
@@ -2775,6 +2836,7 @@ export function computeUpcomingBillReminders({
 
     // 3. Flexible monthly expenses not yet logged this month
     if (freq === 'flexible_monthly') {
+      if (!isRecurringStartedForMonth(rule, today.year, today.month)) continue;
       const alreadyLogged = currentMonthExpenses.some(
         (e) =>
           !isEmergencyFundExpense(e) &&

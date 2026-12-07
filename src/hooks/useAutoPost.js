@@ -171,6 +171,14 @@ export const useAutoPost = () => {
             const clampedDay = item.end_of_month ? maxDay : Math.min(desiredDay, maxDay);
             const dueYmd = formatYmd(today.year, today.month, clampedDay);
 
+            if (freq === 'monthly') {
+              const start = parseYmd(item.start_date);
+              if (start) {
+                const startStr = formatYmd(start.year, start.month, start.day);
+                if (dueYmd < startStr) continue;
+              }
+            }
+
             // Clamp BEFORE checking dueDate <= today
             if (dueYmd > todayYmd) continue;
 

@@ -111,16 +111,20 @@ const IncomeForm = ({
           ? format(parseLocalDate(rawDate), 'yyyy-MM-dd')
           : format(new Date(), 'yyyy-MM-dd'),
       );
+      const activeFundIds = new Set(activeSinkingFunds.map((f) => f.id));
       const alloc = resolveIncomeAllocation(income);
       setBudgetAllocation(alloc);
       setSinkingFundId(
-        income.sinking_fund_id || (alloc === 'sinking' && defaultFundId) || '',
+        income.sinking_fund_id && activeFundIds.has(income.sinking_fund_id)
+          ? income.sinking_fund_id
+          : '',
       );
 
       if (alloc === 'split') {
         const rawSplits = income.allocation_splits || {};
         const amountCents = Math.max(0, toCents(income.amount));
         const halfMatch = isExactHalfSplit(amountCents, rawSplits);
+        const rawSplitFundId = rawSplits.sinking_fund_id || income.sinking_fund_id || '';
         setSelectedPreset(halfMatch ? 'split_50_50' : 'split_custom');
         setSplitDraft({
           wants: formatInputVal(rawSplits.wants),
@@ -129,12 +133,12 @@ const IncomeForm = ({
           emergency: formatInputVal(rawSplits.emergency),
           sinking: formatInputVal(rawSplits.sinking),
           sinking_fund_id:
-            rawSplits.sinking_fund_id || income.sinking_fund_id || defaultFundId,
+            rawSplitFundId && activeFundIds.has(rawSplitFundId) ? rawSplitFundId : '',
           next_month: formatInputVal(rawSplits.next_month),
         });
       } else {
         setSelectedPreset(alloc);
-        setSplitDraft({ ...EMPTY_SPLIT_DRAFT, sinking_fund_id: defaultFundId });
+        setSplitDraft({ ...EMPTY_SPLIT_DRAFT, sinking_fund_id: '' });
       }
     } else {
       setAmount('');

@@ -200,10 +200,15 @@ fun IncomeFormSheet(
     var selectedPreset by remember(editingIncome?.id) {
         mutableStateOf(initialPresetForIncome(editingIncome))
     }
+    val activeFundIds = remember(activeSinkingFunds) { activeSinkingFunds.mapTo(mutableSetOf()) { it.id } }
     var sinkingFundId by remember(editingIncome?.id, activeSinkingFunds) {
+        val existingId = editingIncome?.sinkingFundId?.takeIf { it.isNotBlank() }
         mutableStateOf(
-            editingIncome?.sinkingFundId?.takeIf { it.isNotBlank() }
-                ?: activeSinkingFunds.firstOrNull()?.id.orEmpty()
+            if (isEditing) {
+                existingId?.takeIf { it in activeFundIds }.orEmpty()
+            } else {
+                existingId ?: activeSinkingFunds.firstOrNull()?.id.orEmpty()
+            }
         )
     }
     var splitWantsText by remember(editingIncome?.id) {
@@ -243,9 +248,14 @@ fun IncomeFormSheet(
         )
     }
     var splitSinkingFundId by remember(editingIncome?.id, activeSinkingFunds) {
+        val existingSplitId = editingIncome?.allocationSplits?.sinkingFundId?.takeIf { it.isNotBlank() }
+            ?: editingIncome?.sinkingFundId?.takeIf { it.isNotBlank() }
         mutableStateOf(
-            editingIncome?.allocationSplits?.sinkingFundId?.takeIf { it.isNotBlank() }
-                ?: activeSinkingFunds.firstOrNull()?.id.orEmpty()
+            if (isEditing) {
+                existingSplitId?.takeIf { it in activeFundIds }.orEmpty()
+            } else {
+                existingSplitId ?: activeSinkingFunds.firstOrNull()?.id.orEmpty()
+            }
         )
     }
     var validationError by remember(editingIncome?.id) { mutableStateOf<String?>(null) }

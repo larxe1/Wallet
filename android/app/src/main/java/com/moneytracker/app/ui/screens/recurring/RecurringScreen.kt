@@ -62,6 +62,7 @@ import com.moneytracker.app.ui.components.RecurringFormSheet
 import com.moneytracker.app.ui.theme.MonoStyle
 import com.moneytracker.app.ui.theme.ObsidianColors
 import com.moneytracker.app.viewmodel.RecurringViewModel
+import java.time.LocalDate
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -108,37 +109,28 @@ fun RecurringScreen(
         }
 
         item {
-            val essentialCommitments = remember(state.items) {
-                state.items.filter {
-                    it.isActive &&
-                        !it.type.equals("income", ignoreCase = true) &&
-                        FinanceMath.resolveRecurringExpenseClass(it) == FinanceMath.EXPENSE_CLASS_ESSENTIAL
-                }.sumOf { item ->
+            val (essentialCommitments, wantsCommitments) = remember(state.items) {
+                val today = LocalDate.now()
+                var essential = 0.0
+                var wants = 0.0
+                state.items.forEach { item ->
+                    if (!item.isActive || item.type.equals("income", ignoreCase = true)) return@forEach
+                    if (!FinanceMath.isRecurringStartedForMonth(item, today.year, today.monthValue)) return@forEach
                     val freq = item.frequencyType.lowercase(Locale.US)
-                    when {
+                    val normalized = when {
                         freq == "interval" && (item.intervalDays ?: 0) > 0 ->
                             item.amount * (30.0 / (item.intervalDays ?: 30))
                         freq == "semi_annual" -> item.amount / 6.0
                         freq == "annual" -> item.amount / 12.0
                         else -> item.amount
                     }
-                }
-            }
-            val wantsCommitments = remember(state.items) {
-                state.items.filter {
-                    it.isActive &&
-                        !it.type.equals("income", ignoreCase = true) &&
-                        FinanceMath.resolveRecurringExpenseClass(it) != FinanceMath.EXPENSE_CLASS_ESSENTIAL
-                }.sumOf { item ->
-                    val freq = item.frequencyType.lowercase(Locale.US)
-                    when {
-                        freq == "interval" && (item.intervalDays ?: 0) > 0 ->
-                            item.amount * (30.0 / (item.intervalDays ?: 30))
-                        freq == "semi_annual" -> item.amount / 6.0
-                        freq == "annual" -> item.amount / 12.0
-                        else -> item.amount
+                    if (FinanceMath.resolveRecurringExpenseClass(item) == FinanceMath.EXPENSE_CLASS_ESSENTIAL) {
+                        essential += normalized
+                    } else {
+                        wants += normalized
                     }
                 }
+                essential to wants
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

@@ -188,13 +188,18 @@ const RecurringForm = ({
         ? `Repeats once a year on the last day of ${startDate ? formatDate(startDate, 'MMMM') : 'the anchor month'}.`
         : `Repeats once a year on ${startDate ? formatDate(startDate, 'MMMM d') : 'the anchor date'}.`;
     }
+    let base;
     if (endOfMonth) {
-      return 'Posts on the last day of every month (28th/29th in Feb, 30th in Apr/Jun/Sep/Nov).';
+      base = 'Posts on the last day of every month (28th/29th in Feb, 30th in Apr/Jun/Sep/Nov).';
+    } else if (dayNum >= 29) {
+      base = `Posts on the ${getOrdinal(dayNum)} — automatically adjusts to month length in shorter months.`;
+    } else {
+      base = `Posts on the ${getOrdinal(dayNum)} of every month.`;
     }
-    if (dayNum >= 29) {
-      return `Posts on the ${getOrdinal(dayNum)} — automatically adjusts to month length in shorter months.`;
+    if (parsed && formatYmd(parsed.year, parsed.month, parsed.day) > todayLocalYmd()) {
+      return `${base.replace(/\.$/, '')} starting ${formatDate(startDate, 'MMM d, yyyy')}.`;
     }
-    return `Posts on the ${getOrdinal(dayNum)} of every month.`;
+    return base;
   }, [frequencyType, startDate, endOfMonth, intervalDays]);
 
   const handleSubmit = (e) => {
@@ -486,7 +491,9 @@ const RecurringForm = ({
                     <div className="ww-rec-field">
                       <label htmlFor={anchorDateId}>
                         <Calendar size={13} className="ww-inline-icon" aria-hidden="true" />{' '}
-                        {frequencyType === 'interval' ? 'Start Date' : 'Anchor Date'}
+                        {frequencyType === 'interval' || frequencyType === 'monthly'
+                          ? 'Start Date'
+                          : 'Anchor Date'}
                       </label>
                       <input
                         id={anchorDateId}

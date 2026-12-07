@@ -31,6 +31,7 @@ import { formatCurrency, formatDate, parseLocalDate } from '../utils/format';
 import {
   computeBudgetPlan,
   computeNextRecurringDate as computeNextRecurringYmd,
+  isRecurringStartedForMonth,
   resolveRecurringExpenseClass,
   todayLocalYmd,
 } from '../utils/budgetMath';
@@ -356,8 +357,11 @@ const Dashboard = () => {
 
   // Recurring summary widget
   const recurringSummary = useMemo(() => {
-    const todayStart = startOfLocalDay(new Date());
-    const todayYmd = todayLocalYmd();
+    const now = new Date();
+    const nowYear = now.getFullYear();
+    const nowMonth = now.getMonth() + 1;
+    const todayStart = startOfLocalDay(now);
+    const todayYmd = todayLocalYmd(now);
     const activeItems = (recurring || []).filter((r) => r.is_active !== false);
 
     const withNext = activeItems
@@ -373,6 +377,7 @@ const Dashboard = () => {
     let essentialMonthly = 0;
     let wantsMonthly = 0;
     activeItems.forEach((item) => {
+      if (!isRecurringStartedForMonth(item, nowYear, nowMonth)) return;
       if (String(item.type || 'expense').toLowerCase() === 'income') return;
       const amt = Number(item.amount) || 0;
       const freq = String(item.frequency_type || 'monthly').toLowerCase();
@@ -718,6 +723,10 @@ const Dashboard = () => {
     if (res?.error) {
       showToast(res.error, 'error');
     } else {
+      await Promise.all([
+        fetchIncome({ month: selectedMonth + 1, year: selectedYear }),
+        fetchDashboardData(selectedMonth, selectedYear, timeframe),
+      ]);
       showToast('Sinking fund removed', 'success');
     }
     return res;

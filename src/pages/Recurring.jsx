@@ -17,7 +17,7 @@ import { useCategories } from '../hooks/useCategories';
 import { usePaymentMethods } from '../hooks/usePaymentMethods';
 import { useFeedback } from '../context/FeedbackContext';
 import { formatCurrency, formatDate } from '../utils/format';
-import { parseYmd, resolveRecurringExpenseClass } from '../utils/budgetMath';
+import { isRecurringStartedForMonth, parseYmd, resolveRecurringExpenseClass } from '../utils/budgetMath';
 import RecurringForm from '../components/RecurringForm';
 import CategoryIcon from '../components/CategoryIcon';
 import './Recurring.css';
@@ -143,12 +143,16 @@ const Recurring = () => {
   };
 
   const summary = useMemo(() => {
+    const now = new Date();
+    const nowYear = now.getFullYear();
+    const nowMonth = now.getMonth() + 1;
     let monthlyIncome = 0;
     let essentialCommitments = 0;
     let nonEssentialWants = 0;
 
     recurring.forEach((item) => {
       if (item.is_active === false) return;
+      if (!isRecurringStartedForMonth(item, nowYear, nowMonth)) return;
       const monthlyVal = normalizeToMonthlyAmount(item);
 
       if (item.type === 'income') {

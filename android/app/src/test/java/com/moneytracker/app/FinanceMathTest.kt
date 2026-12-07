@@ -2974,4 +2974,355 @@ class FinanceMathTest {
         assertEquals(1, searchByCard.size)
         assertEquals("expense", searchByCard.first().type)
     }
+
+    @Test
+    fun recurringStartDate_filtersOccurrencesBudgetPlanCashOnHandRemindersNextDateAndSummary() {
+        val nullStartMonthly = RecurringTransaction(
+            id = "rec-null-start",
+            type = "expense",
+            amount = 500.0,
+            description = "Legacy Monthly",
+            walletId = "w1",
+            frequencyType = "monthly",
+            dayOfMonth = 10,
+            startDate = null,
+            isActive = true,
+            expenseClass = FinanceMath.EXPENSE_CLASS_ESSENTIAL
+        )
+        val futureMonthly = RecurringTransaction(
+            id = "rec-future-monthly",
+            type = "expense",
+            amount = 1000.0,
+            description = "Future Rent",
+            walletId = "w1",
+            frequencyType = "monthly",
+            dayOfMonth = 5,
+            startDate = "2027-02-01",
+            isActive = true,
+            expenseClass = FinanceMath.EXPENSE_CLASS_ESSENTIAL
+        )
+        val sameMonthLaterStartMonthly = RecurringTransaction(
+            id = "rec-same-month-later",
+            type = "expense",
+            amount = 750.0,
+            description = "Mid-Month Start",
+            walletId = "w1",
+            frequencyType = "monthly",
+            dayOfMonth = 5,
+            startDate = "2027-01-20",
+            isActive = true,
+            expenseClass = FinanceMath.EXPENSE_CLASS_ESSENTIAL
+        )
+        val sameMonthActiveMonthly = RecurringTransaction(
+            id = "rec-same-month-active",
+            type = "income",
+            amount = 5000.0,
+            description = "Salary",
+            walletId = "w1",
+            frequencyType = "monthly",
+            dayOfMonth = 15,
+            startDate = "2027-01-10",
+            isActive = true
+        )
+        val futureFlexibleExpense = RecurringTransaction(
+            id = "rec-future-flex-exp",
+            type = "expense",
+            amount = 300.0,
+            description = "Future Flex Expense",
+            walletId = "w1",
+            frequencyType = "flexible_monthly",
+            startDate = "2027-02-01",
+            isActive = true,
+            expenseClass = FinanceMath.EXPENSE_CLASS_NON_ESSENTIAL
+        )
+        val futureFlexibleIncome = RecurringTransaction(
+            id = "rec-future-flex-inc",
+            type = "income",
+            amount = 2000.0,
+            description = "Future Flex Income",
+            walletId = "w1",
+            frequencyType = "flexible_monthly",
+            startDate = "2027-02-01",
+            isActive = true
+        )
+        val futureVariableMonthly = RecurringTransaction(
+            id = "rec-future-var-monthly",
+            type = "expense",
+            amount = 1500.0,
+            description = "Future Water Bill",
+            walletId = "w1",
+            categoryId = "c-water",
+            frequencyType = "monthly",
+            dayOfMonth = 12,
+            startDate = "2027-02-01",
+            isActive = true,
+            expenseClass = FinanceMath.EXPENSE_CLASS_ESSENTIAL,
+            isVariableBill = true,
+            spilloverWantsPct = 50.0
+        )
+        val futureVariableFlexible = RecurringTransaction(
+            id = "rec-future-var-flex",
+            type = "expense",
+            amount = 800.0,
+            description = "Future Flex Bill",
+            walletId = "w1",
+            categoryId = "c-net",
+            frequencyType = "flexible_monthly",
+            startDate = "2027-02-01",
+            isActive = true,
+            expenseClass = FinanceMath.EXPENSE_CLASS_ESSENTIAL,
+            isVariableBill = true,
+            spilloverWantsPct = 50.0
+        )
+
+        // isRecurringStartedForMonth & getRecurringOccurrencesInMonth
+        assertTrue(FinanceMath.isRecurringStartedForMonth(nullStartMonthly, 2027, 1))
+        assertEquals(listOf(LocalDate.of(2027, 1, 10)), FinanceMath.getRecurringOccurrencesInMonth(nullStartMonthly, 2027, 1))
+
+        assertFalse(FinanceMath.isRecurringStartedForMonth(futureMonthly, 2027, 1))
+        assertTrue(FinanceMath.isRecurringStartedForMonth(futureMonthly, 2027, 2))
+        assertEquals(emptyList<LocalDate>(), FinanceMath.getRecurringOccurrencesInMonth(futureMonthly, 2027, 1))
+        assertEquals(listOf(LocalDate.of(2027, 2, 5)), FinanceMath.getRecurringOccurrencesInMonth(futureMonthly, 2027, 2))
+
+        // Same month, dayOfMonth (5) < startDate.dayOfMonth (20): started for month, but Jan 5 occurrence is before Jan 20
+        assertTrue(FinanceMath.isRecurringStartedForMonth(sameMonthLaterStartMonthly, 2027, 1))
+        assertEquals(emptyList<LocalDate>(), FinanceMath.getRecurringOccurrencesInMonth(sameMonthLaterStartMonthly, 2027, 1))
+        assertEquals(listOf(LocalDate.of(2027, 2, 5)), FinanceMath.getRecurringOccurrencesInMonth(sameMonthLaterStartMonthly, 2027, 2))
+
+        assertTrue(FinanceMath.isRecurringStartedForMonth(sameMonthActiveMonthly, 2027, 1))
+        assertEquals(listOf(LocalDate.of(2027, 1, 15)), FinanceMath.getRecurringOccurrencesInMonth(sameMonthActiveMonthly, 2027, 1))
+
+        val allRules = listOf(
+            nullStartMonthly,
+            futureMonthly,
+            sameMonthLaterStartMonthly,
+            sameMonthActiveMonthly,
+            futureFlexibleExpense,
+            futureFlexibleIncome,
+            futureVariableMonthly,
+            futureVariableFlexible
+        )
+
+        // Calendar projection in Jan 2027 excludes all Feb-start rules and mid-month-later Jan 5 occurrence
+        val janProjection = FinanceMath.projectCalendarMonth(allRules, 2027, 1)
+        assertEquals(listOf("rec-null-start"), janProjection.projectedExpenses.map { it.recurringId })
+        assertEquals(listOf("rec-same-month-active"), janProjection.projectedIncome.map { it.recurringId })
+        assertTrue(janProjection.flexibleItems.isEmpty())
+
+        // Budget plan in Jan 2027: only salary (5000) and null-start monthly expense (500) apply
+        val janPlan = FinanceMath.computeBudgetPlan(
+            year = 2027,
+            month = 1,
+            monthExpenses = emptyList(),
+            monthIncome = emptyList(),
+            recurring = allRules,
+            today = LocalDate.of(2027, 1, 10)
+        )
+        assertEquals(5000.0, janPlan.plannedIncome, 1e-6)
+        assertEquals(500.0, janPlan.committedEssentials, 1e-6)
+        assertTrue(janPlan.variableBills.isEmpty())
+        assertTrue(janPlan.flexiblePendingItems.isEmpty())
+
+        // Budget plan in Feb 2027 (auto-sweep from Jan 2027): Feb-start variable bills must NOT sweep from Jan 2027!
+        val febPlan = FinanceMath.computeBudgetPlan(
+            year = 2027,
+            month = 2,
+            monthExpenses = emptyList(),
+            monthIncome = emptyList(),
+            recurring = allRules,
+            budgetSettings = BudgetSettings(
+                emergencyMode = "fixed",
+                emergencyValue = 0.0,
+                groceryBudget = 0.0,
+                utilitiesBudget = 0.0
+            ),
+            allExpenses = emptyList(),
+            allIncome = emptyList(),
+            today = LocalDate.of(2027, 2, 1)
+        )
+        assertEquals(7000.0, febPlan.plannedIncome, 1e-6) // 5000 salary + 2000 flex income
+        assertEquals(2, febPlan.variableBills.size)
+        assertEquals(3, febPlan.flexiblePendingItems.size)
+        assertEquals(
+            setOf("rec-future-flex-exp", "rec-future-flex-inc", "rec-future-var-flex"),
+            febPlan.flexiblePendingItems.mapTo(mutableSetOf()) { it.rule.id }
+        )
+        assertEquals(0.0, febPlan.priorMonthAutoSweep.billsLeftover, 1e-6)
+        assertEquals(0.0, febPlan.priorMonthAutoSweep.total, 1e-6)
+
+        // Cash on Hand (exercises computeUnpostedRecurringForMonthCents) in Jan 2027
+        val janCash = FinanceMath.computeCashOnHand(
+            income = emptyList(),
+            expenses = emptyList(),
+            recurringTransactions = allRules,
+            selectedYear = 2027,
+            selectedMonth = 1,
+            nowYear = 2027,
+            nowMonth = 1
+        )
+        assertEquals(5000.0, janCash.thisMonth.unpostedRecurringInflow, 1e-6)
+        assertEquals(500.0, janCash.thisMonth.unpostedRecurringOutflow, 1e-6)
+
+        // Upcoming Bill Reminders in Jan 2027: future-start rules do not fire (even with includeFlexible=true or large leadDays)
+        val janReminders = FinanceMath.computeUpcomingBillReminders(
+            recurring = allRules,
+            paymentMethods = emptyList(),
+            monthExpenses = emptyList(),
+            today = LocalDate.of(2027, 1, 10),
+            leadDays = 5,
+            includeFlexible = true
+        )
+        assertEquals(listOf("rec-null-start"), janReminders.mapNotNull { it.ruleId })
+
+        // computeNextRecurringDate
+        assertEquals(
+            LocalDate.of(2027, 2, 5),
+            FinanceMath.computeNextRecurringDate(futureMonthly, LocalDate.of(2027, 1, 10))
+        )
+        assertEquals(
+            LocalDate.of(2027, 2, 5),
+            FinanceMath.computeNextRecurringDate(sameMonthLaterStartMonthly, LocalDate.of(2027, 1, 10))
+        )
+        assertEquals(
+            LocalDate.of(2027, 2, 1),
+            FinanceMath.computeNextRecurringDate(futureFlexibleExpense, LocalDate.of(2027, 1, 10))
+        )
+
+        // computeRecurringSummary: excludes Feb-start rules from Jan 2027 monthly totals,
+        // while keeping them eligible for nextItem when no earlier rule exists.
+        val janSummary = FinanceMath.computeRecurringSummary(allRules, today = LocalDate.of(2027, 1, 10))
+        assertEquals(5000.0, janSummary.monthlyIncome, 1e-6)
+        assertEquals(1250.0, janSummary.monthlyExpenses, 1e-6) // 500 + 750 (sameMonthLaterStartMonthly is started for Jan)
+        assertEquals("rec-null-start", janSummary.nextItem?.id)
+        assertEquals("2027-01-10", janSummary.nextDueDate)
+
+        val futureOnlySummary = FinanceMath.computeRecurringSummary(
+            listOf(futureMonthly, futureFlexibleExpense),
+            today = LocalDate.of(2027, 1, 10)
+        )
+        assertEquals(0.0, futureOnlySummary.monthlyIncome, 1e-6)
+        assertEquals(0.0, futureOnlySummary.monthlyExpenses, 1e-6)
+        assertEquals("2027-02-01", futureOnlySummary.nextDueDate)
+        assertEquals("rec-future-flex-exp", futureOnlySummary.nextItem?.id)
+    }
+
+    @Test
+    fun computeBudgetPlan_ignoresOrphanSinkingTransfersAndReclassesOrphanSinkingIncome() {
+        val activeFund = SinkingFund(
+            id = "sf-active",
+            name = "Travel Fund",
+            targetAmount = 10000.0,
+            savedAmount = 1000.0,
+            targetDate = "2027-06-01",
+            isActive = true
+        )
+        val incomeList = listOf(
+            Income(
+                id = "inc-budget",
+                walletId = "w1",
+                amount = 20000.0,
+                description = "Salary",
+                incomeDate = "2027-01-05",
+                budgetAllocation = FinanceMath.INCOME_ALLOC_BUDGET
+            ),
+            Income(
+                id = "inc-orphan-sinking",
+                walletId = "w1",
+                amount = 1200.0,
+                description = "Old Fund Bonus",
+                incomeDate = "2027-01-08",
+                budgetAllocation = FinanceMath.INCOME_ALLOC_SINKING,
+                sinkingFundId = "sf-deleted"
+            ),
+            Income(
+                id = "inc-orphan-split",
+                walletId = "w1",
+                amount = 1000.0,
+                description = "Mixed Windfall",
+                incomeDate = "2027-01-09",
+                budgetAllocation = FinanceMath.INCOME_ALLOC_SPLIT,
+                sinkingFundId = "sf-deleted",
+                allocationSplits = IncomeAllocationSplits(
+                    wants = 400.0,
+                    sinking = 600.0,
+                    sinkingFundId = "sf-deleted"
+                )
+            ),
+            Income(
+                id = "inc-valid-sinking",
+                walletId = "w1",
+                amount = 500.0,
+                description = "Travel Top-up",
+                incomeDate = "2027-01-10",
+                budgetAllocation = FinanceMath.INCOME_ALLOC_SINKING,
+                sinkingFundId = "sf-active"
+            )
+        )
+        val transfers = listOf(
+            BucketTransfer(
+                id = "tx-orphan-to",
+                transferDate = "2027-01-11",
+                fromBucket = FinanceMath.BUCKET_EMERGENCY,
+                toBucket = FinanceMath.BUCKET_SINKING,
+                toSinkingFundId = "sf-deleted",
+                amount = 2500.0
+            ),
+            BucketTransfer(
+                id = "tx-orphan-from",
+                transferDate = "2027-01-12",
+                fromBucket = FinanceMath.BUCKET_SINKING,
+                fromSinkingFundId = "sf-deleted",
+                toBucket = FinanceMath.BUCKET_WANTS,
+                amount = 900.0
+            ),
+            BucketTransfer(
+                id = "tx-valid",
+                transferDate = "2027-01-13",
+                fromBucket = FinanceMath.BUCKET_EMERGENCY,
+                toBucket = FinanceMath.BUCKET_SINKING,
+                toSinkingFundId = "sf-active",
+                amount = 300.0
+            )
+        )
+
+        val plan = FinanceMath.computeBudgetPlan(
+            year = 2027,
+            month = 1,
+            monthExpenses = emptyList(),
+            monthIncome = incomeList,
+            recurring = emptyList(),
+            budgetSettings = BudgetSettings(
+                emergencyMode = "fixed",
+                emergencyValue = 0.0,
+                emergencyCurrentBalance = 5000.0,
+                groceryBudget = 0.0,
+                utilitiesBudget = 0.0
+            ),
+            sinkingFunds = listOf(activeFund),
+            allIncome = incomeList,
+            allExpenses = emptyList(),
+            bucketTransfers = transfers,
+            today = LocalDate.of(2027, 1, 15)
+        )
+
+        // Only the valid 500 direct sinking and valid 300 transfer count;
+        // the 1200 orphaned direct sinking + 600 orphaned split sinking fall back to otherCashTotal (1800)
+        assertEquals(500.0, plan.monthDirectSinkingIncome, 1e-6)
+        assertEquals(900.0, plan.extraAllocationsTotal, 1e-6) // 400 split wants + 500 valid sinking
+        assertEquals(400.0, plan.extraWantsIncome, 1e-6)
+        assertEquals(1800.0, plan.otherCashTotal, 1e-6)
+        assertEquals(2, plan.otherCashItems.size)
+
+        // Orphaned transfers (2500 out of EF, 900 into Wants) are completely ignored
+        assertEquals(0.0, plan.monthWantsTransferNet, 1e-6)
+        assertEquals(-300.0, plan.allTimeEfNetTransfer, 1e-6)
+        assertEquals(4700.0, plan.settledEmergencyBalance, 1e-6)
+        assertEquals(listOf("tx-valid"), plan.monthBucketTransfers.map { it.id })
+        assertEquals(listOf("tx-valid"), plan.monthEfTransferItems.map { it.id })
+
+        // Active sinking fund reflects only valid direct (500) + valid transfer (300) + base saved (1000) = 1800
+        assertEquals(1, plan.sinkingFundContributions.size)
+        assertEquals(500.0, plan.sinkingFundContributions[0].directAdded, 1e-6)
+        assertEquals(1800.0, plan.sinkingFundContributions[0].effectiveSaved, 1e-6)
+    }
 }

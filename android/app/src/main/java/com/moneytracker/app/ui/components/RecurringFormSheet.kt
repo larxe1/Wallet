@@ -101,7 +101,8 @@ private fun buildSchedulePreview(
     endOfMonth: Boolean,
     intervalDaysText: String
 ): String {
-    val anchor = FinanceMath.parseLocalDate(startDate) ?: LocalDate.now()
+    val today = LocalDate.now()
+    val anchor = FinanceMath.parseLocalDate(startDate) ?: today
     val day = anchor.dayOfMonth
     val ordinal = FinanceMath.getOrdinalDay(day)
 
@@ -132,12 +133,25 @@ private fun buildSchedulePreview(
                 "Posts once a year on $monthName $day."
             }
         }
-        else -> when {
-            endOfMonth -> "Last day of every month (adjusts to 28/29 in Feb and 30 in shorter months)."
-            day == 29 -> "Posts on the 29th — adjusts to Feb 28 in non-leap years."
-            day == 30 -> "Posts on the 30th — adjusts to Feb 28/29 in February."
-            day == 31 -> "Posts on the 31st — adjusts to the last day in shorter months."
-            else -> "Posts on the $ordinal of every month."
+        else -> {
+            val base = when {
+                endOfMonth -> "Last day of every month (adjusts to 28/29 in Feb and 30 in shorter months)."
+                day == 29 -> "Posts on the 29th — adjusts to Feb 28 in non-leap years."
+                day == 30 -> "Posts on the 30th — adjusts to Feb 28/29 in February."
+                day == 31 -> "Posts on the 31st — adjusts to the last day in shorter months."
+                else -> "Posts on the $ordinal of every month."
+            }
+            val parsedStart = FinanceMath.parseLocalDate(startDate)
+            val isFutureStart = parsedStart != null && (
+                (parsedStart.year * 12 + parsedStart.monthValue) > (today.year * 12 + today.monthValue) ||
+                    parsedStart.isAfter(today)
+                )
+            if (isFutureStart) {
+                val formatted = FinanceMath.formatDateDisplay(startDate, "MMM d, yyyy").ifEmpty { startDate }
+                "${base.removeSuffix(".")} starting $formatted."
+            } else {
+                base
+            }
         }
     }
 }
@@ -611,7 +625,7 @@ fun RecurringFormSheet(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = if (frequencyType == "interval") "Start Date" else "Anchor Date",
+                                text = if (frequencyType == "interval" || frequencyType == "monthly") "Start Date" else "Anchor Date",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = ObsidianColors.TextSecondary
                             )

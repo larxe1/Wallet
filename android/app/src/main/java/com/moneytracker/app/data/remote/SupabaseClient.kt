@@ -62,9 +62,12 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.put
 
 class SupabaseException(
     message: String,
@@ -163,6 +166,11 @@ class SupabaseClient(
     private data class MergeCategoriesRpcPayload(
         @SerialName("p_source_id") val sourceId: String,
         @SerialName("p_target_id") val targetId: String
+    )
+
+    @Serializable
+    private data class DeleteSinkingFundRpcPayload(
+        @SerialName("p_fund_id") val fundId: String
     )
 
     @Serializable
@@ -1830,6 +1838,139 @@ class SupabaseClient(
             }
             throw err
         }
+    }
+
+    suspend fun deleteSinkingFundClean(fundId: String, userId: String) {
+        val (resp, text) = executeAuthenticated { session ->
+            httpClient.post("$baseUrl/rest/v1/rpc/delete_sinking_fund_clean") {
+                applySupabaseAuth(session)
+                contentType(ContentType.Application.Json)
+                setBody(json.encodeToString(DeleteSinkingFundRpcPayload(fundId)))
+            }
+        }
+        if (resp.status.isSuccess()) return
+
+        val err = SupabaseException(
+            extractErrorMessage(text, "Failed to delete sinking fund"),
+            resp.status.value,
+            extractErrorCode(text)
+        )
+        if (!isMissingRpcException(err)) {
+            throw err
+        }
+
+        // Fallback when delete_sinking_fund_clean RPC is not yet deployed
+        for (col in listOf("from_sinking_fund_id", "to_sinking_fund_id")) {
+            val (btResp, btText) = executeAuthenticated { session ->
+                httpClient.delete("$baseUrl/rest/v1/bucket_transfers") {
+                    applySupabaseAuth(session)
+                    parameter("user_id", "eq.$userId")
+                    parameter(col, "eq.$fundId")
+                }
+            }
+            if (!btResp.status.isSuccess()) {
+                val btErr = SupabaseException(
+                    extractErrorMessage(btText, "Failed to clean up bucket transfers"),
+                    btResp.status.value,
+                    extractErrorCode(btText)
+                )
+                if (!isSchemaMissingException(btErr)) throw btErr
+            }
+        }
+
+        // Revert direct 'sinking' income rows referencing this fund to 'exclude'
+        val clearDirectBody = buildJsonObject {
+            put("budget_allocation", "exclude")
+            put("sinking_fund_id", JsonNull)
+        }.toString()
+        val (dirResp, dirText) = executeAuthenticated { session ->
+            httpClient.patch("$baseUrl/rest/v1/income") {
+                applySupabaseAuth(session)
+                parameter("user_id", "eq.$userId")
+                parameter("budget_allocation", "eq.sinking")
+                parameter("sinking_fund_id", "eq.$fundId")
+                contentType(ContentType.Application.Json)
+                setBody(clearDirectBody)
+            }
+        }
+        if (!dirResp.status.isSuccess()) {
+            val dirErr = SupabaseException(
+                extractErrorMessage(dirText, "Failed to clean up sinking income"),
+                dirResp.status.value,
+                extractErrorCode(dirText)
+            )
+            if (!isSchemaMissingException(dirErr)) throw dirErr
+        }
+
+        // Strip sinking split or revert to 'exclude' for 'split' income rows referencing this fund
+        val splitRowsResult = runCatching {
+            fetchAllPages<Income>(fallbackError = "Failed to load split income") { session, from, to ->
+                httpClient.get("$baseUrl/rest/v1/income") {
+                    applySupabaseAuth(session)
+                    header("Range-Unit", "items")
+                    header(HttpHeaders.Range, "$from-$to")
+                    parameter("select", INCOME_SELECT)
+                    parameter("user_id", "eq.$userId")
+                    parameter("budget_allocation", "eq.split")
+                }
+            }
+        }
+        splitRowsResult.onFailure { splitErr ->
+            if (!isSchemaMissingException(splitErr)) throw splitErr
+        }
+        val splitRows = splitRowsResult.getOrDefault(emptyList())
+        for (inc in splitRows) {
+            val splits = inc.allocationSplits
+            val matchesFund = inc.sinkingFundId == fundId || splits?.sinkingFundId == fundId
+            if (!matchesFund) continue
+
+            val wants = (splits?.wants ?: 0.0).coerceAtLeast(0.0)
+            val grocery = (splits?.grocery ?: 0.0).coerceAtLeast(0.0)
+            val utilities = (splits?.utilities ?: 0.0).coerceAtLeast(0.0)
+            val emergency = (splits?.emergency ?: 0.0).coerceAtLeast(0.0)
+            val nextMonth = (splits?.nextMonth ?: 0.0).coerceAtLeast(0.0)
+            val remainingSum = wants + grocery + utilities + emergency + nextMonth
+
+            val patchBody = if (remainingSum <= 0.0) {
+                buildJsonObject {
+                    put("budget_allocation", "exclude")
+                    put("allocation_splits", JsonNull)
+                    put("sinking_fund_id", JsonNull)
+                }
+            } else {
+                val cleanedSplits = buildJsonObject {
+                    if (wants > 0.0) put("wants", wants)
+                    if (grocery > 0.0) put("grocery", grocery)
+                    if (utilities > 0.0) put("utilities", utilities)
+                    if (emergency > 0.0) put("emergency", emergency)
+                    if (nextMonth > 0.0) put("next_month", nextMonth)
+                }
+                buildJsonObject {
+                    put("allocation_splits", cleanedSplits)
+                    put("sinking_fund_id", JsonNull)
+                }
+            }.toString()
+
+            val (patchResp, patchText) = executeAuthenticated { session ->
+                httpClient.patch("$baseUrl/rest/v1/income") {
+                    applySupabaseAuth(session)
+                    parameter("id", "eq.${inc.id}")
+                    parameter("user_id", "eq.$userId")
+                    contentType(ContentType.Application.Json)
+                    setBody(patchBody)
+                }
+            }
+            if (!patchResp.status.isSuccess()) {
+                val patchErr = SupabaseException(
+                    extractErrorMessage(patchText, "Failed to update split income"),
+                    patchResp.status.value,
+                    extractErrorCode(patchText)
+                )
+                if (!isSchemaMissingException(patchErr)) throw patchErr
+            }
+        }
+
+        deleteSinkingFund(fundId, userId)
     }
 
     // --- Variable Bill Months (v1.4.0) ---

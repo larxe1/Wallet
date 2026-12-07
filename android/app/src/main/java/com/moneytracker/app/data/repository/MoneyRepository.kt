@@ -262,7 +262,8 @@ class MoneyRepository(
                         if (monthsDiff < 0 || monthsDiff % stepMonths != 0) continue
                     }
 
-                    val anchorDay = FinanceMath.parseLocalDate(item.startDate)?.dayOfMonth ?: 1
+                    val start = FinanceMath.parseLocalDate(item.startDate)
+                    val anchorDay = start?.dayOfMonth ?: 1
                     val dom = (item.dayOfMonth ?: anchorDay).coerceAtLeast(1)
                     val clampedDay = if (item.endOfMonth) {
                         today.lengthOfMonth()
@@ -270,6 +271,8 @@ class MoneyRepository(
                         min(dom, today.lengthOfMonth())
                     }
                     val dueDate = LocalDate.of(today.year, today.monthValue, clampedDay)
+
+                    if (freq == "monthly" && start != null && dueDate.isBefore(start)) continue
 
                     // Clamp day_of_month / end_of_month BEFORE checking dueDate <= today
                     if (dueDate.isAfter(today)) continue
@@ -631,7 +634,7 @@ class MoneyRepository(
     }
 
     suspend fun deleteSinkingFund(id: String) {
-        supabase.deleteSinkingFund(id, requireUserId())
+        supabase.deleteSinkingFundClean(id, requireUserId())
         bumpVersion()
     }
 
@@ -1269,7 +1272,7 @@ class MoneyRepository(
             else -> null
         }
         val resolvedStart = when (freq) {
-            "interval", "semi_annual", "annual" -> startDate?.takeIf { it.isNotBlank() }
+            "monthly", "interval", "semi_annual", "annual" -> startDate?.takeIf { it.isNotBlank() }
             else -> null
         }
         val resolvedInterval = if (freq == "interval") (intervalDays ?: 30).coerceAtLeast(1) else null
@@ -1332,7 +1335,7 @@ class MoneyRepository(
             else -> null
         }
         val resolvedStart = when (freq) {
-            "interval", "semi_annual", "annual" -> startDate?.takeIf { it.isNotBlank() }
+            "monthly", "interval", "semi_annual", "annual" -> startDate?.takeIf { it.isNotBlank() }
             else -> null
         }
         val resolvedInterval = if (freq == "interval") (intervalDays ?: 30).coerceAtLeast(1) else null

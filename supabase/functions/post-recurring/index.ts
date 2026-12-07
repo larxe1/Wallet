@@ -58,6 +58,13 @@ function computeDueDatesForRule(
     const dom = Math.max(1, Number(rule.day_of_month || 1))
     const clampedDay = endOfMonth ? maxDay : Math.min(dom, maxDay)
     const dueYmd = formatYmd(today.year, today.month, clampedDay)
+    const start = parseYmd(rule.start_date as string | null)
+    if (start) {
+      const startStr = formatYmd(start.year, start.month, start.day)
+      if (dueYmd < startStr) {
+        return []
+      }
+    }
     if (dueYmd <= today.ymd) {
       return [dueYmd]
     }

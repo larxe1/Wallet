@@ -22,6 +22,7 @@ import {
   isIncomeAllocationConstraintError,
   isLinkedRecurringExpense,
   isOnOrAfterLedgerStart,
+  isRecurringStartedForMonth,
   isSchemaMissingError,
   isUtilitiesBudgetExpense,
   isUtilitiesCategory,
@@ -2718,4 +2719,504 @@ test('v2.5 golden: core budget waterfall exact reconciliation', () => {
   assert.equal(plan.emergencyAllocation, expected.emergencyAllocation);
   assert.equal(plan.wantsAllowance, expected.wantsAllowance);
   assert.equal(plan.wantsLeftMonth, expected.wantsLeftMonth);
+});
+
+test('v2.6: monthly recurring expense & income with future start_date (2027-01-02 viewed in 2026-12 vs 2027-01)', () => {
+  const futureExpense = {
+    id: 'r-fut-exp',
+    type: 'expense',
+    amount: 4500,
+    description: 'Future Gym',
+    wallet_id: 'w1',
+    frequency_type: 'monthly',
+    day_of_month: 2,
+    start_date: '2027-01-02',
+    expense_class: 'essential',
+    is_active: true,
+  };
+  const futureIncome = {
+    id: 'r-fut-inc',
+    type: 'income',
+    amount: 25000,
+    description: 'Future Retainer',
+    wallet_id: 'w1',
+    frequency_type: 'monthly',
+    day_of_month: 2,
+    start_date: '2027-01-02',
+    is_active: true,
+  };
+  const activeNowIncome = {
+    id: 'r-now-inc',
+    type: 'income',
+    amount: 50000,
+    description: 'Current Salary',
+    wallet_id: 'w1',
+    frequency_type: 'monthly',
+    day_of_month: 1,
+    start_date: null,
+    is_active: true,
+  };
+  const recurring = [futureExpense, futureIncome, activeNowIncome];
+
+  assert.equal(isRecurringStartedForMonth(futureExpense, 2026, 12), false);
+  assert.equal(isRecurringStartedForMonth(futureExpense, 2027, 1), true);
+  assert.equal(isRecurringStartedForMonth(activeNowIncome, 2026, 12), true);
+
+  assert.deepEqual(getRecurringOccurrencesInMonth(futureExpense, 2026, 12), []);
+  assert.deepEqual(getRecurringOccurrencesInMonth(futureExpense, 2027, 1), ['2027-01-02']);
+  assert.deepEqual(getRecurringOccurrencesInMonth(futureIncome, 2026, 12), []);
+  assert.deepEqual(getRecurringOccurrencesInMonth(futureIncome, 2027, 1), ['2027-01-02']);
+
+  // computeBudgetPlan: Dec 2026 excludes future rules; Jan 2027 includes them
+  const decPlan = computeBudgetPlan({
+    year: 2026,
+    month: 12,
+    recurring,
+    budgetSettings: { emergency_mode: 'fixed', emergency_value: 0, grocery_budget: 0 },
+    todayYmd: '2026-12-20',
+  });
+  assertNear(decPlan.plannedIncome, 50000);
+  assertNear(decPlan.committedEssentials, 0);
+
+  const janPlan = computeBudgetPlan({
+    year: 2027,
+    month: 1,
+    recurring,
+    budgetSettings: { emergency_mode: 'fixed', emergency_value: 0, grocery_budget: 0 },
+    todayYmd: '2027-01-01',
+  });
+  assertNear(janPlan.plannedIncome, 75000);
+  assertNear(janPlan.committedEssentials, 4500);
+
+  // computeCashOnHand: Dec 2026 excludes future rules; Jan 2027 includes them
+  const decCash = computeCashOnHand({
+    recurringTransactions: recurring,
+    selectedYear: 2026,
+    selectedMonth: 12,
+    nowYear: 2026,
+    nowMonth: 12,
+  });
+  assertNear(decCash.thisMonth.unpostedRecurringInflow, 50000);
+  assertNear(decCash.thisMonth.unpostedRecurringOutflow, 0);
+  assertNear(decCash.allTime.unpostedRecurringInflow, 50000);
+  assertNear(decCash.allTime.unpostedRecurringOutflow, 0);
+
+  const janCash = computeCashOnHand({
+    recurringTransactions: recurring,
+    selectedYear: 2027,
+    selectedMonth: 1,
+    nowYear: 2027,
+    nowMonth: 1,
+  });
+  assertNear(janCash.thisMonth.unpostedRecurringInflow, 75000);
+  assertNear(janCash.thisMonth.unpostedRecurringOutflow, 4500);
+
+  // projectRecurringForMonth
+  const decProj = projectRecurringForMonth(recurring, 2026, 12);
+  assert.equal(decProj.projectedExpenses.length, 0);
+  assert.deepEqual(
+    decProj.projectedIncome.map((i) => i.recurring_id),
+    ['r-now-inc'],
+  );
+
+  const janProj = projectRecurringForMonth(recurring, 2027, 1);
+  assert.deepEqual(
+    janProj.projectedExpenses.map((e) => e.expense_date),
+    ['2027-01-02'],
+  );
+  assert.deepEqual(
+    janProj.projectedIncome.map((i) => `${i.recurring_id}:${i.income_date}`),
+    ['r-fut-inc:2027-01-02', 'r-now-inc:2027-01-01'],
+  );
+
+  // computeNextRecurringDate
+  assert.equal(computeNextRecurringDate(futureExpense, '2026-12-20'), '2027-01-02');
+  assert.equal(computeNextRecurringDate(futureIncome, '2026-12-31'), '2027-01-02');
+  assert.equal(computeNextRecurringDate(futureExpense, '2027-01-02'), '2027-01-02');
+  // If start_date is 2027-01-15 but day_of_month is 5, candidate < start_date advances to Feb
+  assert.equal(
+    computeNextRecurringDate(
+      { ...futureExpense, day_of_month: 5, start_date: '2027-01-15' },
+      '2026-12-20',
+    ),
+    '2027-02-05',
+  );
+
+  // computeUpcomingBillReminders
+  const decReminders = computeUpcomingBillReminders({
+    recurring: [futureExpense],
+    todayYmd: '2026-12-31',
+    leadDays: 2,
+  });
+  // Window [2026-12-31, 2027-01-02] overlaps Jan 2027 where 2027-01-02 is due, whereas Dec 29 window excludes it
+  assert.equal(decReminders.length, 1);
+  assert.equal(decReminders[0].dueDateYmd, '2027-01-02');
+
+  const earlierDecReminders = computeUpcomingBillReminders({
+    recurring: [futureExpense],
+    todayYmd: '2026-12-20',
+    leadDays: 5,
+  });
+  assert.equal(earlierDecReminders.length, 0);
+});
+
+test('v2.6: monthly recurring with same-month start_date (2026-12-27) and start_date: null', () => {
+  const sameDayRule = {
+    id: 'r-dec27',
+    type: 'expense',
+    amount: 1200,
+    description: 'Dec 27 Sub',
+    wallet_id: 'w1',
+    frequency_type: 'monthly',
+    day_of_month: 27,
+    start_date: '2026-12-27',
+    expense_class: 'essential',
+    is_active: true,
+  };
+  const earlierDomSameMonth = {
+    id: 'r-dec15-after-27',
+    type: 'expense',
+    amount: 800,
+    description: 'Starts Dec 27 billed 15th',
+    wallet_id: 'w1',
+    frequency_type: 'monthly',
+    day_of_month: 15,
+    start_date: '2026-12-27',
+    expense_class: 'essential',
+    is_active: true,
+  };
+  const nullStartRule = {
+    id: 'r-null-start',
+    type: 'expense',
+    amount: 500,
+    description: 'Legacy Sub',
+    wallet_id: 'w1',
+    frequency_type: 'monthly',
+    day_of_month: 10,
+    start_date: null,
+    expense_class: 'essential',
+    is_active: true,
+  };
+
+  assert.equal(isRecurringStartedForMonth(sameDayRule, 2026, 12), true);
+  assert.equal(isRecurringStartedForMonth(nullStartRule, 2026, 12), true);
+
+  assert.deepEqual(getRecurringOccurrencesInMonth(sameDayRule, 2026, 12), ['2026-12-27']);
+  assert.deepEqual(getRecurringOccurrencesInMonth(earlierDomSameMonth, 2026, 12), []);
+  assert.deepEqual(getRecurringOccurrencesInMonth(earlierDomSameMonth, 2027, 1), ['2027-01-15']);
+  assert.deepEqual(getRecurringOccurrencesInMonth(nullStartRule, 2026, 12), ['2026-12-10']);
+
+  assert.equal(computeNextRecurringDate(sameDayRule, '2026-12-20'), '2026-12-27');
+  assert.equal(computeNextRecurringDate(earlierDomSameMonth, '2026-12-20'), '2027-01-15');
+  assert.equal(computeNextRecurringDate(nullStartRule, '2026-12-20'), '2027-01-10');
+});
+
+test('v2.6: monthly & flexible_monthly variable bills + flexible_monthly rules respect future start_date', () => {
+  const futureMonthlyVarBill = {
+    id: 'vb-monthly-fut',
+    type: 'expense',
+    amount: 3000,
+    description: 'Future Water',
+    wallet_id: 'w1',
+    frequency_type: 'monthly',
+    day_of_month: 15,
+    start_date: '2027-01-15',
+    is_variable_bill: true,
+    expense_class: 'essential',
+    is_active: true,
+  };
+  const futureFlexVarBill = {
+    id: 'vb-flex-fut',
+    type: 'expense',
+    amount: 2000,
+    description: 'Future Internet',
+    wallet_id: 'w1',
+    frequency_type: 'flexible_monthly',
+    start_date: '2027-01-01',
+    is_variable_bill: true,
+    expense_class: 'essential',
+    is_active: true,
+  };
+  const futureFlexIncome = {
+    id: 'r-flex-inc-fut',
+    type: 'income',
+    amount: 10000,
+    description: 'Future Flex Stipend',
+    wallet_id: 'w1',
+    frequency_type: 'flexible_monthly',
+    start_date: '2027-01-01',
+    is_active: true,
+  };
+  const futureFlexExpense = {
+    id: 'r-flex-exp-fut',
+    type: 'expense',
+    amount: 1500,
+    description: 'Future Flex Allowance',
+    wallet_id: 'w1',
+    frequency_type: 'flexible_monthly',
+    start_date: '2027-01-01',
+    expense_class: 'non_essential',
+    is_active: true,
+  };
+  const rules = [
+    futureMonthlyVarBill,
+    futureFlexVarBill,
+    futureFlexIncome,
+    futureFlexExpense,
+  ];
+
+  // Dec 2026: all future rules inactive for month -> isDue = false
+  const decPlan = computeBudgetPlan({
+    year: 2026,
+    month: 12,
+    recurring: rules,
+    budgetSettings: { emergency_mode: 'fixed', emergency_value: 0, grocery_budget: 0 },
+    todayYmd: '2026-12-28',
+  });
+  assert.equal(decPlan.variableBills.length, 0);
+  assert.equal(decPlan.flexiblePendingItems.length, 0);
+  assertNear(decPlan.plannedIncome, 0);
+  assertNear(decPlan.committedEssentials, 0);
+  assertNear(decPlan.nonEssentialRecurringCommitted, 0);
+
+  const decProj = projectRecurringForMonth(rules, 2026, 12);
+  assert.equal(decProj.flexibleItems.length, 0);
+  assert.equal(decProj.projectedExpenses.length, 0);
+
+  const decCash = computeCashOnHand({
+    recurringTransactions: rules,
+    selectedYear: 2026,
+    selectedMonth: 12,
+    nowYear: 2026,
+    nowMonth: 12,
+  });
+  assertNear(decCash.thisMonth.unpostedRecurringInflow, 0);
+  assertNear(decCash.thisMonth.unpostedRecurringOutflow, 0);
+
+  const decReminders = computeUpcomingBillReminders({
+    recurring: rules,
+    todayYmd: '2026-12-28',
+    leadDays: 2,
+    includeFlexible: true,
+  });
+  assert.equal(decReminders.length, 0);
+
+  assert.equal(computeNextRecurringDate(futureFlexVarBill, '2026-12-28'), '2027-01-01');
+  assert.equal(computeNextRecurringDate(futureMonthlyVarBill, '2026-12-28'), '2027-01-15');
+
+  // Jan 2027: all future rules started -> isDue = true
+  const janPlan = computeBudgetPlan({
+    year: 2027,
+    month: 1,
+    recurring: rules,
+    budgetSettings: { emergency_mode: 'fixed', emergency_value: 0, grocery_budget: 0 },
+    todayYmd: '2027-01-10',
+  });
+  assert.deepEqual(
+    janPlan.variableBills.map((v) => v.rule.id),
+    ['vb-monthly-fut', 'vb-flex-fut'],
+  );
+  assert.deepEqual(
+    janPlan.flexiblePendingItems.map((f) => f.rule.id),
+    ['vb-flex-fut', 'r-flex-inc-fut', 'r-flex-exp-fut'],
+  );
+  assertNear(janPlan.plannedIncome, 10000);
+  assertNear(janPlan.committedEssentials, 5000);
+  assertNear(janPlan.nonEssentialRecurringCommitted, 1500);
+
+  const janProj = projectRecurringForMonth(rules, 2027, 1);
+  assert.equal(janProj.flexibleItems.length, 3);
+  assert.equal(janProj.projectedExpenses.length, 1);
+
+  const janCash = computeCashOnHand({
+    recurringTransactions: rules,
+    selectedYear: 2027,
+    selectedMonth: 1,
+    nowYear: 2027,
+    nowMonth: 1,
+  });
+  assertNear(janCash.thisMonth.unpostedRecurringInflow, 10000);
+  assertNear(janCash.thisMonth.unpostedRecurringOutflow, 6500);
+
+  const janReminders = computeUpcomingBillReminders({
+    recurring: rules,
+    todayYmd: '2027-01-29',
+    leadDays: 2,
+    includeFlexible: true,
+  });
+  assert.deepEqual(
+    janReminders.map((r) => r.ruleId),
+    ['vb-monthly-fut', 'r-flex-exp-fut', 'vb-flex-fut'],
+  );
+});
+
+test('v2.6: orphaned sinking-fund bucket_transfers, direct income, and split sinking portion', () => {
+  const existingFund = {
+    id: 'sf-alive',
+    name: 'Alive Fund',
+    target_amount: 10000,
+    saved_amount: 1000,
+    target_date: '2027-03-01',
+    monthly_override: 2000,
+    is_active: true,
+  };
+
+  const bucketTransfers = [
+    // Orphaned: to_bucket 'sinking' with deleted fund ID
+    {
+      id: 'bt-orphan-to-deleted',
+      transfer_date: '2026-12-10',
+      from_bucket: 'emergency',
+      to_bucket: 'sinking',
+      to_sinking_fund_id: 'sf-deleted',
+      amount: 1500,
+    },
+    // Orphaned: to_bucket 'sinking' with null fund ID
+    {
+      id: 'bt-orphan-to-null',
+      transfer_date: '2026-12-11',
+      from_bucket: 'wants',
+      to_bucket: 'sinking',
+      to_sinking_fund_id: null,
+      amount: 700,
+    },
+    // Orphaned: from_bucket 'sinking' with deleted fund ID
+    {
+      id: 'bt-orphan-from-deleted',
+      transfer_date: '2026-12-12',
+      from_bucket: 'sinking',
+      from_sinking_fund_id: 'sf-deleted',
+      to_bucket: 'emergency',
+      amount: 900,
+    },
+    // Orphaned: from_bucket 'sinking' with null fund ID
+    {
+      id: 'bt-orphan-from-null',
+      transfer_date: '2026-12-13',
+      from_bucket: 'sinking',
+      from_sinking_fund_id: null,
+      to_bucket: 'grocery',
+      amount: 400,
+    },
+    // Valid transfer to alive fund
+    {
+      id: 'bt-valid',
+      transfer_date: '2026-12-14',
+      from_bucket: 'emergency',
+      to_bucket: 'sinking',
+      to_sinking_fund_id: 'sf-alive',
+      amount: 500,
+    },
+  ];
+
+  const monthIncome = [
+    {
+      id: 'inc-budget',
+      wallet_id: 'w1',
+      amount: 30000,
+      description: 'Salary',
+      income_date: '2026-12-01',
+      budget_allocation: 'budget',
+    },
+    // Orphaned direct sinking (deleted fund)
+    {
+      id: 'inc-sinking-deleted',
+      wallet_id: 'w1',
+      amount: 2500,
+      description: 'Bonus to Deleted Fund',
+      income_date: '2026-12-05',
+      budget_allocation: 'sinking',
+      sinking_fund_id: 'sf-deleted',
+    },
+    // Orphaned direct sinking (null fund)
+    {
+      id: 'inc-sinking-null',
+      wallet_id: 'w1',
+      amount: 1200,
+      description: 'Bonus to Null Fund',
+      income_date: '2026-12-06',
+      budget_allocation: 'sinking',
+      sinking_fund_id: null,
+    },
+    // Split with orphaned sinking portion (deleted fund) + valid wants portion
+    {
+      id: 'inc-split-orphan',
+      wallet_id: 'w1',
+      amount: 4000,
+      description: 'Freelance Split',
+      income_date: '2026-12-07',
+      budget_allocation: 'split',
+      allocation_splits: {
+        wants: 1000,
+        sinking: 3000,
+        sinking_fund_id: 'sf-deleted',
+      },
+    },
+    // Valid direct sinking to alive fund
+    {
+      id: 'inc-sinking-valid',
+      wallet_id: 'w1',
+      amount: 800,
+      description: 'Topup Alive Fund',
+      income_date: '2026-12-08',
+      budget_allocation: 'sinking',
+      sinking_fund_id: 'sf-alive',
+    },
+  ];
+
+  const plan = computeBudgetPlan({
+    year: 2026,
+    month: 12,
+    monthIncome,
+    allIncome: monthIncome,
+    sinkingFunds: [existingFund],
+    bucketTransfers,
+    budgetSettings: {
+      emergency_mode: 'fixed',
+      emergency_value: 1000,
+      emergency_current_balance: 5000,
+      grocery_budget: 0,
+    },
+    todayYmd: '2026-12-15',
+  });
+
+  // Orphaned transfers must be completely skipped:
+  // - EF transfer net = -500 (from bt-valid only; bt-orphan-to-deleted -1500 & bt-orphan-from-deleted +900 ignored)
+  assertNear(plan.allTimeEfNetTransfer, -500);
+  assertNear(plan.settledEmergencyBalance, 4500);
+  assertNear(plan.monthWantsTransferNet, 0);
+  assertNear(plan.monthGroceryTransferNet, 0);
+  assert.deepEqual(
+    plan.monthBucketTransfers.map((t) => t.id),
+    ['bt-valid'],
+  );
+
+  // Alive fund gets 500 transfer + 800 direct = 1300 added -> 2300 effectiveSaved
+  assertNear(plan.sinkingFundContributions[0].transferNet, 500);
+  assertNear(plan.sinkingFundContributions[0].directAdded, 800);
+  assertNear(plan.sinkingFundContributions[0].effectiveSaved, 2300);
+
+  // Orphaned direct sinking (2500 + 1200) and orphaned split sinking (3000) -> otherCashTotal = 6700
+  assertNear(plan.otherCashTotal, 6700);
+  assert.deepEqual(
+    plan.otherCashItems.map((i) => `${i.id}:${i.amount}`),
+    ['inc-sinking-deleted:2500', 'inc-sinking-null:1200', 'inc-split-orphan:3000'],
+  );
+
+  // Only valid direct sinking (800) counts in monthDirectSinkingIncome; split wants (1000) still routes to wants
+  assertNear(plan.monthDirectSinkingIncome, 800);
+  assertNear(plan.extraWantsIncome, 1000);
+  assert.deepEqual(
+    plan.extraAllocationItems.map((i) => `${i.id}:${i.target}:${i.amount}`),
+    ['inc-split-orphan:wants:1000', 'inc-sinking-valid:sinking:800'],
+  );
+
+  // Scorecard saved excludes orphaned sinking amounts:
+  // emergencyAllocation (1000) + sinkingFundMonthly (2000) + monthDirectSinkingIncome (800) = 3800
+  const closeout = computeMonthCloseoutSummary({
+    plan,
+    bucketTransfers,
+    todayYmd: '2026-12-15',
+  });
+  assertNear(closeout.scorecard.saved, 3800);
 });

@@ -44,6 +44,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -99,8 +100,16 @@ fun MonthCloseoutSheet(
 
     val activeFunds = remember(sinkingFunds) { sinkingFunds.filter { it.isActive } }
     var sweepTargetBucket by remember { mutableStateOf(FinanceMath.BUCKET_EMERGENCY) }
-    var sweepSinkingFundId by remember(activeFunds) {
-        mutableStateOf(activeFunds.firstOrNull()?.id)
+    var sweepSinkingFundId by remember { mutableStateOf(activeFunds.firstOrNull()?.id) }
+
+    LaunchedEffect(activeFunds) {
+        val activeIds = activeFunds.mapTo(mutableSetOf()) { it.id }
+        if (sweepSinkingFundId == null || sweepSinkingFundId !in activeIds) {
+            sweepSinkingFundId = activeFunds.firstOrNull()?.id
+        }
+        if (sweepTargetBucket == FinanceMath.BUCKET_SINKING && activeFunds.isEmpty()) {
+            sweepTargetBucket = FinanceMath.BUCKET_EMERGENCY
+        }
     }
 
     val ymLabel = remember(summary.year, summary.month) {
@@ -505,7 +514,8 @@ fun MonthCloseoutSheet(
                                 color = ObsidianColors.TextMuted
                             )
                         } else {
-                            val canSweepSinking = sweepTargetBucket != FinanceMath.BUCKET_SINKING || !sweepSinkingFundId.isNullOrBlank()
+                            val canSweepSinking = sweepTargetBucket != FinanceMath.BUCKET_SINKING ||
+                                (!sweepSinkingFundId.isNullOrBlank() && activeFunds.any { it.id == sweepSinkingFundId })
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 sweepItems.forEach { (bucketKey, title, amount) ->
                                     Row(

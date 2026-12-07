@@ -69,6 +69,7 @@ export default function MonthCloseoutModal({
       setStep(1);
       setBusyKey(null);
       setErrorMsg('');
+      setSweepTargets({});
     }
   }, [isOpen]);
 
@@ -165,7 +166,16 @@ export default function MonthCloseoutModal({
     if (res?.error) setErrorMsg(res.error);
   };
 
-  const getTargetChoice = (bucketKey) => sweepTargets[bucketKey] || 'emergency';
+  const getTargetChoice = (bucketKey) => {
+    const choice = sweepTargets[bucketKey] || 'emergency';
+    if (choice.startsWith('sinking:')) {
+      const fundId = choice.slice('sinking:'.length);
+      if (!sinkingFundList.some((f) => f.id === fundId)) {
+        return 'emergency';
+      }
+    }
+    return choice;
+  };
 
   const handleSweepRow = async (row) => {
     if (!onAddBucketTransfer || row.amount <= 0) return;
