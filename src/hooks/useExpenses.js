@@ -9,6 +9,7 @@ import {
   resolveExpenseClass,
   V2_3_MIGRATION_REQUIRED_ERROR,
   V2_5_MIGRATION_REQUIRED_ERROR,
+  V2_7_MIGRATION_REQUIRED_ERROR,
 } from '../utils/budgetMath';
 import { fetchAllPages } from '../utils/supabasePagination';
 
@@ -29,11 +30,21 @@ function normalizeExpenseRow(row) {
     expense_class: resolvedClass,
     variable_bill_id: row.variable_bill_id ?? null,
     use_emergency_fund: Boolean(row.use_emergency_fund),
+    sinking_fund_id: row.sinking_fund_id ?? null,
     installment_group_id: row.installment_group_id ?? null,
     installment_index: row.installment_index ?? null,
     installment_total: row.installment_total ?? null,
     client_request_id: row.client_request_id ?? null,
   };
+}
+
+function hasV27ExpenseFields(payload) {
+  return Boolean(payload && 'sinking_fund_id' in payload);
+}
+
+function stripV27ExpenseFields(payload) {
+  const { sinking_fund_id: _sf, ...rest } = payload;
+  return rest;
 }
 
 function hasV25ExpenseFields(payload) {
@@ -53,7 +64,7 @@ function stripV25ExpenseFields(payload) {
     installment_total: _it,
     client_request_id: _cr,
     ...rest
-  } = payload;
+  } = stripV27ExpenseFields(payload);
   return rest;
 }
 
@@ -70,6 +81,66 @@ function stripV2ExpenseFields(payload) {
     ...legacy
   } = stripV25ExpenseFields(payload);
   return legacy;
+}
+
+function buildExpenseInsertPayload(exp, userId) {
+  const useEmergencyFund = Boolean(exp.use_emergency_fund);
+  const sinkingFundId = useEmergencyFund ? null : exp.sinking_fund_id || null;
+  const isSinking = Boolean(sinkingFundId);
+  const expenseClass =
+    !useEmergencyFund && !isSinking && isLinkedRecurringExpense(exp)
+      ? resolveExpenseClass(exp.expense_class, exp.categories?.name)
+      : 'non_essential';
+  return {
+    ...exp,
+    expense_class: expenseClass,
+    use_emergency_fund: useEmergencyFund,
+    sinking_fund_id: sinkingFundId,
+    ...(useEmergencyFund || isSinking ? { variable_bill_id: null } : {}),
+    user_id: userId,
+    expense_date: exp.expense_date || format(new Date(), 'yyyy-MM-dd'),
+  };
+}
+
+async function runExpenseWriteWithFallback(payloadOrArray, execFn) {
+  const items = Array.isArray(payloadOrArray) ? payloadOrArray : [payloadOrArray];
+  const mapPayload = (fn) =>
+    Array.isArray(payloadOrArray) ? payloadOrArray.map(fn) : fn(payloadOrArray);
+
+  let current = payloadOrArray;
+  let res = await execFn(current);
+
+  if (res.error && isSchemaMissingError(res.error) && items.some(hasV27ExpenseFields)) {
+    if (items.some((p) => p.sinking_fund_id)) {
+      throw new Error(V2_7_MIGRATION_REQUIRED_ERROR);
+    }
+    current = mapPayload(stripV27ExpenseFields);
+    res = await execFn(current);
+  }
+
+  if (res.error && isSchemaMissingError(res.error) && items.some(hasV25ExpenseFields)) {
+    current = mapPayload(stripV25ExpenseFields);
+    res = await execFn(current);
+  }
+
+  if (res.error && isSchemaMissingError(res.error)) {
+    if (items.some((p) => p.use_emergency_fund === true)) {
+      throw new Error(V2_3_MIGRATION_REQUIRED_ERROR);
+    }
+    if (items.some((p) => 'use_emergency_fund' in p)) {
+      current = mapPayload(stripEmergencyFundField);
+      res = await execFn(current);
+    }
+    if (res.error && isSchemaMissingError(res.error)) {
+      if (items.some((p) => p.variable_bill_id)) {
+        throw new Error(MIGRATION_REQUIRED_ERROR);
+      }
+      current = mapPayload(stripV2ExpenseFields);
+      res = await execFn(current);
+    }
+  }
+
+  return res;
 }
 
 export const useExpenses = (month, year) => {
@@ -157,60 +228,10 @@ export const useExpenses = (month, year) => {
     setLoading(true);
     setError(null);
     try {
-      const useEmergencyFund = Boolean(expense.use_emergency_fund);
-      const expenseClass =
-        !useEmergencyFund && isLinkedRecurringExpense(expense)
-          ? resolveExpenseClass(expense.expense_class, expense.categories?.name)
-          : 'non_essential';
-      const payload = {
-        ...expense,
-        expense_class: expenseClass,
-        use_emergency_fund: useEmergencyFund,
-        ...(useEmergencyFund ? { variable_bill_id: null } : {}),
-        user_id: user.id,
-        expense_date: expense.expense_date || format(new Date(), 'yyyy-MM-dd'),
-      };
-      let { data: newExp, error: err } = await supabase
-        .from('expenses')
-        .insert([payload])
-        .select(EXPENSE_SELECT)
-        .single();
-
-      if (err && isSchemaMissingError(err) && hasV25ExpenseFields(payload)) {
-        const retryWithoutV25 = await supabase
-          .from('expenses')
-          .insert([stripV25ExpenseFields(payload)])
-          .select(EXPENSE_SELECT)
-          .single();
-        newExp = retryWithoutV25.data;
-        err = retryWithoutV25.error;
-      }
-
-      if (err && isSchemaMissingError(err)) {
-        if (payload.use_emergency_fund) {
-          throw new Error(V2_3_MIGRATION_REQUIRED_ERROR);
-        }
-        const retryWithoutEf = await supabase
-          .from('expenses')
-          .insert([stripEmergencyFundField(payload)])
-          .select(EXPENSE_SELECT)
-          .single();
-        newExp = retryWithoutEf.data;
-        err = retryWithoutEf.error;
-
-        if (err && isSchemaMissingError(err)) {
-          if (payload.variable_bill_id) {
-            throw new Error(MIGRATION_REQUIRED_ERROR);
-          }
-          const retry = await supabase
-            .from('expenses')
-            .insert([stripV2ExpenseFields(payload)])
-            .select(EXPENSE_SELECT)
-            .single();
-          newExp = retry.data;
-          err = retry.error;
-        }
-      }
+      const payload = buildExpenseInsertPayload(expense, user.id);
+      const { data: newExp, error: err } = await runExpenseWriteWithFallback(payload, (p) =>
+        supabase.from('expenses').insert([p]).select(EXPENSE_SELECT).single(),
+      );
 
       if (err) throw err;
       const normalized = normalizeExpenseRow(newExp);
@@ -229,58 +250,10 @@ export const useExpenses = (month, year) => {
     setLoading(true);
     setError(null);
     try {
-      const payloads = expensesArray.map((exp) => {
-        const useEmergencyFund = Boolean(exp.use_emergency_fund);
-        return {
-          ...exp,
-          expense_class:
-            !useEmergencyFund && isLinkedRecurringExpense(exp)
-              ? resolveExpenseClass(exp.expense_class, exp.categories?.name)
-              : 'non_essential',
-          use_emergency_fund: useEmergencyFund,
-          ...(useEmergencyFund ? { variable_bill_id: null } : {}),
-          user_id: user.id,
-          expense_date: exp.expense_date || format(new Date(), 'yyyy-MM-dd'),
-        };
-      });
-
-      let { data: newExps, error: err } = await supabase
-        .from('expenses')
-        .insert(payloads)
-        .select(EXPENSE_SELECT);
-
-      if (err && isSchemaMissingError(err) && payloads.some(hasV25ExpenseFields)) {
-        const retryWithoutV25 = await supabase
-          .from('expenses')
-          .insert(payloads.map(stripV25ExpenseFields))
-          .select(EXPENSE_SELECT);
-        newExps = retryWithoutV25.data;
-        err = retryWithoutV25.error;
-      }
-
-      if (err && isSchemaMissingError(err)) {
-        if (payloads.some((p) => p.use_emergency_fund)) {
-          throw new Error(V2_3_MIGRATION_REQUIRED_ERROR);
-        }
-        const retryWithoutEf = await supabase
-          .from('expenses')
-          .insert(payloads.map(stripEmergencyFundField))
-          .select(EXPENSE_SELECT);
-        newExps = retryWithoutEf.data;
-        err = retryWithoutEf.error;
-
-        if (err && isSchemaMissingError(err)) {
-          if (payloads.some((p) => p.variable_bill_id)) {
-            throw new Error(MIGRATION_REQUIRED_ERROR);
-          }
-          const retry = await supabase
-            .from('expenses')
-            .insert(payloads.map(stripV2ExpenseFields))
-            .select(EXPENSE_SELECT);
-          newExps = retry.data;
-          err = retry.error;
-        }
-      }
+      const payloads = expensesArray.map((exp) => buildExpenseInsertPayload(exp, user.id));
+      const { data: newExps, error: err } = await runExpenseWriteWithFallback(payloads, (ps) =>
+        supabase.from('expenses').insert(ps).select(EXPENSE_SELECT),
+      );
 
       if (err) throw err;
       const normalized = (newExps || []).map(normalizeExpenseRow);
@@ -305,72 +278,51 @@ export const useExpenses = (month, year) => {
         updates.use_emergency_fund !== undefined
           ? Boolean(updates.use_emergency_fund)
           : undefined;
-      const effectiveUseEf =
+      const nextSinkingFundId =
+        updates.sinking_fund_id !== undefined ? updates.sinking_fund_id || null : undefined;
+
+      let effectiveUseEf =
         nextUseEf !== undefined ? nextUseEf : Boolean(mergedCheck.use_emergency_fund);
+      let effectiveSinkingId =
+        nextSinkingFundId !== undefined
+          ? nextSinkingFundId
+          : mergedCheck.sinking_fund_id || null;
+
+      const exclusivityUpdates = {};
+      if (nextUseEf === true) {
+        effectiveSinkingId = null;
+        exclusivityUpdates.sinking_fund_id = null;
+        exclusivityUpdates.variable_bill_id = null;
+      } else if (nextSinkingFundId) {
+        effectiveUseEf = false;
+        exclusivityUpdates.use_emergency_fund = false;
+        exclusivityUpdates.variable_bill_id = null;
+      }
+
       const cleanUpdates = {
         ...updates,
         ...(nextUseEf !== undefined ? { use_emergency_fund: nextUseEf } : {}),
-        ...(nextUseEf === true ? { variable_bill_id: null } : {}),
+        ...(nextSinkingFundId !== undefined ? { sinking_fund_id: nextSinkingFundId } : {}),
+        ...exclusivityUpdates,
         ...(updates.expense_class !== undefined
           ? {
               expense_class:
-                !effectiveUseEf && isLinkedRecurringExpense(mergedCheck)
+                !effectiveUseEf && !effectiveSinkingId && isLinkedRecurringExpense(mergedCheck)
                   ? resolveExpenseClass(updates.expense_class, mergedCheck.categories?.name)
                   : 'non_essential',
             }
           : {}),
       };
 
-      let { data: updated, error: err } = await supabase
-        .from('expenses')
-        .update(cleanUpdates)
-        .eq('id', id)
-        .eq('user_id', user.id)
-        .select(EXPENSE_SELECT)
-        .single();
-
-      if (err && isSchemaMissingError(err) && hasV25ExpenseFields(cleanUpdates)) {
-        const retryWithoutV25 = await supabase
+      const { data: updated, error: err } = await runExpenseWriteWithFallback(cleanUpdates, (u) =>
+        supabase
           .from('expenses')
-          .update(stripV25ExpenseFields(cleanUpdates))
+          .update(u)
           .eq('id', id)
           .eq('user_id', user.id)
           .select(EXPENSE_SELECT)
-          .single();
-        updated = retryWithoutV25.data;
-        err = retryWithoutV25.error;
-      }
-
-      if (err && isSchemaMissingError(err)) {
-        if (cleanUpdates.use_emergency_fund === true) {
-          throw new Error(V2_3_MIGRATION_REQUIRED_ERROR);
-        }
-        if ('use_emergency_fund' in cleanUpdates) {
-          const retryWithoutEf = await supabase
-            .from('expenses')
-            .update(stripEmergencyFundField(cleanUpdates))
-            .eq('id', id)
-            .eq('user_id', user.id)
-            .select(EXPENSE_SELECT)
-            .single();
-          updated = retryWithoutEf.data;
-          err = retryWithoutEf.error;
-        }
-        if (err && isSchemaMissingError(err)) {
-          if (cleanUpdates.variable_bill_id) {
-            throw new Error(MIGRATION_REQUIRED_ERROR);
-          }
-          const retry = await supabase
-            .from('expenses')
-            .update(stripV2ExpenseFields(cleanUpdates))
-            .eq('id', id)
-            .eq('user_id', user.id)
-            .select(EXPENSE_SELECT)
-            .single();
-          updated = retry.data;
-          err = retry.error;
-        }
-      }
+          .single(),
+      );
 
       if (err) throw err;
       const normalized = normalizeExpenseRow(updated);

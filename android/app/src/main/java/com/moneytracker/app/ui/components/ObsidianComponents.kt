@@ -42,6 +42,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -814,12 +816,28 @@ fun QuickDatePills(
 fun AiExportSheet(
     periodLabel: String,
     markdown: String,
+    sectionCount: Int = 0,
+    lineCount: Int = 0,
+    recordCount: Int = 0,
+    includeAllTimeHistory: Boolean = true,
+    onToggleIncludeAllTime: ((Boolean) -> Unit)? = null,
     onDismiss: () -> Unit,
     onCopied: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
+
+    val resolvedLines = remember(markdown, lineCount) {
+        if (lineCount > 0) lineCount else markdown.lines().size
+    }
+    val resolvedSections = remember(markdown, sectionCount) {
+        if (sectionCount > 0) sectionCount else markdown.lines().count { it.startsWith("## ") }
+    }
+    val sizeLabel = remember(markdown) {
+        val len = markdown.length
+        if (len < 1024) "$len B" else String.format(Locale.US, "%.1f KB", len / 1024.0)
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -841,10 +859,58 @@ fun AiExportSheet(
                 color = ObsidianColors.TextPrimary
             )
             Text(
-                text = "Copy the complete Markdown financial snapshot straight into Gemini or share as a report.",
+                text = "Complete Dashboard, recurring, statements, installments & ledger report for any AI (ChatGPT, Claude, Gemini).",
                 style = MaterialTheme.typography.bodySmall,
                 color = ObsidianColors.TextSecondary
             )
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = ObsidianColors.ObsidianCanvas,
+                border = BorderStroke(1.dp, ObsidianColors.Hairline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "$resolvedSections sections · $resolvedLines lines · $sizeLabel${if (recordCount > 0) " · $recordCount tx" else ""}",
+                        style = MonoStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                        color = ObsidianColors.EmeraldPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (onToggleIncludeAllTime != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Include all-time transaction history",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ObsidianColors.TextSecondary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(
+                        checked = includeAllTimeHistory,
+                        onCheckedChange = onToggleIncludeAllTime,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = ObsidianColors.TextOnAccent,
+                            checkedTrackColor = ObsidianColors.EmeraldPrimary,
+                            uncheckedThumbColor = ObsidianColors.TextSecondary,
+                            uncheckedTrackColor = ObsidianColors.JadeSurface
+                        )
+                    )
+                }
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -875,7 +941,7 @@ fun AiExportSheet(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "Copy for Gemini",
+                            text = "Copy for AI",
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                             color = ObsidianColors.TextOnAccent,
                             maxLines = 1

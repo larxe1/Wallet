@@ -31,6 +31,7 @@ import { formatCurrency, formatDate, parseLocalDate } from '../utils/format';
 import {
   computeBudgetPlan,
   computeNextRecurringDate as computeNextRecurringYmd,
+  isRecurringEndedForMonth,
   isRecurringStartedForMonth,
   resolveRecurringExpenseClass,
   todayLocalYmd,
@@ -367,17 +368,20 @@ const Dashboard = () => {
     const withNext = activeItems
       .map((item) => {
         const nextYmd = computeNextRecurringYmd(item, todayYmd);
+        if (!nextYmd) return null;
         return {
           ...item,
           nextDate: parseLocalDate(nextYmd),
         };
       })
+      .filter(Boolean)
       .sort((a, b) => a.nextDate.getTime() - b.nextDate.getTime());
 
     let essentialMonthly = 0;
     let wantsMonthly = 0;
     activeItems.forEach((item) => {
       if (!isRecurringStartedForMonth(item, nowYear, nowMonth)) return;
+      if (isRecurringEndedForMonth(item, nowYear, nowMonth)) return;
       if (String(item.type || 'expense').toLowerCase() === 'income') return;
       const amt = Number(item.amount) || 0;
       const freq = String(item.frequency_type || 'monthly').toLowerCase();
@@ -1573,6 +1577,10 @@ const Dashboard = () => {
         <BudgetPlanPanel
           plan={budgetPlan}
           budgetSettings={budgetSettings}
+          sinkingFunds={sinkingFunds}
+          recurring={recurring}
+          allIncome={dashboardData?.allIncome || income}
+          allExpenses={dashboardData?.allExpenses || expenses}
           bucketTransfers={bucketTransfers}
           schemaMigrationRequired={schemaMigrationRequired}
           isPrivacyMode={isPrivacyMode}
@@ -1625,6 +1633,7 @@ const Dashboard = () => {
         categories={categories}
         paymentMethods={paymentMethods}
         variableBills={variableBills}
+        sinkingFunds={sinkingFunds}
         defaultDate={defaultQuickDate}
         utilitiesBudgetActive={Boolean(
           budgetPlan?.utilitiesBudgetActive || Number(budgetSettings?.utilities_budget) > 0,

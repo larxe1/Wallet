@@ -1,6 +1,7 @@
 package com.moneytracker.app
 
 import com.moneytracker.app.data.model.BucketTransfer
+import com.moneytracker.app.data.model.BudgetBreakdownItem
 import com.moneytracker.app.data.model.BudgetPlanSummary
 import com.moneytracker.app.data.model.BudgetSettings
 import com.moneytracker.app.data.model.CashOnHandPeriod
@@ -8,25 +9,31 @@ import com.moneytracker.app.data.model.CashOnHandSummary
 import com.moneytracker.app.data.model.Category
 import com.moneytracker.app.data.model.CategorySummaryRef
 import com.moneytracker.app.data.model.EmergencyFundSpentItem
+import com.moneytracker.app.data.model.EmergencySourceItem
 import com.moneytracker.app.data.model.Expense
 import com.moneytracker.app.data.model.ExtraAllocationItem
 import com.moneytracker.app.data.model.Income
 import com.moneytracker.app.data.model.IncomeAllocationSplits
 import com.moneytracker.app.data.model.OtherCashItem
+import com.moneytracker.app.data.model.PaymentMethod
 import com.moneytracker.app.data.model.PriorMonthAutoSweep
 import com.moneytracker.app.data.model.RecurringTransaction
 import com.moneytracker.app.data.model.SinkingFund
 import com.moneytracker.app.data.model.SinkingFundContribution
 import com.moneytracker.app.data.model.VariableBillStatus
+import com.moneytracker.app.data.model.Wallet
 import com.moneytracker.app.data.model.WantsCategoryItem
+import com.moneytracker.app.data.model.WantsTodayItem
 import com.moneytracker.app.domain.AiFinanceExport
+import com.moneytracker.app.domain.FinanceMath
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AiFinanceExportTest {
 
     @Test
-    fun buildMarkdownReport_containsAllTenSectionsRunwayBucketsAndWindfallDetails() {
+    fun buildMarkdownReport_containsAllFifteenSectionsRunwayBucketsAndWindfallDetails() {
         val categories = listOf(
             Category(id = "cat-rent", name = "Rent"),
             Category(id = "cat-groc", name = "Grocery"),
@@ -307,25 +314,31 @@ class AiFinanceExportTest {
             categories = categories
         )
 
-        assertTrue(md.contains("# Wallet Watch — AI Financial Snapshot (December 2026)"))
-        assertTrue(md.contains("## 1. Cash on Hand Summary"))
-        assertTrue(md.contains("## 2. Monthly Budget Waterfall"))
-        assertTrue(md.contains("## 3. Extra, Windfall & Unassigned Income"))
-        assertTrue(md.contains("## 4. Emergency Fund Health & Runway"))
-        assertTrue(md.contains("## 5. Category Spending Breakdown & Bucket Mapping"))
-        assertTrue(md.contains("## 6. Recurring Commitments & Variable Bills"))
-        assertTrue(md.contains("## 7. Sinking Funds"))
-        assertTrue(md.contains("## 8. Month Transactions Ledger"))
-        assertTrue(md.contains("## Suggested Prompt for Gemini"))
+        assertTrue(md.contains("# Wallet Watch — Complete AI Financial Report (December 2026)"))
+        assertTrue(md.contains("## 1. Dashboard Overview & Key Performance Indicators"))
+        assertTrue(md.contains("## 2. Cash on Hand Summary"))
+        assertTrue(md.contains("## 3. Monthly Budget Waterfall & Wants Pacing"))
+        assertTrue(md.contains("## 4. Month-End Closeout Scorecard & Readiness"))
+        assertTrue(md.contains("## 5. Extra, Windfall & Unassigned Income"))
+        assertTrue(md.contains("## 6. Emergency Fund Health, Source Attribution & Runway"))
+        assertTrue(md.contains("## 7. Category & Payment Method Spending Analysis"))
+        assertTrue(md.contains("## 8. Recurring Income, Recurring Expenses & Variable Bills"))
+        assertTrue(md.contains("## 9. Credit Card Billing Cycles & Statements"))
+        assertTrue(md.contains("## 10. Installment Plans Tracker"))
+        assertTrue(md.contains("## 11. Sinking Funds (Active & Paused)"))
+        assertTrue(md.contains("## 12. Upcoming Bills & Statement Due Reminders (Next 14 Days)"))
+        assertTrue(md.contains("## 13. Selected Month Complete Transactions Ledger"))
+        assertTrue(md.contains("## 14. Full Historical Transactions Archive (Other Months)"))
+        assertTrue(md.contains("## Suggested Analysis Prompt for AI"))
 
         assertTrue(md.contains("₱24,000.00"))
         assertTrue(md.contains("4.2 months"))
         assertTrue(md.contains("66.7% funded"))
         assertTrue(md.contains("Urgent Dental Checkup"))
 
-        assertTrue(md.contains("| Healthcare | ₱2,000.00 | 7.8% | 1 | Emergency Fund |"))
-        assertTrue(md.contains("| Grocery | ₱4,500.00 | 17.6% | 1 | Grocery Budget |"))
-        assertTrue(md.contains("| Restaurant | ₱3,800.00 | 14.9% | 1 | Wants |"))
+        assertTrue(md.contains("| Healthcare | ₱2,000.00 | 7.8% | 1 | ₱2,000.00 | ₱0.00 | Emergency Fund |"))
+        assertTrue(md.contains("| Grocery | ₱4,500.00 | 17.6% | 1 | ₱4,500.00 | ₱0.00 | Grocery Budget |"))
+        assertTrue(md.contains("| Restaurant | ₱3,800.00 | 14.9% | 1 | ₱3,800.00 | ₱0.00 | Wants |"))
         assertTrue(md.contains("### Categories Inside Wants"))
         assertTrue(md.contains("| Restaurant | 2 | ₱3,800.00 | 100.0% |"))
         assertTrue(md.contains("Custom Split (Wants ₱2,000.00, Grocery ₱1,000.00, EF ₱1,000.00)"))
@@ -350,14 +363,14 @@ class AiFinanceExportTest {
             categories = emptyList()
         )
 
-        assertTrue(emptyMd.contains("# Wallet Watch — AI Financial Snapshot (Selected Period)"))
+        assertTrue(emptyMd.contains("# Wallet Watch — Complete AI Financial Report (Selected Period)"))
         assertTrue(emptyMd.contains("-₱500.25"))
         assertTrue(emptyMd.contains("N/A (₱0.00 monthly essential burn)"))
         assertTrue(emptyMd.contains("No extra, windfall, or unassigned income recorded for this month."))
         assertTrue(emptyMd.contains("No expenses recorded for this month."))
-        assertTrue(emptyMd.contains("No active recurring commitments."))
-        assertTrue(emptyMd.contains("No active sinking funds."))
-        assertTrue(emptyMd.contains("## Suggested Prompt for Gemini"))
+        assertTrue(emptyMd.contains("No active recurring expense rules."))
+        assertTrue(emptyMd.contains("No sinking funds configured."))
+        assertTrue(emptyMd.contains("## Suggested Analysis Prompt for AI"))
     }
 
     @Test
@@ -442,14 +455,328 @@ class AiFinanceExportTest {
             )
         )
 
-        assertTrue(md.contains("Base Utilities / Bills Budget Cap"))
-        assertTrue(md.contains("Utilities / Bills Budget Cap"))
+        assertTrue(md.contains("Base Utilities Budget Cap"))
+        assertTrue(md.contains("Utilities Budget Cap"))
         assertTrue(md.contains("Settled EF Balance"))
         assertTrue(md.contains("₱51,000.00"))
-        assertTrue(md.contains("Projected EF Balance (After Monthly Plan)"))
+        assertTrue(md.contains("Projected EF Balance"))
         assertTrue(md.contains("₱53,700.00"))
         assertTrue(md.contains("### Bucket Transfers (This Month)"))
         assertTrue(md.contains("Cover fiber bill"))
-        assertTrue(md.contains("| Utilities | ₱2,800.00 | 100.0% | 1 | Utilities Budget |"))
+        assertTrue(md.contains("| Utilities | ₱2,800.00 | 100.0% | 1 | ₱2,800.00 | ₱0.00 | Utilities Budget |"))
+    }
+
+    @Test
+    fun buildMarkdownReport_includesDashboardTrendsRecurringPausedStatementsInstallmentsAndHistory() {
+        val wallets = listOf(Wallet(id = "w-main", name = "Main Wallet"))
+        val categories = listOf(
+            Category(id = "cat-rent", name = "Rent"),
+            Category(id = "cat-sub", name = "Subscription"),
+            Category(id = "cat-rest", name = "Restaurant"),
+            Category(id = "cat-tech", name = "Technology")
+        )
+        val paymentMethods = listOf(
+            PaymentMethod(
+                id = "pm-rcbc",
+                type = "credit",
+                label = "Credit • RCBC Visa 1234",
+                statementCutoffDay = 8,
+                dueDaysAfterCutoff = 25
+            ),
+            PaymentMethod(id = "pm-cash", type = "cash", label = "GCash")
+        )
+        val recurring = listOf(
+            RecurringTransaction(
+                id = "rec-sal",
+                type = "income",
+                amount = 60000.0,
+                description = "Monthly Payroll",
+                walletId = "w-main",
+                frequencyType = "monthly",
+                dayOfMonth = 15,
+                lastPostedDate = "2027-02-15",
+                isActive = true
+            ),
+            RecurringTransaction(
+                id = "rec-rent",
+                type = "expense",
+                amount = 15000.0,
+                description = "Condo Rent",
+                walletId = "w-main",
+                categoryId = "cat-rent",
+                paymentMethodId = "pm-cash",
+                frequencyType = "monthly",
+                dayOfMonth = 5,
+                expenseClass = "essential",
+                lastPostedDate = "2027-02-05",
+                isActive = true
+            ),
+            RecurringTransaction(
+                id = "rec-netflix",
+                type = "expense",
+                amount = 549.0,
+                description = "Netflix UHD",
+                walletId = "w-main",
+                categoryId = "cat-sub",
+                paymentMethodId = "pm-rcbc",
+                frequencyType = "monthly",
+                dayOfMonth = 22,
+                expenseClass = "non_essential",
+                isActive = true
+            ),
+            RecurringTransaction(
+                id = "rec-domain",
+                type = "expense",
+                amount = 1200.0,
+                description = "Domain Renewal",
+                walletId = "w-main",
+                categoryId = "cat-tech",
+                paymentMethodId = "pm-rcbc",
+                frequencyType = "annual",
+                startDate = "2026-12-10",
+                expenseClass = "non_essential",
+                isActive = true
+            ),
+            RecurringTransaction(
+                id = "rec-gym",
+                type = "expense",
+                amount = 2000.0,
+                description = "Old Gym Membership",
+                walletId = "w-main",
+                categoryId = "cat-sub",
+                frequencyType = "monthly",
+                dayOfMonth = 10,
+                expenseClass = "non_essential",
+                isActive = false
+            ),
+            RecurringTransaction(
+                id = "rec-water",
+                type = "expense",
+                amount = 600.0,
+                description = "Maynilad Water",
+                walletId = "w-main",
+                categoryId = "cat-sub",
+                frequencyType = "flexible_monthly",
+                expenseClass = "essential",
+                isActive = true
+            )
+        )
+
+        val monthIncome = listOf(
+            Income(
+                id = "inc-feb",
+                walletId = "w-main",
+                amount = 60000.0,
+                description = "Monthly Payroll",
+                incomeDate = "2027-02-15",
+                recurringId = "rec-sal",
+                budgetAllocation = "budget"
+            )
+        )
+        val monthExpenses = listOf(
+            Expense(
+                id = "exp-feb-rent",
+                walletId = "w-main",
+                categoryId = "cat-rent",
+                paymentMethodId = "pm-cash",
+                amount = 15000.0,
+                description = "Condo Rent",
+                expenseDate = "2027-02-05",
+                isRecurring = true,
+                recurringId = "rec-rent",
+                expenseClass = "essential"
+            ),
+            Expense(
+                id = "exp-feb-dine",
+                walletId = "w-main",
+                categoryId = "cat-rest",
+                paymentMethodId = "pm-rcbc",
+                amount = 2400.0,
+                description = "Team Dinner",
+                expenseDate = "2027-02-10"
+            ),
+            Expense(
+                id = "exp-feb-inst-2",
+                walletId = "w-main",
+                categoryId = "cat-tech",
+                paymentMethodId = "pm-rcbc",
+                amount = 3000.0,
+                description = "Monitor (Installment 2/3)",
+                expenseDate = "2027-02-02",
+                installmentGroupId = "grp-mon",
+                installmentIndex = 2,
+                installmentTotal = 3
+            )
+        )
+        val allIncome = listOf(
+            Income(
+                id = "inc-jan",
+                walletId = "w-main",
+                amount = 60000.0,
+                description = "Monthly Payroll Jan",
+                incomeDate = "2027-01-15",
+                budgetAllocation = "budget"
+            )
+        ) + monthIncome
+        val allExpenses = listOf(
+            Expense(
+                id = "exp-jan-dine",
+                walletId = "w-main",
+                categoryId = "cat-rest",
+                paymentMethodId = "pm-rcbc",
+                amount = 3000.0,
+                description = "Jan Bistro",
+                expenseDate = "2027-01-12"
+            ),
+            Expense(
+                id = "exp-jan-inst-1",
+                walletId = "w-main",
+                categoryId = "cat-tech",
+                paymentMethodId = "pm-rcbc",
+                amount = 3000.0,
+                description = "Monitor (Installment 1/3)",
+                expenseDate = "2027-01-02",
+                installmentGroupId = "grp-mon",
+                installmentIndex = 1,
+                installmentTotal = 3
+            )
+        ) + monthExpenses + listOf(
+            Expense(
+                id = "exp-mar-inst-3",
+                walletId = "w-main",
+                categoryId = "cat-tech",
+                paymentMethodId = "pm-rcbc",
+                amount = 3000.0,
+                description = "Monitor (Installment 3/3)",
+                expenseDate = "2027-03-02",
+                installmentGroupId = "grp-mon",
+                installmentIndex = 3,
+                installmentTotal = 3
+            )
+        )
+
+        val settings = BudgetSettings(groceryBudget = 8000.0, emergencyMode = "percent", emergencyValue = 20.0)
+        val plan = BudgetPlanSummary(
+            year = 2027,
+            month = 2,
+            plannedIncome = 60000.0,
+            postedIncome = 60000.0,
+            unpostedRecurringIncome = 0.0,
+            committedEssentials = 15600.0,
+            essentialRecurringUnposted = 600.0,
+            essentialVariableBillsReserved = 0.0,
+            postedEssentialExpenses = 15000.0,
+            sinkingFundMonthly = 0.0,
+            sinkingFundContributions = emptyList(),
+            moneyLeftToAllocate = 36400.0,
+            baseEmergencyAllocation = 7280.0,
+            emergencyAllocation = 7280.0,
+            wantsAllowance = 29120.0,
+            nonEssentialRecurringCommitted = 549.0,
+            postedNonEssentialExpenses = 5400.0,
+            wantsCommittedAndSpent = 5949.0,
+            wantsLeftMonth = 23171.0,
+            remainingDaysInMonth = 19,
+            wantsPerDay = 1219.53,
+            wantsPerWeek = 8536.71,
+            todaySafeBudget = 1300.0,
+            wantsSpentToday = 2400.0,
+            todayWantsRemaining = -1100.0,
+            isOverToday = true,
+            wantsTodayItems = listOf(WantsTodayItem("Team Dinner", 2400.0, "Restaurant", "2027-02-10")),
+            weekSafeBudget = 8500.0,
+            wantsSpentThisWeek = 2400.0,
+            wantsLeftThisWeek = 6100.0,
+            weekStartYmd = "2027-02-08",
+            weekEndYmd = "2027-02-14",
+            incomeBreakdown = listOf(BudgetBreakdownItem("Monthly Payroll", 60000.0, "posted")),
+            essentialBreakdown = listOf(BudgetBreakdownItem("Condo Rent", 15000.0, "posted")),
+            wantsAllowanceBreakdown = listOf(BudgetBreakdownItem("Remaining Budget Pool", 29120.0, "base")),
+            wantsSpentBreakdown = listOf(BudgetBreakdownItem("Team Dinner", 2400.0, "posted")),
+            emergencySourceBreakdown = listOf(
+                EmergencySourceItem("Monthly Payroll", 60000.0, 36400.0, 7280.0, "posted", "2027-02-15")
+            ),
+            variableBills = emptyList(),
+            totalSpilloverToWants = 0.0,
+            totalSpilloverToEmergency = 0.0,
+            totalVariableBillOverages = 0.0,
+            flexiblePendingItems = emptyList(),
+            budgetSettings = settings
+        )
+
+        val md = AiFinanceExport.buildMarkdownReport(
+            periodLabel = "February 2027",
+            generatedDate = "2027-02-10",
+            plan = plan,
+            budgetSettings = settings,
+            cashOnHand = FinanceMath.computeCashOnHand(
+                income = allIncome,
+                expenses = allExpenses,
+                recurringTransactions = recurring,
+                selectedYear = 2027,
+                selectedMonth = 2,
+                nowYear = 2027,
+                nowMonth = 2
+            ),
+            recurring = recurring,
+            monthExpenses = monthExpenses,
+            monthIncome = monthIncome,
+            categories = categories,
+            year = 2027,
+            month = 2,
+            wallets = wallets,
+            paymentMethods = paymentMethods,
+            allExpenses = allExpenses,
+            allIncome = allIncome,
+            includeAllTimeHistory = true
+        )
+
+        assertTrue(md.contains("Today's Spending"))
+        assertTrue(md.contains("### Wallet Balances"))
+        assertTrue(md.contains("### 6-Month Spending Trend & Pace"))
+        assertTrue(md.contains("### Multi-Month Cashflow History (All Recorded Months)"))
+        assertTrue(md.contains("| 2027-01 | ₱60,000.00 | ₱6,000.00 |"))
+        assertTrue(md.contains("### Prior 3-Month Category Averages vs. This Month"))
+        assertTrue(md.contains("| Restaurant | ₱1,000.00 | ₱2,400.00 | +₱1,400.00 | +140.0% |"))
+        assertTrue(md.contains("Over Today Limit"))
+        assertTrue(md.contains("### Waterfall Line-Item Breakdowns"))
+        assertTrue(md.contains("### Recurring Cashflow Summary (Normalized Monthly & Annualized)"))
+        assertTrue(md.contains("₱15,600.00"))
+        assertTrue(md.contains("₱649.00"))
+        assertTrue(md.contains("Netflix UHD"))
+        assertTrue(md.contains("Domain Renewal"))
+        assertTrue(md.contains("Old Gym Membership"))
+        assertTrue(md.contains("| Paused |"))
+        assertTrue(md.contains("Maynilad Water"))
+        assertTrue(md.contains("Pending (Flexible)"))
+        assertTrue(md.contains("Credit • RCBC Visa 1234"))
+        assertTrue(md.contains("### Spending by Payment Method (This Month & All Time)"))
+        assertTrue(md.contains("### Active Installment Plans"))
+        assertTrue(md.contains("| Monitor | Technology | Credit • RCBC Visa 1234 | 2/3 paid | ₱3,000.00 | ₱9,000.00 | ₱3,000.00 | 2027-03-02 | 2027-03-02 |"))
+        assertTrue(md.contains("Monthly Payroll Jan"))
+        assertTrue(md.contains("Jan Bistro"))
+
+        val monthOnlyMd = AiFinanceExport.buildMarkdownReport(
+            periodLabel = "February 2027",
+            generatedDate = "2027-02-10",
+            plan = plan,
+            budgetSettings = settings,
+            cashOnHand = CashOnHandSummary(),
+            recurring = recurring,
+            monthExpenses = monthExpenses,
+            monthIncome = monthIncome,
+            categories = categories,
+            year = 2027,
+            month = 2,
+            wallets = wallets,
+            paymentMethods = paymentMethods,
+            allExpenses = allExpenses,
+            allIncome = allIncome,
+            includeAllTimeHistory = false
+        )
+        assertTrue(monthOnlyMd.contains("Excluded by export option (selected month only)."))
+        assertFalse(monthOnlyMd.includes("Monthly Payroll Jan"))
     }
 }
+
+private fun String.includes(sub: String): Boolean = this.contains(sub)

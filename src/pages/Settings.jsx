@@ -29,7 +29,14 @@ import { useExpenses } from '../hooks/useExpenses';
 import { useIncome } from '../hooks/useIncome';
 import { useRecurring } from '../hooks/useRecurring';
 import { useFeedback } from '../context/FeedbackContext';
-import { todayLocalYmd } from '../utils/budgetMath';
+import {
+  computeBudgetPlan,
+  computeInstallmentPlans,
+  computeMonthCloseoutSummary,
+  computeUpcomingBillReminders,
+  listCreditCardStatements,
+  todayLocalYmd,
+} from '../utils/budgetMath';
 import {
   buildTransactionsCsv,
   buildFullBackupJson,
@@ -179,6 +186,103 @@ const Settings = () => {
   const exportPeriodLabel = useMemo(
     () => format(new Date(exportYear, exportMonth, 1), 'MMM yyyy'),
     [exportYear, exportMonth],
+  );
+
+  const exportPrevPlan = useMemo(() => {
+    const prevMonth0 = exportMonth === 0 ? 11 : exportMonth - 1;
+    const prevYear = exportMonth === 0 ? exportYear - 1 : exportYear;
+    const inLedger =
+      prevYear > LEDGER_START_YEAR ||
+      (prevYear === LEDGER_START_YEAR && prevMonth0 >= LEDGER_START_MONTH);
+    if (!inLedger || !dashboardData?.allExpenses || !dashboardData?.allIncome) {
+      return null;
+    }
+    return computeBudgetPlan({
+      year: prevYear,
+      month: prevMonth0 + 1,
+      monthExpenses: dashboardData.allExpenses,
+      monthIncome: dashboardData.allIncome,
+      allExpenses: dashboardData.allExpenses,
+      allIncome: dashboardData.allIncome,
+      recurring,
+      budgetSettings,
+      sinkingFunds,
+      variableBillMonths,
+      bucketTransfers,
+      todayYmd: todayLocalYmd(),
+    });
+  }, [
+    exportMonth,
+    exportYear,
+    dashboardData?.allExpenses,
+    dashboardData?.allIncome,
+    recurring,
+    budgetSettings,
+    sinkingFunds,
+    variableBillMonths,
+    bucketTransfers,
+  ]);
+
+  const exportMonthCloseout = useMemo(() => {
+    if (!exportPlan) return null;
+    return computeMonthCloseoutSummary({
+      plan: exportPlan,
+      prevPlan: exportPrevPlan,
+      bucketTransfers,
+      todayYmd: todayLocalYmd(),
+    });
+  }, [exportPlan, exportPrevPlan, bucketTransfers]);
+
+  const exportInstallmentPlans = useMemo(
+    () =>
+      computeInstallmentPlans(
+        dashboardData?.allExpenses || monthExpenses || [],
+        todayLocalYmd(),
+      ),
+    [dashboardData?.allExpenses, monthExpenses],
+  );
+
+  const exportCreditCardStatements = useMemo(() => {
+    const todayYmd = todayLocalYmd();
+    const allExp = dashboardData?.allExpenses || monthExpenses || [];
+    return (paymentMethods || [])
+      .filter(
+        (pm) =>
+          String(pm?.type || '').toLowerCase() === 'credit' &&
+          pm.statement_cutoff_day != null,
+      )
+      .flatMap((card) =>
+        listCreditCardStatements({
+          card,
+          anchorYear: exportYear,
+          anchorMonth: exportMonth + 1,
+          expenses: allExp,
+          todayYmd,
+          monthsBack: 2,
+          monthsForward: 1,
+        }),
+      );
+  }, [paymentMethods, dashboardData?.allExpenses, monthExpenses, exportYear, exportMonth]);
+
+  const exportUpcomingReminders = useMemo(
+    () =>
+      computeUpcomingBillReminders({
+        recurring,
+        paymentMethods,
+        monthExpenses,
+        allExpenses: dashboardData?.allExpenses || monthExpenses,
+        variableBillMonths,
+        todayYmd: todayLocalYmd(),
+        leadDays: 14,
+        includeFlexible: true,
+      }),
+    [
+      recurring,
+      paymentMethods,
+      monthExpenses,
+      dashboardData?.allExpenses,
+      variableBillMonths,
+    ],
   );
 
   // Drag and Drop state
@@ -1090,10 +1194,11 @@ const Settings = () => {
           <div className="set-card set-ai-export-card">
             <div className="set-ai-export-body">
               <div className="set-ai-export-copy">
-                <h3>Monthly Financial Snapshot</h3>
+                <h3>Complete Financial Snapshot</h3>
                 <p>
-                  Generate a structured Markdown or PDF summary of your cash on hand, budget plan,
-                  sinking funds, recurring bills, and transactions for Gemini or AI analysis.
+                  Export all Dashboard KPIs, 6-month trends, category averages, recurring expenses &amp;
+                  subscriptions, budget waterfall, credit card statements, installments, sinking funds,
+                  and full transaction history for any AI (ChatGPT, Claude, Gemini).
                 </p>
               </div>
 
@@ -1245,14 +1350,28 @@ const Settings = () => {
         isOpen={showAiExport}
         onClose={() => setShowAiExport(false)}
         periodLabel={exportPeriodLabel}
+        year={exportYear}
+        month={exportMonth + 1}
         plan={exportPlan}
+        prevPlan={exportPrevPlan}
         budgetSettings={budgetSettings}
         cashOnHand={dashboardData?.cashOnHand}
+        dashboardData={dashboardData}
         recurring={recurring}
         sinkingFunds={sinkingFunds}
         monthExpenses={monthExpenses}
         monthIncome={monthIncome}
+        allExpenses={dashboardData?.allExpenses}
+        allIncome={dashboardData?.allIncome}
         categories={categories}
+        wallets={wallets}
+        paymentMethods={paymentMethods}
+        variableBillMonths={variableBillMonths}
+        bucketTransfers={bucketTransfers}
+        creditCardStatements={exportCreditCardStatements}
+        installmentPlans={exportInstallmentPlans}
+        monthCloseout={exportMonthCloseout}
+        upcomingReminders={exportUpcomingReminders}
       />
     </div>
   );

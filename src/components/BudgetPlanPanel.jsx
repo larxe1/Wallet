@@ -17,11 +17,17 @@ import {
   RotateCcw,
   ArrowLeftRight,
   Lock,
+  LineChart,
+  Pause,
+  Play,
+  ChevronDown,
+  ChevronRight,
 } from 'lucide-react';
 import { formatCurrency, formatDate } from '../utils/format';
 import { formatYmd, todayLocalYmd } from '../utils/budgetMath';
 import BucketTransferModal, { BUCKET_LABELS } from './BucketTransferModal';
 import MonthCloseoutModal from './MonthCloseoutModal';
+import BudgetForecastModal from './BudgetForecastModal';
 import './BudgetPlanPanel.css';
 
 function defaultDateForViewedMonth(year, month1Based) {
@@ -70,6 +76,7 @@ const EMPTY_FUND_FORM = {
   name: '',
   target_amount: '',
   saved_amount: '0',
+  start_date: '',
   target_date: '',
   cadence: 'one_time',
   monthly_override: '',
@@ -78,6 +85,10 @@ const EMPTY_FUND_FORM = {
 export default function BudgetPlanPanel({
   plan,
   budgetSettings,
+  sinkingFunds = [],
+  recurring = [],
+  allIncome = [],
+  allExpenses = [],
   bucketTransfers = [],
   schemaMigrationRequired = false,
   isPrivacyMode = false,
@@ -124,6 +135,8 @@ export default function BudgetPlanPanel({
   const [transferInitialFrom, setTransferInitialFrom] = useState('emergency');
   const [transferInitialTo, setTransferInitialTo] = useState('wants');
   const [closeoutModalOpen, setCloseoutModalOpen] = useState(false);
+  const [forecastModalOpen, setForecastModalOpen] = useState(false);
+  const [pausedFundsOpen, setPausedFundsOpen] = useState(false);
 
   const clearCloseTimer = () => {
     if (closeTimerRef.current) {
@@ -378,6 +391,7 @@ export default function BudgetPlanPanel({
     setEditingFundId(null);
     setFundDraft({
       ...EMPTY_FUND_FORM,
+      start_date: '',
       target_date: todayLocalYmd(),
     });
     setFundFormOpen(true);
@@ -389,6 +403,7 @@ export default function BudgetPlanPanel({
       name: fund.name || '',
       target_amount: String(fund.target_amount ?? ''),
       saved_amount: String(fund.saved_amount ?? 0),
+      start_date: fund.start_date ? String(fund.start_date).slice(0, 10) : '',
       target_date: String(fund.target_date || '').slice(0, 10),
       cadence: fund.cadence || 'one_time',
       monthly_override:
@@ -409,6 +424,7 @@ export default function BudgetPlanPanel({
       name: fundDraft.name.trim(),
       target_amount: targetAmt,
       saved_amount: Math.max(0, Number(fundDraft.saved_amount) || 0),
+      start_date: fundDraft.start_date || null,
       target_date: fundDraft.target_date,
       cadence: fundDraft.cadence || 'one_time',
       monthly_override:
@@ -993,6 +1009,8 @@ export default function BudgetPlanPanel({
     30000,
     Math.max(0, Number(emergencyDraft.utilities_budget) || 0),
   );
+  const pausedFunds = (sinkingFunds || []).filter((f) => f && f.is_active === false);
+
   const emergencyPctSliderVal = Math.min(
     100,
     Math.max(0, Number(emergencyDraft.emergency_value) || 0),
@@ -1200,6 +1218,14 @@ export default function BudgetPlanPanel({
               </div>
             </div>
             <div className="bp-header-actions">
+              <button
+                type="button"
+                className="bp-btn-ghost"
+                onClick={() => setForecastModalOpen(true)}
+              >
+                <LineChart size={14} aria-hidden="true" />
+                <span>Forecast</span>
+              </button>
               <button
                 type="button"
                 className="bp-btn-closeout"
@@ -1829,9 +1855,21 @@ export default function BudgetPlanPanel({
                 </label>
 
                 <label className="bp-field">
+                  <span>Start Date (optional)</span>
+                  <input
+                    type="date"
+                    value={fundDraft.start_date}
+                    onChange={(e) =>
+                      setFundDraft((prev) => ({ ...prev, start_date: e.target.value }))
+                    }
+                  />
+                </label>
+
+                <label className="bp-field">
                   <span>Target Date</span>
                   <input
                     type="date"
+                    min={fundDraft.start_date || undefined}
                     value={fundDraft.target_date}
                     onChange={(e) =>
                       setFundDraft((prev) => ({ ...prev, target_date: e.target.value }))
@@ -1854,13 +1892,13 @@ export default function BudgetPlanPanel({
                   </select>
                 </label>
 
-                <label className="bp-field bp-field-full">
+                <label className="bp-field">
                   <span>Monthly Override (₱, optional)</span>
                   <input
                     type="number"
                     min="0"
                     step="0.01"
-                    placeholder="Leave blank to auto-divide across remaining months"
+                    placeholder="Auto-divide"
                     value={fundDraft.monthly_override}
                     onChange={(e) =>
                       setFundDraft((prev) => ({ ...prev, monthly_override: e.target.value }))
@@ -1886,22 +1924,54 @@ export default function BudgetPlanPanel({
 
           {plan.sinkingFundContributions.length === 0 ? (
             <p className="bp-empty-note">
-              No sinking funds yet. Add upcoming annual or semi-annual goals like Insurance or Car
-              PMS to reserve a steady monthly amount.
+              {pausedFunds.length > 0
+                ? 'No active sinking funds. Resume a paused fund below or add a new one.'
+                : 'No sinking funds yet. Add upcoming annual or semi-annual goals like Insurance or Car PMS to reserve a steady monthly amount.'}
             </p>
           ) : (
             <div className="bp-list">
-              {plan.sinkingFundContributions.map(({ fund, effectiveSaved, monthsRemaining, monthlySetAside }) => {
+              {plan.sinkingFundContributions.map((contrib) => {
+                const {
+                  fund,
+                  effectiveSaved,
+                  monthsRemaining,
+                  monthlySetAside,
+                  spentFromFund = 0,
+                  isNotStartedYet = false,
+                  isPastTarget = false,
+                } = contrib;
                 const target = Math.max(1, Number(fund.target_amount) || 1);
                 const saved = Math.max(0, Number(effectiveSaved ?? fund.saved_amount) || 0);
+                const remaining = Math.max(0, target - saved);
                 const pct = Math.min(100, Math.round((saved / target) * 100));
                 const isTopUpOpen = topUpFundId === fund.id;
+                const isFunded = remaining === 0;
+                const startsLabel =
+                  isNotStartedYet && fund.start_date
+                    ? `Starts ${formatDate(fund.start_date, 'MMM yyyy')}`
+                    : null;
 
                 return (
                   <div key={fund.id} className="bp-item-well">
                     <div className="bp-item-top">
                       <div className="bp-item-title-wrap">
-                        <span className="bp-item-title">{fund.name}</span>
+                        <div className="bp-fund-title-row">
+                          <span className="bp-item-title">{fund.name}</span>
+                          {startsLabel && (
+                            <span className="bp-fund-badge is-upcoming">{startsLabel}</span>
+                          )}
+                          {isPastTarget && (
+                            <span className="bp-fund-badge is-warning">Past target</span>
+                          )}
+                          {isFunded && (
+                            <span className="bp-fund-badge is-funded">Funded</span>
+                          )}
+                          {Number(spentFromFund) > 0 && (
+                            <span className="bp-fund-badge is-spent tabular-nums">
+                              Spent {fmt(spentFromFund)}
+                            </span>
+                          )}
+                        </div>
                         <span className="bp-item-sub tabular-nums">
                           {CADENCE_LABELS[fund.cadence] || 'One-time'} · Due{' '}
                           {formatDate(fund.target_date, 'MMM d, yyyy')} ({monthsRemaining} mo)
@@ -1919,6 +1989,16 @@ export default function BudgetPlanPanel({
                         >
                           <ArrowUpCircle size={13} aria-hidden="true" />
                           <span>Top Up</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="bp-icon-action"
+                          onClick={() => onUpdateSinkingFund?.(fund.id, { is_active: false })}
+                          disabled={saving}
+                          aria-label={`Pause ${fund.name}`}
+                          title="Pause fund"
+                        >
+                          <Pause size={13} />
                         </button>
                         <button
                           type="button"
@@ -1982,6 +2062,62 @@ export default function BudgetPlanPanel({
                   </div>
                 );
               })}
+            </div>
+          )}
+
+          {pausedFunds.length > 0 && (
+            <div className="bp-paused-section">
+              <button
+                type="button"
+                className="bp-paused-toggle"
+                aria-expanded={pausedFundsOpen}
+                onClick={() => setPausedFundsOpen((prev) => !prev)}
+              >
+                {pausedFundsOpen ? (
+                  <ChevronDown size={14} aria-hidden="true" />
+                ) : (
+                  <ChevronRight size={14} aria-hidden="true" />
+                )}
+                <span>Paused Funds ({pausedFunds.length})</span>
+              </button>
+
+              {pausedFundsOpen && (
+                <div className="bp-paused-list">
+                  {pausedFunds.map((fund) => (
+                    <div key={fund.id} className="bp-item-well is-paused">
+                      <div className="bp-item-top">
+                        <div className="bp-item-title-wrap">
+                          <span className="bp-item-title">{fund.name}</span>
+                          <span className="bp-item-sub tabular-nums">
+                            {fmt(fund.saved_amount || 0)} / {fmt(fund.target_amount || 0)} · Due{' '}
+                            {formatDate(fund.target_date, 'MMM d, yyyy')}
+                          </span>
+                        </div>
+                        <div className="bp-item-actions">
+                          <button
+                            type="button"
+                            className="bp-topup-btn"
+                            onClick={() => onUpdateSinkingFund?.(fund.id, { is_active: true })}
+                            disabled={saving}
+                            aria-label={`Resume ${fund.name}`}
+                          >
+                            <Play size={12} aria-hidden="true" />
+                            <span>Resume</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="bp-icon-action is-danger"
+                            onClick={() => onDeleteSinkingFund?.(fund)}
+                            aria-label={`Delete ${fund.name}`}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </article>
@@ -2095,6 +2231,19 @@ export default function BudgetPlanPanel({
         saving={saving}
         onAddBucketTransfer={onAddBucketTransfer}
         onDeleteBucketTransfer={onDeleteBucketTransfer}
+      />
+
+      <BudgetForecastModal
+        isOpen={forecastModalOpen}
+        onClose={() => setForecastModalOpen(false)}
+        plan={plan}
+        budgetSettings={budgetSettings}
+        sinkingFunds={sinkingFunds}
+        recurring={recurring}
+        allIncome={allIncome}
+        allExpenses={allExpenses}
+        bucketTransfers={bucketTransfers}
+        isPrivacyMode={isPrivacyMode}
       />
 
       {!onOpenCloseout && (

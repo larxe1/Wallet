@@ -5,6 +5,7 @@ import {
   isSchemaMissingError,
   MIGRATION_REQUIRED_ERROR,
   resolveRecurringExpenseClass,
+  V2_7_MIGRATION_REQUIRED_ERROR,
 } from '../utils/budgetMath';
 
 const RECURRING_SELECT = `
@@ -24,6 +25,7 @@ function normalizeRecurringRow(row) {
     end_of_month: Boolean(row.end_of_month),
     is_variable_bill: Boolean(row.is_variable_bill),
     spillover_wants_pct: row.spillover_wants_pct != null ? Number(row.spillover_wants_pct) : 50,
+    end_date: row.end_date ?? null,
   };
 }
 
@@ -36,15 +38,43 @@ function usesV2RecurringFeature(payload) {
   return false;
 }
 
+function stripEndDateField(payload) {
+  const { end_date: _ed, ...rest } = payload;
+  return rest;
+}
+
 function stripV2RecurringFields(payload) {
   const {
     expense_class: _ec,
     end_of_month: _eom,
     is_variable_bill: _vb,
     spillover_wants_pct: _sp,
+    end_date: _ed,
     ...legacy
   } = payload;
   return legacy;
+}
+
+async function runRecurringWriteWithFallback(payload, execFn) {
+  let current = payload;
+  let res = await execFn(current);
+
+  if (res.error && isSchemaMissingError(res.error) && 'end_date' in current) {
+    if (current.end_date) {
+      throw new Error(V2_7_MIGRATION_REQUIRED_ERROR);
+    }
+    current = stripEndDateField(current);
+    res = await execFn(current);
+  }
+
+  if (res.error && isSchemaMissingError(res.error)) {
+    if (usesV2RecurringFeature(current)) {
+      throw new Error(MIGRATION_REQUIRED_ERROR);
+    }
+    res = await execFn(stripV2RecurringFields(current));
+  }
+
+  return res;
 }
 
 export const useRecurring = () => {
@@ -81,25 +111,14 @@ export const useRecurring = () => {
     setLoading(true);
     setError(null);
     try {
-      const payload = { ...recurring, user_id: user.id };
-      let { data: newRec, error: err } = await supabase
-        .from('recurring_transactions')
-        .insert([payload])
-        .select(RECURRING_SELECT)
-        .single();
-
-      if (err && isSchemaMissingError(err)) {
-        if (usesV2RecurringFeature(payload)) {
-          throw new Error(MIGRATION_REQUIRED_ERROR);
-        }
-        const retry = await supabase
-          .from('recurring_transactions')
-          .insert([stripV2RecurringFields(payload)])
-          .select(RECURRING_SELECT)
-          .single();
-        newRec = retry.data;
-        err = retry.error;
-      }
+      const payload = {
+        ...recurring,
+        end_date: recurring?.end_date || null,
+        user_id: user.id,
+      };
+      const { data: newRec, error: err } = await runRecurringWriteWithFallback(payload, (p) =>
+        supabase.from('recurring_transactions').insert([p]).select(RECURRING_SELECT).single(),
+      );
 
       if (err) throw err;
       const normalized = normalizeRecurringRow(newRec);
@@ -118,28 +137,19 @@ export const useRecurring = () => {
     setLoading(true);
     setError(null);
     try {
-      let { data: updated, error: err } = await supabase
-        .from('recurring_transactions')
-        .update(updates)
-        .eq('id', id)
-        .eq('user_id', user.id)
-        .select(RECURRING_SELECT)
-        .single();
-
-      if (err && isSchemaMissingError(err)) {
-        if (usesV2RecurringFeature(updates)) {
-          throw new Error(MIGRATION_REQUIRED_ERROR);
-        }
-        const retry = await supabase
+      const payload = { ...updates };
+      if ('end_date' in payload) {
+        payload.end_date = payload.end_date || null;
+      }
+      const { data: updated, error: err } = await runRecurringWriteWithFallback(payload, (p) =>
+        supabase
           .from('recurring_transactions')
-          .update(stripV2RecurringFields(updates))
+          .update(p)
           .eq('id', id)
           .eq('user_id', user.id)
           .select(RECURRING_SELECT)
-          .single();
-        updated = retry.data;
-        err = retry.error;
-      }
+          .single(),
+      );
 
       if (err) throw err;
       const normalized = normalizeRecurringRow(updated);

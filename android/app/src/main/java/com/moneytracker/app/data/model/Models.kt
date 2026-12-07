@@ -102,6 +102,7 @@ data class Expense(
     @SerialName("expense_class") val expenseClass: String? = null,
     @SerialName("variable_bill_id") val variableBillId: String? = null,
     @SerialName("use_emergency_fund") val useEmergencyFund: Boolean = false,
+    @SerialName("sinking_fund_id") val sinkingFundId: String? = null,
     @SerialName("installment_group_id") val installmentGroupId: String? = null,
     @SerialName("installment_index") val installmentIndex: Int? = null,
     @SerialName("installment_total") val installmentTotal: Int? = null,
@@ -155,6 +156,7 @@ data class RecurringTransaction(
     @SerialName("frequency_type") val frequencyType: String = "monthly",
     @SerialName("day_of_month") val dayOfMonth: Int? = null,
     @SerialName("start_date") val startDate: String? = null,
+    @SerialName("end_date") val endDate: String? = null,
     @SerialName("interval_days") val intervalDays: Int? = null,
     @SerialName("is_active") val isActive: Boolean = true,
     @SerialName("last_posted_date") val lastPostedDate: String? = null,
@@ -188,6 +190,7 @@ data class SinkingFund(
     val name: String,
     @SerialName("target_amount") val targetAmount: Double,
     @SerialName("saved_amount") val savedAmount: Double = 0.0,
+    @SerialName("start_date") val startDate: String? = null,
     @SerialName("target_date") val targetDate: String,
     val cadence: String = "one_time",
     @SerialName("monthly_override") val monthlyOverride: Double? = null,
@@ -293,6 +296,7 @@ data class ExpenseInsert(
     @SerialName("expense_class") val expenseClass: String? = null,
     @SerialName("variable_bill_id") val variableBillId: String? = null,
     @SerialName("use_emergency_fund") val useEmergencyFund: Boolean = false,
+    @SerialName("sinking_fund_id") val sinkingFundId: String? = null,
     @SerialName("installment_group_id") val installmentGroupId: String? = null,
     @SerialName("installment_index") val installmentIndex: Int? = null,
     @SerialName("installment_total") val installmentTotal: Int? = null,
@@ -310,6 +314,7 @@ data class ExpenseUpdate(
     @SerialName("expense_class") val expenseClass: String? = null,
     @SerialName("variable_bill_id") val variableBillId: String? = null,
     @SerialName("use_emergency_fund") val useEmergencyFund: Boolean = false,
+    @SerialName("sinking_fund_id") val sinkingFundId: String? = null,
     @SerialName("installment_group_id") val installmentGroupId: String? = null,
     @SerialName("installment_index") val installmentIndex: Int? = null,
     @SerialName("installment_total") val installmentTotal: Int? = null,
@@ -363,6 +368,7 @@ data class RecurringInsert(
     @SerialName("frequency_type") val frequencyType: String,
     @SerialName("day_of_month") val dayOfMonth: Int? = null,
     @SerialName("start_date") val startDate: String? = null,
+    @SerialName("end_date") val endDate: String? = null,
     @SerialName("interval_days") val intervalDays: Int? = null,
     @SerialName("is_active") val isActive: Boolean = true,
     @SerialName("expense_class") val expenseClass: String = "essential",
@@ -382,6 +388,7 @@ data class RecurringUpdate(
     @SerialName("frequency_type") val frequencyType: String,
     @SerialName("day_of_month") val dayOfMonth: Int? = null,
     @SerialName("start_date") val startDate: String? = null,
+    @SerialName("end_date") val endDate: String? = null,
     @SerialName("interval_days") val intervalDays: Int? = null,
     @SerialName("is_active") val isActive: Boolean = true,
     @SerialName("expense_class") val expenseClass: String = "essential",
@@ -409,6 +416,7 @@ data class SinkingFundInsert(
     val name: String,
     @SerialName("target_amount") val targetAmount: Double,
     @SerialName("saved_amount") val savedAmount: Double = 0.0,
+    @SerialName("start_date") val startDate: String? = null,
     @SerialName("target_date") val targetDate: String,
     val cadence: String = "one_time",
     @SerialName("monthly_override") val monthlyOverride: Double? = null,
@@ -420,6 +428,7 @@ data class SinkingFundUpdate(
     val name: String,
     @SerialName("target_amount") val targetAmount: Double,
     @SerialName("saved_amount") val savedAmount: Double = 0.0,
+    @SerialName("start_date") val startDate: String? = null,
     @SerialName("target_date") val targetDate: String,
     val cadence: String = "one_time",
     @SerialName("monthly_override") val monthlyOverride: Double? = null,
@@ -636,13 +645,60 @@ data class WantsTodayItem(
     val date: String = ""
 )
 
+data class SinkingFundSpentItem(
+    val id: String? = null,
+    val label: String,
+    val fundId: String,
+    val fundName: String = "",
+    val categoryName: String = "",
+    val amount: Double,
+    val date: String = ""
+)
+
 data class SinkingFundContribution(
     val fund: SinkingFund,
     val remainingAmount: Double,
     val monthsRemaining: Int,
     val monthlySetAside: Double,
     val directAdded: Double = 0.0,
-    val effectiveSaved: Double = fund.savedAmount
+    val effectiveSaved: Double = fund.savedAmount,
+    val spentFromFund: Double = 0.0,
+    val isNotStartedYet: Boolean = false,
+    val isPastTarget: Boolean = false
+)
+
+data class ForecastMonth(
+    val year: Int,
+    val month: Int,
+    val label: String,
+    val recurringIncome: Double = 0.0,
+    val essentialCommitments: Double = 0.0,
+    val nonEssentialRecurring: Double = 0.0,
+    val sinkingFundMonthly: Double = 0.0,
+    val groceryBudget: Double = 0.0,
+    val utilitiesBudget: Double = 0.0,
+    val leftToAllocate: Double = 0.0,
+    val emergencyAllocation: Double = 0.0,
+    val wantsAllowance: Double = 0.0,
+    val wantsPerDay: Double = 0.0,
+    val wantsPerWeek: Double = 0.0,
+    val projectedEfBalance: Double = 0.0,
+    val isDeficit: Boolean = false,
+    val incomeItems: List<BudgetBreakdownItem> = emptyList(),
+    val essentialItems: List<BudgetBreakdownItem> = emptyList(),
+    val sinkingItems: List<BudgetBreakdownItem> = emptyList(),
+    val wantsRecurringItems: List<BudgetBreakdownItem> = emptyList()
+)
+
+data class BudgetForecast(
+    val startYear: Int,
+    val startMonth: Int,
+    val monthsCount: Int,
+    val months: List<ForecastMonth> = emptyList(),
+    val averageWantsAllowance: Double = 0.0,
+    val lowestWantsMonth: ForecastMonth? = null,
+    val deficitMonthCount: Int = 0,
+    val endingProjectedEfBalance: Double = 0.0
 )
 
 data class FlexiblePendingItem(
@@ -750,6 +806,8 @@ data class BudgetPlanSummary(
     val grocerySpent: Double = 0.0,
     val groceryRemaining: Double = 0.0,
     val groceryOverage: Double = 0.0,
+    val monthSinkingFundSpent: Double = 0.0,
+    val sinkingFundSpentItems: List<SinkingFundSpentItem> = emptyList(),
     val budgetSettings: BudgetSettings
 )
 

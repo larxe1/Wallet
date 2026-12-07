@@ -26,10 +26,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DatePicker
@@ -59,6 +63,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -72,9 +77,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.moneytracker.app.data.model.BucketTransfer
+import com.moneytracker.app.data.model.BudgetBreakdownItem
+import com.moneytracker.app.data.model.BudgetForecast
 import com.moneytracker.app.data.model.BudgetPlanSummary
 import com.moneytracker.app.data.model.BudgetSettings
 import com.moneytracker.app.data.model.FlexiblePendingItem
+import com.moneytracker.app.data.model.ForecastMonth
 import com.moneytracker.app.data.model.PaymentMethod
 import com.moneytracker.app.data.model.SinkingFund
 import com.moneytracker.app.domain.FinanceMath
@@ -666,6 +674,7 @@ fun SinkingFundFormSheet(
         cadence: String,
         monthlyOverride: Double?,
         isActive: Boolean,
+        startDate: String?,
         onComplete: (Boolean) -> Unit
     ) -> Unit,
     onDelete: ((id: String) -> Unit)? = null
@@ -679,6 +688,9 @@ fun SinkingFundFormSheet(
     }
     var savedText by remember(editingFund?.id) {
         mutableStateOf(editingFund?.savedAmount?.let { formatSheetDecimal(it) } ?: "0")
+    }
+    var startDateStr by remember(editingFund?.id) {
+        mutableStateOf(editingFund?.startDate?.take(10).orEmpty())
     }
     var targetDateStr by remember(editingFund?.id) {
         mutableStateOf(
@@ -695,6 +707,7 @@ fun SinkingFundFormSheet(
     var isActive by remember(editingFund?.id) {
         mutableStateOf(editingFund?.isActive ?: true)
     }
+    var showStartDatePicker by remember { mutableStateOf(false) }
     var showDatePicker by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -703,17 +716,46 @@ fun SinkingFundFormSheet(
     val parsedTarget = targetText.toDoubleOrNull() ?: 0.0
     val parsedSaved = savedText.toDoubleOrNull() ?: 0.0
     val parsedOverride = overrideText.toDoubleOrNull()
+    val parsedStartDate = FinanceMath.parseLocalDate(startDateStr)
     val parsedTargetDate = FinanceMath.parseLocalDate(targetDateStr)
-    val monthsRemaining = if (parsedTargetDate != null) {
-        FinanceMath.monthsInclusive(
-            YearMonth.of(selectedYear, selectedMonth),
-            YearMonth.of(parsedTargetDate.year, parsedTargetDate.monthValue)
-        )
-    } else {
-        1
+    val viewedYmInt = selectedYear * 12 + selectedMonth
+    val isNotStartedYet = parsedStartDate != null && viewedYmInt < (parsedStartDate.year * 12 + parsedStartDate.monthValue)
+    val isOneTimePastTarget = cadence == "one_time" &&
+        parsedTargetDate != null &&
+        viewedYmInt > (parsedTargetDate.year * 12 + parsedTargetDate.monthValue)
+    val monthsRemaining = when {
+        isOneTimePastTarget -> 0
+        isNotStartedYet && parsedStartDate != null && parsedTargetDate != null -> {
+            FinanceMath.monthsInclusive(
+                YearMonth.of(parsedStartDate.year, parsedStartDate.monthValue),
+                YearMonth.of(parsedTargetDate.year, parsedTargetDate.monthValue)
+            )
+        }
+        parsedTargetDate != null -> {
+            val targetYmInt = parsedTargetDate.year * 12 + parsedTargetDate.monthValue
+            if ((cadence == "semi_annual" || cadence == "annual") && viewedYmInt > targetYmInt) {
+                val step = if (cadence == "semi_annual") 6 else 12
+                var eff = targetYmInt
+                while (eff < viewedYmInt) eff += step
+                (eff - viewedYmInt) + 1
+            } else {
+                max(1, (targetYmInt - viewedYmInt) + 1)
+            }
+        }
+        else -> 1
     }
-    val autoMonthly = max(0.0, parsedTarget - parsedSaved) / max(1, monthsRemaining)
-    val effectiveMonthly = parsedOverride?.coerceAtLeast(0.0) ?: autoMonthly
+    val autoMonthly = if (isNotStartedYet || isOneTimePastTarget || monthsRemaining <= 0) {
+        0.0
+    } else {
+        max(0.0, parsedTarget - parsedSaved) / max(1, monthsRemaining)
+    }
+    val effectiveMonthly = if (isNotStartedYet || isOneTimePastTarget) {
+        0.0
+    } else if (max(0.0, parsedTarget - parsedSaved) <= 0.0) {
+        0.0
+    } else {
+        parsedOverride?.coerceAtLeast(0.0) ?: autoMonthly
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -810,6 +852,66 @@ fun SinkingFundFormSheet(
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Start Date (optional)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = ObsidianColors.TextSecondary
+                    )
+                    if (startDateStr.isNotBlank()) {
+                        Text(
+                            text = "Clear",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = ObsidianColors.EmeraldPrimary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    startDateStr = ""
+                                    errorMessage = null
+                                }
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { showStartDatePicker = true },
+                    shape = RoundedCornerShape(14.dp),
+                    color = ObsidianColors.JadeElevated,
+                    border = BorderStroke(1.dp, ObsidianColors.HairlineHover)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (startDateStr.isBlank()) {
+                                "Start immediately (default)"
+                            } else {
+                                FinanceMath.formatDateDisplay(startDateStr).ifBlank { startDateStr }
+                            },
+                            style = MonoStyle.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
+                            color = if (startDateStr.isBlank()) ObsidianColors.TextMuted else ObsidianColors.TextPrimary
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.CalendarToday,
+                            contentDescription = "Choose start date",
+                            tint = ObsidianColors.EmeraldPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
                     text = "Target Date",
                     style = MaterialTheme.typography.labelMedium,
@@ -881,10 +983,18 @@ fun SinkingFundFormSheet(
                     colors = obsidianFieldColors(),
                     modifier = Modifier.fillMaxWidth()
                 )
+                val previewCaption = when {
+                    isNotStartedYet && parsedStartDate != null -> {
+                        val startLabel = FinanceMath.formatDateDisplay(startDateStr, "MMM yyyy")
+                        "Starts $startLabel · ₱0.00/mo until then"
+                    }
+                    isOneTimePastTarget -> "Past target date · ₱0.00/mo"
+                    else -> "Monthly set-aside: ${FinanceMath.formatPhpCurrency(effectiveMonthly)}/mo ($monthsRemaining mo remaining)"
+                }
                 Text(
-                    text = "Monthly set-aside: ${FinanceMath.formatPhpCurrency(effectiveMonthly)}/mo ($monthsRemaining mo remaining)",
+                    text = previewCaption,
                     style = MaterialTheme.typography.bodySmall,
-                    color = ObsidianColors.EmeraldPrimary
+                    color = if (isOneTimePastTarget) ObsidianColors.Warning else ObsidianColors.EmeraldPrimary
                 )
             }
 
@@ -956,8 +1066,13 @@ fun SinkingFundFormSheet(
                         }
                         val saved = (savedText.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
                         val overrideVal = overrideText.toDoubleOrNull()?.coerceAtLeast(0.0)
+                        val cleanStart = startDateStr.trim().takeIf { it.isNotEmpty() }
+                        if (parsedStartDate != null && parsedTargetDate != null && parsedStartDate.isAfter(parsedTargetDate)) {
+                            errorMessage = "Start date must be on or before target date."
+                            return@EmeraldPrimaryButton
+                        }
                         isSaving = true
-                        onSave(trimmedName, tgt, saved, targetDateStr, cadence, overrideVal, isActive) { ok ->
+                        onSave(trimmedName, tgt, saved, targetDateStr, cadence, overrideVal, isActive, cleanStart) { ok ->
                             isSaving = false
                             if (ok) onDismiss()
                         }
@@ -968,10 +1083,24 @@ fun SinkingFundFormSheet(
         }
     }
 
+    if (showStartDatePicker) {
+        SheetDatePickerDialog(
+            initialDateStr = startDateStr.ifBlank { LocalDate.now().format(FinanceMath.ISO_DATE) },
+            onSelectDate = {
+                startDateStr = it
+                errorMessage = null
+            },
+            onDismiss = { showStartDatePicker = false }
+        )
+    }
+
     if (showDatePicker) {
         SheetDatePickerDialog(
             initialDateStr = targetDateStr,
-            onSelectDate = { targetDateStr = it },
+            onSelectDate = {
+                targetDateStr = it
+                errorMessage = null
+            },
             onDismiss = { showDatePicker = false }
         )
     }
@@ -1829,6 +1958,648 @@ private fun SinkingFundPickerRow(
                     ),
                     modifier = Modifier.heightIn(min = 38.dp)
                 )
+            }
+        }
+    }
+}
+
+/**
+ * Clean Baseline Budget Forecast Sheet (Option A: Next Month, 3 Mo, 6 Mo, 12 Mo).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BudgetForecastSheet(
+    planYear: Int,
+    planMonth: Int,
+    isPrivacyMode: Boolean,
+    onComputeForecast: (startYear: Int, startMonth: Int, monthsCount: Int) -> BudgetForecast,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var monthsCount by remember { mutableIntStateOf(1) }
+    var expandedMonths by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var expandedRows by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    val (startYear, startMonth) = remember(planYear, planMonth) {
+        val nextYm = YearMonth.of(planYear, planMonth.coerceIn(1, 12)).plusMonths(1)
+        nextYm.year to nextYm.monthValue
+    }
+
+    val forecast = remember(startYear, startMonth, monthsCount) {
+        onComputeForecast(startYear, startMonth, monthsCount)
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = ObsidianColors.JadeSurface,
+        contentColor = ObsidianColors.TextPrimary
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(ObsidianColors.EmeraldPrimary.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.TrendingUp,
+                            contentDescription = null,
+                            tint = ObsidianColors.EmeraldPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = "Budget Forecast",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = ObsidianColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Clean forward projection from recurring plan & sinking funds",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ObsidianColors.TextSecondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Close forecast",
+                        tint = ObsidianColors.TextSecondary
+                    )
+                }
+            }
+
+            ObsidianSegmentedPill(
+                options = listOf(
+                    1 to "Next Month",
+                    3 to "3 Mo",
+                    6 to "6 Mo",
+                    12 to "12 Mo"
+                ),
+                selected = monthsCount,
+                onSelect = { next ->
+                    if (next != monthsCount) {
+                        monthsCount = next
+                        expandedMonths = emptySet()
+                        expandedRows = emptySet()
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = ObsidianColors.ElectricViolet.copy(alpha = 0.10f),
+                border = BorderStroke(1.dp, ObsidianColors.ElectricViolet.copy(alpha = 0.28f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = ObsidianColors.ElectricViolet,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = "Baseline template · Excludes overages, prior-month sweeps, windfalls & one-off spending",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ObsidianColors.TextSecondary
+                    )
+                }
+            }
+
+            if (monthsCount > 1) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ForecastSummaryTile(
+                            label = "Avg Wants / Mo",
+                            value = FinanceMath.formatPhpCurrency(forecast.averageWantsAllowance, masked = isPrivacyMode),
+                            valueColor = when {
+                                isPrivacyMode -> ObsidianColors.TextSecondary
+                                forecast.averageWantsAllowance < 0.0 -> ObsidianColors.Danger
+                                else -> ObsidianColors.EmeraldPrimary
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        val low = forecast.lowestWantsMonth
+                        ForecastSummaryTile(
+                            label = "Lowest Wants Month",
+                            value = if (low != null) {
+                                "${low.label} · ${FinanceMath.formatPhpCurrency(low.wantsAllowance, compact = true, masked = isPrivacyMode)}"
+                            } else {
+                                "—"
+                            },
+                            valueColor = when {
+                                isPrivacyMode -> ObsidianColors.TextSecondary
+                                (low?.wantsAllowance ?: 0.0) < 0.0 -> ObsidianColors.Danger
+                                else -> ObsidianColors.TextPrimary
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ForecastSummaryTile(
+                            label = "Ending Projected EF",
+                            value = FinanceMath.formatPhpCurrency(forecast.endingProjectedEfBalance, masked = isPrivacyMode),
+                            valueColor = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.ElectricViolet,
+                            modifier = Modifier.weight(1f)
+                        )
+                        ForecastSummaryTile(
+                            label = "Deficit Months",
+                            value = "${forecast.deficitMonthCount} of ${forecast.months.size}",
+                            valueColor = if (forecast.deficitMonthCount > 0) ObsidianColors.Danger else ObsidianColors.EmeraldPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                forecast.months.forEach { m ->
+                    val monthKey = String.format(Locale.US, "%04d-%02d", m.year, m.month)
+                    val isExpanded = monthsCount == 1 || expandedMonths.contains(monthKey)
+
+                    ForecastMonthCard(
+                        month = m,
+                        monthKey = monthKey,
+                        isSingleMonth = monthsCount == 1,
+                        isExpanded = isExpanded,
+                        expandedRows = expandedRows,
+                        isPrivacyMode = isPrivacyMode,
+                        onToggleExpand = {
+                            expandedMonths = if (expandedMonths.contains(monthKey)) {
+                                expandedMonths - monthKey
+                            } else {
+                                expandedMonths + monthKey
+                            }
+                        },
+                        onToggleRow = { rowKey ->
+                            expandedRows = if (expandedRows.contains(rowKey)) {
+                                expandedRows - rowKey
+                            } else {
+                                expandedRows + rowKey
+                            }
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ForecastSummaryTile(
+    label: String,
+    value: String,
+    valueColor: androidx.compose.ui.graphics.Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
+        color = ObsidianColors.JadeElevated,
+        border = BorderStroke(1.dp, ObsidianColors.Hairline)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = ObsidianColors.TextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = value,
+                style = MonoStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
+                color = valueColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun ForecastMonthCard(
+    month: ForecastMonth,
+    monthKey: String,
+    isSingleMonth: Boolean,
+    isExpanded: Boolean,
+    expandedRows: Set<String>,
+    isPrivacyMode: Boolean,
+    onToggleExpand: () -> Unit,
+    onToggleRow: (String) -> Unit
+) {
+    val borderColor = if (month.isDeficit) {
+        ObsidianColors.Danger.copy(alpha = 0.55f)
+    } else {
+        ObsidianColors.Hairline
+    }
+    val wantsColor = when {
+        isPrivacyMode -> ObsidianColors.TextSecondary
+        month.isDeficit || month.wantsAllowance < 0.0 -> ObsidianColors.Danger
+        else -> ObsidianColors.EmeraldPrimary
+    }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = ObsidianColors.JadeElevated,
+        border = BorderStroke(1.dp, borderColor),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (!isSingleMonth) {
+                            Modifier.clickable(onClick = onToggleExpand)
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    if (!isSingleMonth) {
+                        Icon(
+                            imageVector = if (isExpanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "Toggle month",
+                            tint = ObsidianColors.TextMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = month.label,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = ObsidianColors.TextPrimary,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "Income ${FinanceMath.formatPhpCurrency(month.recurringIncome, compact = true, masked = isPrivacyMode)} · EF ${FinanceMath.formatPhpCurrency(month.projectedEfBalance, compact = true, masked = isPrivacyMode)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ObsidianColors.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (month.isDeficit) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = ObsidianColors.Danger.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, ObsidianColors.Danger.copy(alpha = 0.45f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.WarningAmber,
+                                    contentDescription = null,
+                                    tint = ObsidianColors.Danger,
+                                    modifier = Modifier.size(11.dp)
+                                )
+                                Text(
+                                    text = "Deficit",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = ObsidianColors.Danger,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = "Wants",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ObsidianColors.TextMuted
+                        )
+                        Text(
+                            text = FinanceMath.formatPhpCurrency(month.wantsAllowance, masked = isPrivacyMode),
+                            style = MonoStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
+                            color = wantsColor,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            if (isExpanded) {
+                HorizontalDivider(color = ObsidianColors.Hairline, thickness = 1.dp)
+                Column(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ForecastWaterfallRow(
+                        label = "Recurring Income",
+                        amountText = FinanceMath.formatPhpCurrency(month.recurringIncome, masked = isPrivacyMode),
+                        amountColor = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.EmeraldPrimary,
+                        items = month.incomeItems,
+                        isNegativeItems = false,
+                        isExpanded = expandedRows.contains("$monthKey-income"),
+                        onToggle = { onToggleRow("$monthKey-income") },
+                        isPrivacyMode = isPrivacyMode
+                    )
+                    ForecastWaterfallRow(
+                        label = "- Essential Commitments",
+                        amountText = "-${FinanceMath.formatPhpCurrency(month.essentialCommitments, masked = isPrivacyMode)}",
+                        amountColor = ObsidianColors.TextSecondary,
+                        items = month.essentialItems,
+                        isNegativeItems = true,
+                        isExpanded = expandedRows.contains("$monthKey-essentials"),
+                        onToggle = { onToggleRow("$monthKey-essentials") },
+                        isPrivacyMode = isPrivacyMode
+                    )
+                    ForecastWaterfallRow(
+                        label = "- Sinking Funds",
+                        amountText = "-${FinanceMath.formatPhpCurrency(month.sinkingFundMonthly, masked = isPrivacyMode)}",
+                        amountColor = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.ElectricViolet,
+                        items = month.sinkingItems,
+                        isNegativeItems = true,
+                        isExpanded = expandedRows.contains("$monthKey-sinking"),
+                        onToggle = { onToggleRow("$monthKey-sinking") },
+                        isPrivacyMode = isPrivacyMode
+                    )
+                    ForecastWaterfallRow(
+                        label = "- Grocery Budget",
+                        amountText = "-${FinanceMath.formatPhpCurrency(month.groceryBudget, masked = isPrivacyMode)}",
+                        amountColor = ObsidianColors.TextSecondary,
+                        items = emptyList(),
+                        isNegativeItems = true,
+                        isExpanded = false,
+                        onToggle = {},
+                        isPrivacyMode = isPrivacyMode
+                    )
+                    if (month.utilitiesBudget > 0.0) {
+                        ForecastWaterfallRow(
+                            label = "- Utilities Budget",
+                            amountText = "-${FinanceMath.formatPhpCurrency(month.utilitiesBudget, masked = isPrivacyMode)}",
+                            amountColor = ObsidianColors.TextSecondary,
+                            items = emptyList(),
+                            isNegativeItems = true,
+                            isExpanded = false,
+                            onToggle = {},
+                            isPrivacyMode = isPrivacyMode
+                        )
+                    }
+
+                    HorizontalDivider(color = ObsidianColors.Hairline, thickness = 1.dp, modifier = Modifier.padding(vertical = 2.dp))
+
+                    ForecastWaterfallRow(
+                        label = "= Left to Allocate",
+                        amountText = FinanceMath.formatPhpCurrency(month.leftToAllocate, masked = isPrivacyMode),
+                        amountColor = when {
+                            isPrivacyMode -> ObsidianColors.TextSecondary
+                            month.leftToAllocate < 0.0 -> ObsidianColors.Danger
+                            else -> ObsidianColors.TextPrimary
+                        },
+                        emphasized = true,
+                        items = emptyList(),
+                        isNegativeItems = false,
+                        isExpanded = false,
+                        onToggle = {},
+                        isPrivacyMode = isPrivacyMode
+                    )
+                    ForecastWaterfallRow(
+                        label = "- Emergency Fund",
+                        amountText = "-${FinanceMath.formatPhpCurrency(month.emergencyAllocation, masked = isPrivacyMode)}",
+                        amountColor = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.ElectricViolet,
+                        items = emptyList(),
+                        isNegativeItems = true,
+                        isExpanded = false,
+                        onToggle = {},
+                        isPrivacyMode = isPrivacyMode
+                    )
+                    ForecastWaterfallRow(
+                        label = "- Recurring Wants",
+                        amountText = "-${FinanceMath.formatPhpCurrency(month.nonEssentialRecurring, masked = isPrivacyMode)}",
+                        amountColor = ObsidianColors.TextSecondary,
+                        items = month.wantsRecurringItems,
+                        isNegativeItems = true,
+                        isExpanded = expandedRows.contains("$monthKey-wants"),
+                        onToggle = { onToggleRow("$monthKey-wants") },
+                        isPrivacyMode = isPrivacyMode
+                    )
+
+                    HorizontalDivider(color = ObsidianColors.Hairline, thickness = 1.dp, modifier = Modifier.padding(vertical = 2.dp))
+
+                    ForecastWaterfallRow(
+                        label = "= Baseline Wants Allowance",
+                        amountText = FinanceMath.formatPhpCurrency(month.wantsAllowance, masked = isPrivacyMode),
+                        amountColor = wantsColor,
+                        emphasized = true,
+                        items = emptyList(),
+                        isNegativeItems = false,
+                        isExpanded = false,
+                        onToggle = {},
+                        isPrivacyMode = isPrivacyMode
+                    )
+
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(ObsidianColors.JadeSurface)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Safe / Day", style = MaterialTheme.typography.labelSmall, color = ObsidianColors.TextMuted)
+                            Text(
+                                text = FinanceMath.formatPhpCurrency(month.wantsPerDay, compact = true, masked = isPrivacyMode),
+                                style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
+                                color = if (!isPrivacyMode && month.wantsPerDay < 0.0) ObsidianColors.Danger else ObsidianColors.TextPrimary,
+                                maxLines = 1
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Safe / Week", style = MaterialTheme.typography.labelSmall, color = ObsidianColors.TextMuted)
+                            Text(
+                                text = FinanceMath.formatPhpCurrency(month.wantsPerWeek, compact = true, masked = isPrivacyMode),
+                                style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
+                                color = if (!isPrivacyMode && month.wantsPerWeek < 0.0) ObsidianColors.Danger else ObsidianColors.TextPrimary,
+                                maxLines = 1
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Proj. EF Bal", style = MaterialTheme.typography.labelSmall, color = ObsidianColors.TextMuted)
+                            Text(
+                                text = FinanceMath.formatPhpCurrency(month.projectedEfBalance, compact = true, masked = isPrivacyMode),
+                                style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
+                                color = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.ElectricViolet,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ForecastWaterfallRow(
+    label: String,
+    amountText: String,
+    amountColor: androidx.compose.ui.graphics.Color,
+    emphasized: Boolean = false,
+    items: List<BudgetBreakdownItem>,
+    isNegativeItems: Boolean,
+    isExpanded: Boolean,
+    onToggle: () -> Unit,
+    isPrivacyMode: Boolean
+) {
+    val hasItems = items.isNotEmpty()
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (hasItems) {
+                        Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onToggle)
+                    } else {
+                        Modifier
+                    }
+                )
+                .padding(vertical = 3.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(
+                    text = label,
+                    style = if (emphasized) {
+                        MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold)
+                    } else {
+                        MaterialTheme.typography.bodySmall
+                    },
+                    color = if (emphasized) ObsidianColors.TextPrimary else ObsidianColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (hasItems) {
+                    Text(
+                        text = "(${items.size})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ObsidianColors.TextMuted
+                    )
+                    Icon(
+                        imageVector = if (isExpanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = ObsidianColors.TextMuted,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = amountText,
+                style = MonoStyle.copy(
+                    fontSize = if (emphasized) 13.sp else 12.sp,
+                    fontWeight = if (emphasized) FontWeight.Bold else FontWeight.SemiBold
+                ),
+                color = amountColor,
+                maxLines = 1
+            )
+        }
+        if (hasItems && isExpanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, top = 2.dp, bottom = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                items.forEach { item ->
+                    val dispAmt = if (isNegativeItems) {
+                        "-${FinanceMath.formatPhpCurrency(kotlin.math.abs(item.amount), masked = isPrivacyMode)}"
+                    } else {
+                        FinanceMath.formatPhpCurrency(item.amount, masked = isPrivacyMode)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = item.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ObsidianColors.TextMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = dispAmt,
+                            style = MonoStyle.copy(fontSize = 11.sp),
+                            color = ObsidianColors.TextSecondary,
+                            maxLines = 1
+                        )
+                    }
+                }
             }
         }
     }

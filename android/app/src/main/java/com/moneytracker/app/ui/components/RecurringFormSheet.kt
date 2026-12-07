@@ -98,6 +98,7 @@ private val RECURRING_FREQUENCIES = listOf(
 private fun buildSchedulePreview(
     frequencyType: String,
     startDate: String,
+    endDate: String,
     endOfMonth: Boolean,
     intervalDaysText: String
 ): String {
@@ -106,7 +107,7 @@ private fun buildSchedulePreview(
     val day = anchor.dayOfMonth
     val ordinal = FinanceMath.getOrdinalDay(day)
 
-    return when (frequencyType) {
+    val baseText = when (frequencyType) {
         "flexible_monthly" ->
             "No fixed day — appears in your Monthly Checklist & Calendar strip for 1-tap logging."
         "interval" -> {
@@ -154,6 +155,15 @@ private fun buildSchedulePreview(
             }
         }
     }
+
+    val endLabel = endDate.takeIf { it.isNotBlank() }?.let {
+        FinanceMath.formatDateDisplay(it, "MMM d, yyyy").takeIf { s -> s.isNotEmpty() }
+    }
+    return if (endLabel != null) {
+        "${baseText.removeSuffix(".")} until $endLabel."
+    } else {
+        baseText
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -179,7 +189,8 @@ fun RecurringFormSheet(
         expenseClass: String,
         endOfMonth: Boolean,
         isVariableBill: Boolean,
-        spilloverWantsPct: Double
+        spilloverWantsPct: Double,
+        endDate: String?
     ) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -251,6 +262,13 @@ fun RecurringFormSheet(
     var endOfMonth by remember(editingRecurring?.id) {
         mutableStateOf(editingRecurring?.endOfMonth ?: false)
     }
+    var endDate by remember(editingRecurring?.id) {
+        mutableStateOf(
+            editingRecurring?.endDate?.take(10)
+                ?.takeIf { FinanceMath.parseLocalDate(it) != null }
+                .orEmpty()
+        )
+    }
     var isVariableBill by remember(editingRecurring?.id) {
         mutableStateOf(editingRecurring?.isVariableBill ?: false)
     }
@@ -264,6 +282,7 @@ fun RecurringFormSheet(
 
     var showCalculator by remember { mutableStateOf(false) }
     var showDatePicker by remember { mutableStateOf(false) }
+    var showEndDatePicker by remember { mutableStateOf(false) }
 
     LaunchedEffect(wallets, categories) {
         if (!isEditing && walletId.isBlank() && wallets.isNotEmpty()) {
@@ -715,9 +734,70 @@ fun RecurringFormSheet(
                 }
             }
 
+            // Optional End Date
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "End Date (optional)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = ObsidianColors.TextSecondary
+                    )
+                    if (endDate.isNotBlank()) {
+                        Text(
+                            text = "Clear",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = ObsidianColors.EmeraldPrimary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    endDate = ""
+                                    validationError = null
+                                }
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                OutlinedButton(
+                    onClick = { showEndDatePicker = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 52.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, ObsidianColors.Hairline),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = ObsidianColors.JadeSurface,
+                        contentColor = if (endDate.isBlank()) ObsidianColors.TextMuted else ObsidianColors.TextPrimary
+                    ),
+                    contentPadding = PaddingValues(horizontal = 12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DateRange,
+                        contentDescription = null,
+                        tint = ObsidianColors.EmeraldPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (endDate.isBlank()) {
+                            "No end date (ongoing)"
+                        } else {
+                            FinanceMath.formatDateDisplay(endDate, "MMM d, yyyy").ifEmpty { endDate }
+                        },
+                        style = MonoStyle,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
             // Derived Schedule Preview Banner
-            val previewText = remember(frequencyType, startDate, endOfMonth, intervalDaysText) {
-                buildSchedulePreview(frequencyType, startDate, endOfMonth, intervalDaysText)
+            val previewText = remember(frequencyType, startDate, endDate, endOfMonth, intervalDaysText) {
+                buildSchedulePreview(frequencyType, startDate, endDate, endOfMonth, intervalDaysText)
             }
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -775,6 +855,8 @@ fun RecurringFormSheet(
                     onClick = {
                         val parsedAmount = amountText.trim().toDoubleOrNull()
                         val parsedInterval = intervalDaysText.trim().toIntOrNull()
+                        val parsedStart = FinanceMath.parseLocalDate(startDate)
+                        val parsedEnd = FinanceMath.parseLocalDate(endDate)
                         when {
                             parsedAmount == null || parsedAmount <= 0.0 -> {
                                 validationError = "Enter an amount greater than 0."
@@ -788,9 +870,13 @@ fun RecurringFormSheet(
                             frequencyType == "interval" && (parsedInterval == null || parsedInterval < 1) -> {
                                 validationError = "Interval days must be at least 1."
                             }
+                            frequencyType != "flexible_monthly" && parsedStart != null && parsedEnd != null && parsedEnd.isBefore(parsedStart) -> {
+                                validationError = "End date must be on or after start date."
+                            }
                             else -> {
-                                val anchorDay = (FinanceMath.parseLocalDate(startDate) ?: LocalDate.now()).dayOfMonth
+                                val anchorDay = (parsedStart ?: LocalDate.now()).dayOfMonth
                                 val isFixedMonthPattern = frequencyType in listOf("monthly", "semi_annual", "annual")
+                                val resolvedEndDate = endDate.trim().takeIf { it.isNotEmpty() }
                                 onSave(
                                     type,
                                     parsedAmount,
@@ -806,7 +892,8 @@ fun RecurringFormSheet(
                                     if (type == "income") FinanceMath.EXPENSE_CLASS_ESSENTIAL else expenseClass,
                                     if (isFixedMonthPattern) endOfMonth else false,
                                     if (type == "expense") isVariableBill else false,
-                                    if (type == "expense" && isVariableBill) spilloverWantsPct.roundToInt().toDouble() else 50.0
+                                    if (type == "expense" && isVariableBill) spilloverWantsPct.roundToInt().toDouble() else 50.0,
+                                    resolvedEndDate
                                 )
                             }
                         }
@@ -849,6 +936,7 @@ fun RecurringFormSheet(
                                 .atZone(ZoneOffset.UTC)
                                 .toLocalDate()
                             startDate = picked.format(FinanceMath.ISO_DATE)
+                            validationError = null
                         }
                         showDatePicker = false
                     }
@@ -858,6 +946,57 @@ fun RecurringFormSheet(
             },
             dismissButton = {
                 TextButton(onClick = { showDatePicker = false }) {
+                    Text("Cancel", color = ObsidianColors.TextSecondary)
+                }
+            }
+        ) {
+            DatePicker(
+                state = datePickerState,
+                colors = DatePickerDefaults.colors(
+                    containerColor = ObsidianColors.JadeElevated,
+                    titleContentColor = ObsidianColors.TextPrimary,
+                    headlineContentColor = ObsidianColors.TextPrimary,
+                    weekdayContentColor = ObsidianColors.TextSecondary,
+                    subheadContentColor = ObsidianColors.TextSecondary,
+                    dayContentColor = ObsidianColors.TextPrimary,
+                    selectedDayContainerColor = ObsidianColors.EmeraldPrimary,
+                    selectedDayContentColor = ObsidianColors.TextOnAccent,
+                    todayDateBorderColor = ObsidianColors.EmeraldPrimary,
+                    todayContentColor = ObsidianColors.EmeraldBright
+                )
+            )
+        }
+    }
+
+    if (showEndDatePicker) {
+        val initialMillis = remember(endDate, startDate) {
+            val ld = FinanceMath.parseLocalDate(endDate)
+                ?: FinanceMath.parseLocalDate(startDate)
+                ?: LocalDate.now()
+            ld.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        }
+        val datePickerState = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
+        DatePickerDialog(
+            onDismissRequest = { showEndDatePicker = false },
+            colors = DatePickerDefaults.colors(containerColor = ObsidianColors.JadeElevated),
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        datePickerState.selectedDateMillis?.let { millis ->
+                            val picked = Instant.ofEpochMilli(millis)
+                                .atZone(ZoneOffset.UTC)
+                                .toLocalDate()
+                            endDate = picked.format(FinanceMath.ISO_DATE)
+                            validationError = null
+                        }
+                        showEndDatePicker = false
+                    }
+                ) {
+                    Text("OK", color = ObsidianColors.EmeraldPrimary)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEndDatePicker = false }) {
                     Text("Cancel", color = ObsidianColors.TextSecondary)
                 }
             }

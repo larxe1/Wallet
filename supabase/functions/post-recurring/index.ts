@@ -53,6 +53,8 @@ function computeDueDatesForRule(
 
   const maxDay = daysInMonth(today.year, today.month)
   const endOfMonth = rule.end_of_month === true
+  const end = parseYmd(rule.end_date as string | null)
+  const endStr = end ? formatYmd(end.year, end.month, end.day) : null
 
   if (freq === 'monthly') {
     const dom = Math.max(1, Number(rule.day_of_month || 1))
@@ -64,6 +66,9 @@ function computeDueDatesForRule(
       if (dueYmd < startStr) {
         return []
       }
+    }
+    if (endStr && dueYmd > endStr) {
+      return []
     }
     if (dueYmd <= today.ymd) {
       return [dueYmd]
@@ -80,6 +85,9 @@ function computeDueDatesForRule(
     const desiredDay = Math.max(1, Number(rule.day_of_month || anchor.day))
     const clampedDay = endOfMonth ? maxDay : Math.min(desiredDay, maxDay)
     const dueYmd = formatYmd(today.year, today.month, clampedDay)
+    if (endStr && dueYmd > endStr) {
+      return []
+    }
     if (dueYmd <= today.ymd) {
       return [dueYmd]
     }
@@ -98,7 +106,8 @@ function computeDueDatesForRule(
 
     const dueDates: string[] = []
     let safety = 0
-    while (cursor <= today.ymd && safety < 500) {
+    const maxDueYmd = endStr && endStr < today.ymd ? endStr : today.ymd
+    while (cursor <= maxDueYmd && safety < 500) {
       dueDates.push(cursor)
       cursor = addDaysYmd(cursor, intervalDays)
       safety++

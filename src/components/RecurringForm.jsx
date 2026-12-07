@@ -64,6 +64,7 @@ const RecurringForm = ({
   const categoryFieldId = `rec-category-${uid}`;
   const statusSwitchId = `rec-status-${uid}`;
   const anchorDateId = `rec-anchor-date-${uid}`;
+  const endDateId = `rec-end-date-${uid}`;
   const eomCheckboxId = `rec-eom-${uid}`;
   const intervalDaysId = `rec-interval-${uid}`;
   const variableSwitchId = `rec-variable-${uid}`;
@@ -79,6 +80,7 @@ const RecurringForm = ({
   const [type, setType] = useState('expense');
   const [frequencyType, setFrequencyType] = useState('monthly');
   const [startDate, setStartDate] = useState(todayLocalYmd());
+  const [endDate, setEndDate] = useState('');
   const [endOfMonth, setEndOfMonth] = useState(false);
   const [intervalDays, setIntervalDays] = useState(30);
   const [expenseClass, setExpenseClass] = useState('essential');
@@ -118,6 +120,7 @@ const RecurringForm = ({
         setStartDate(formatYmd(now.getFullYear(), now.getMonth() + 1, clamped));
       }
 
+      setEndDate(recurring.end_date ? format(parseLocalDate(recurring.end_date), 'yyyy-MM-dd') : '');
       setEndOfMonth(Boolean(recurring.end_of_month));
       setIntervalDays(recurring.interval_days || 30);
       setExpenseClass(resolveRecurringExpenseClass(recurring));
@@ -137,6 +140,7 @@ const RecurringForm = ({
       setType('expense');
       setFrequencyType('monthly');
       setStartDate(todayLocalYmd());
+      setEndDate('');
       setEndOfMonth(false);
       setIntervalDays(30);
       setExpenseClass(defaultExpenseClassForCategory(initialCat?.name));
@@ -167,40 +171,49 @@ const RecurringForm = ({
   };
 
   const schedulePreview = useMemo(() => {
+    let basePreview;
     if (frequencyType === 'flexible_monthly') {
-      return 'No fixed calendar date. Appears in your Monthly & Calendar checklists for 1-tap logging.';
-    }
-    const parsed = parseYmd(startDate);
-    const dayNum = parsed?.day || 1;
-    if (frequencyType === 'interval') {
-      const step = Math.max(1, Number(intervalDays) || 1);
-      return startDate
-        ? `Repeats every ${step} ${step === 1 ? 'day' : 'days'} starting ${formatDate(startDate, 'MMM d, yyyy')}.`
-        : `Repeats every ${step} days.`;
-    }
-    if (frequencyType === 'semi_annual') {
-      return endOfMonth
-        ? `Repeats every 6 months on the last day of the month (anchored to ${startDate ? formatDate(startDate, 'MMM yyyy') : 'selected month'}).`
-        : `Repeats every 6 months on the ${getOrdinal(dayNum)} (anchored to ${startDate ? formatDate(startDate, 'MMM d, yyyy') : 'anchor date'}).`;
-    }
-    if (frequencyType === 'annual') {
-      return endOfMonth
-        ? `Repeats once a year on the last day of ${startDate ? formatDate(startDate, 'MMMM') : 'the anchor month'}.`
-        : `Repeats once a year on ${startDate ? formatDate(startDate, 'MMMM d') : 'the anchor date'}.`;
-    }
-    let base;
-    if (endOfMonth) {
-      base = 'Posts on the last day of every month (28th/29th in Feb, 30th in Apr/Jun/Sep/Nov).';
-    } else if (dayNum >= 29) {
-      base = `Posts on the ${getOrdinal(dayNum)} — automatically adjusts to month length in shorter months.`;
+      basePreview =
+        'No fixed calendar date. Appears in your Monthly & Calendar checklists for 1-tap logging.';
     } else {
-      base = `Posts on the ${getOrdinal(dayNum)} of every month.`;
+      const parsed = parseYmd(startDate);
+      const dayNum = parsed?.day || 1;
+      if (frequencyType === 'interval') {
+        const step = Math.max(1, Number(intervalDays) || 1);
+        basePreview = startDate
+          ? `Repeats every ${step} ${step === 1 ? 'day' : 'days'} starting ${formatDate(startDate, 'MMM d, yyyy')}.`
+          : `Repeats every ${step} days.`;
+      } else if (frequencyType === 'semi_annual') {
+        basePreview = endOfMonth
+          ? `Repeats every 6 months on the last day of the month (anchored to ${startDate ? formatDate(startDate, 'MMM yyyy') : 'selected month'}).`
+          : `Repeats every 6 months on the ${getOrdinal(dayNum)} (anchored to ${startDate ? formatDate(startDate, 'MMM d, yyyy') : 'anchor date'}).`;
+      } else if (frequencyType === 'annual') {
+        basePreview = endOfMonth
+          ? `Repeats once a year on the last day of ${startDate ? formatDate(startDate, 'MMMM') : 'the anchor month'}.`
+          : `Repeats once a year on ${startDate ? formatDate(startDate, 'MMMM d') : 'the anchor date'}.`;
+      } else {
+        let base;
+        if (endOfMonth) {
+          base =
+            'Posts on the last day of every month (28th/29th in Feb, 30th in Apr/Jun/Sep/Nov).';
+        } else if (dayNum >= 29) {
+          base = `Posts on the ${getOrdinal(dayNum)} — automatically adjusts to month length in shorter months.`;
+        } else {
+          base = `Posts on the ${getOrdinal(dayNum)} of every month.`;
+        }
+        if (parsed && formatYmd(parsed.year, parsed.month, parsed.day) > todayLocalYmd()) {
+          basePreview = `${base.replace(/\.$/, '')} starting ${formatDate(startDate, 'MMM d, yyyy')}.`;
+        } else {
+          basePreview = base;
+        }
+      }
     }
-    if (parsed && formatYmd(parsed.year, parsed.month, parsed.day) > todayLocalYmd()) {
-      return `${base.replace(/\.$/, '')} starting ${formatDate(startDate, 'MMM d, yyyy')}.`;
+
+    if (endDate) {
+      return `${basePreview.replace(/\.$/, '')} until ${formatDate(endDate, 'MMM d, yyyy')}.`;
     }
-    return base;
-  }, [frequencyType, startDate, endOfMonth, intervalDays]);
+    return basePreview;
+  }, [frequencyType, startDate, endDate, endOfMonth, intervalDays]);
 
   const handleSubmit = (e) => {
     e.preventDefault();
@@ -212,6 +225,12 @@ const RecurringForm = ({
       : walletId || getPrimaryWalletId(wallets);
     if (!resolvedWalletId) {
       setWalletError('No active wallet is available. Please refresh and try again.');
+      return;
+    }
+    const effectiveStartDate =
+      frequencyType === 'flexible_monthly' ? null : startDate || todayLocalYmd();
+    if (endDate && effectiveStartDate && endDate < effectiveStartDate) {
+      setWalletError('End date must be on or after the start date.');
       return;
     }
     setWalletError('');
@@ -232,7 +251,8 @@ const RecurringForm = ({
       payment_method_id: type === 'income' ? null : paymentMethodId,
       frequency_type: frequencyType,
       day_of_month: isFixedCal ? anchorDay : null,
-      start_date: frequencyType === 'flexible_monthly' ? null : startDate || todayLocalYmd(),
+      start_date: effectiveStartDate,
+      end_date: endDate || null,
       interval_days: frequencyType === 'interval' ? Math.max(1, parseInt(intervalDays, 10) || 1) : null,
       end_of_month: isFixedCal ? Boolean(endOfMonth) : false,
       expense_class: type === 'income' ? 'essential' : expenseClass,
@@ -534,6 +554,35 @@ const RecurringForm = ({
                       </div>
                     )}
                   </div>
+
+                  <div className="ww-rec-field">
+                    <label htmlFor={endDateId}>
+                      <Calendar size={13} className="ww-inline-icon" aria-hidden="true" /> End Date
+                      (optional)
+                    </label>
+                    <input
+                      id={endDateId}
+                      type="date"
+                      min={startDate || undefined}
+                      value={endDate}
+                      onChange={(e) => setEndDate(e.target.value)}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {frequencyType === 'flexible_monthly' && (
+                <div className="ww-rec-field">
+                  <label htmlFor={endDateId}>
+                    <Calendar size={13} className="ww-inline-icon" aria-hidden="true" /> End Date
+                    (optional)
+                  </label>
+                  <input
+                    id={endDateId}
+                    type="date"
+                    value={endDate}
+                    onChange={(e) => setEndDate(e.target.value)}
+                  />
                 </div>
               )}
 

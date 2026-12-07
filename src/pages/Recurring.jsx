@@ -17,7 +17,14 @@ import { useCategories } from '../hooks/useCategories';
 import { usePaymentMethods } from '../hooks/usePaymentMethods';
 import { useFeedback } from '../context/FeedbackContext';
 import { formatCurrency, formatDate } from '../utils/format';
-import { isRecurringStartedForMonth, parseYmd, resolveRecurringExpenseClass } from '../utils/budgetMath';
+import {
+  computeNextRecurringDate,
+  isRecurringEndedForMonth,
+  isRecurringStartedForMonth,
+  parseYmd,
+  resolveRecurringExpenseClass,
+  todayLocalYmd,
+} from '../utils/budgetMath';
 import RecurringForm from '../components/RecurringForm';
 import CategoryIcon from '../components/CategoryIcon';
 import './Recurring.css';
@@ -51,36 +58,39 @@ function normalizeToMonthlyAmount(item) {
 
 function describeSchedule(item) {
   const freq = String(item.frequency_type || 'monthly').toLowerCase();
+  let baseText;
   if (freq === 'flexible_monthly') {
-    return 'Flexible monthly — 1-tap checklist anytime each month';
-  }
-  if (freq === 'interval') {
+    baseText = 'Flexible monthly — 1-tap checklist anytime each month';
+  } else if (freq === 'interval') {
     const intervalDays = Number(item.interval_days) || 30;
     const base = `Every ${intervalDays} ${intervalDays === 1 ? 'day' : 'days'}`;
-    return item.start_date ? `${base} • from ${formatDate(item.start_date, 'MMM d, yyyy')}` : base;
-  }
-  if (freq === 'semi_annual') {
+    baseText = item.start_date
+      ? `${base} • from ${formatDate(item.start_date, 'MMM d, yyyy')}`
+      : base;
+  } else if (freq === 'semi_annual') {
     const anchor = parseYmd(item.start_date);
     const dayLabel = item.end_of_month
       ? 'last day'
       : getOrdinal(item.day_of_month || anchor?.day || 1);
-    return item.start_date
+    baseText = item.start_date
       ? `Every 6 months (${dayLabel}) • from ${formatDate(item.start_date, 'MMM d, yyyy')}`
       : `Every 6 months on the ${dayLabel}`;
-  }
-  if (freq === 'annual') {
+  } else if (freq === 'annual') {
     if (item.end_of_month && item.start_date) {
-      return `Yearly on the last day of ${formatDate(item.start_date, 'MMMM')}`;
+      baseText = `Yearly on the last day of ${formatDate(item.start_date, 'MMMM')}`;
+    } else {
+      baseText = item.start_date
+        ? `Yearly on ${formatDate(item.start_date, 'MMMM d')}`
+        : `Yearly on the ${getOrdinal(item.day_of_month || 1)}`;
     }
-    return item.start_date
-      ? `Yearly on ${formatDate(item.start_date, 'MMMM d')}`
-      : `Yearly on the ${getOrdinal(item.day_of_month || 1)}`;
+  } else if (item.end_of_month) {
+    baseText = 'Last day of every month';
+  } else {
+    const dom = Number(item.day_of_month || parseYmd(item.start_date)?.day || 1);
+    baseText = `Posts on the ${getOrdinal(dom)} of every month`;
   }
-  if (item.end_of_month) {
-    return 'Last day of every month';
-  }
-  const dom = Number(item.day_of_month || parseYmd(item.start_date)?.day || 1);
-  return `Posts on the ${getOrdinal(dom)} of every month`;
+
+  return item.end_date ? `${baseText} • until ${formatDate(item.end_date, 'MMM d, yyyy')}` : baseText;
 }
 
 const Recurring = () => {
@@ -153,6 +163,7 @@ const Recurring = () => {
     recurring.forEach((item) => {
       if (item.is_active === false) return;
       if (!isRecurringStartedForMonth(item, nowYear, nowMonth)) return;
+      if (isRecurringEndedForMonth(item, nowYear, nowMonth)) return;
       const monthlyVal = normalizeToMonthlyAmount(item);
 
       if (item.type === 'income') {
@@ -170,6 +181,8 @@ const Recurring = () => {
       nonEssentialWants,
     };
   }, [recurring]);
+
+  const todayYmd = todayLocalYmd();
 
   return (
     <div className="recurring-page">
@@ -256,6 +269,8 @@ const Recurring = () => {
             const expClass = resolveRecurringExpenseClass(item);
             const wantsPct =
               item.spillover_wants_pct != null ? Number(item.spillover_wants_pct) : 50;
+            const nextDueYmd = computeNextRecurringDate(item, todayYmd);
+            const hasEnded = Boolean(item.end_date) && nextDueYmd === null;
 
             return (
               <motion.article
@@ -290,6 +305,19 @@ const Recurring = () => {
                       {!isIncome && item.is_variable_bill && (
                         <span className="rec-variable-pill">
                           Variable Cap ({wantsPct}/{100 - wantsPct})
+                        </span>
+                      )}
+
+                      {hasEnded && (
+                        <span
+                          className="rec-variable-pill"
+                          style={{
+                            background: 'rgba(240, 100, 120, 0.14)',
+                            border: '1px solid rgba(240, 100, 120, 0.34)',
+                            color: '#FF9BA9',
+                          }}
+                        >
+                          Ended {formatDate(item.end_date, 'MMM d, yyyy')}
                         </span>
                       )}
 

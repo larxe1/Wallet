@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useId, useMemo } from 'react';
 import { format, subDays } from 'date-fns';
 import { motion, AnimatePresence } from 'motion/react';
-import { X, Calculator, Layers, ShieldCheck, Sparkles, AlertTriangle, Gauge } from 'lucide-react';
+import { X, Calculator, Layers, ShieldCheck, Sparkles, AlertTriangle, Gauge, PiggyBank } from 'lucide-react';
 import { parseLocalDate } from '../utils/format';
 import { getPrimaryWalletId } from '../utils/ledgerStart';
 import {
@@ -23,6 +23,7 @@ const ExpenseForm = ({
   categories = [],
   paymentMethods = [],
   variableBills = [],
+  sinkingFunds = [],
   defaultDate,
   utilitiesBudgetActive = false,
 }) => {
@@ -35,6 +36,8 @@ const ExpenseForm = ({
   const dateFieldId = `expense-date-${uid}`;
   const variableBillFieldId = `expense-varbill-${uid}`;
   const efSwitchId = `expense-ef-${uid}`;
+  const sfSwitchId = `expense-sf-${uid}`;
+  const sfSelectId = `expense-sf-select-${uid}`;
   const installmentSwitchId = `expense-installment-${uid}`;
   const installmentMonthsId = `expense-months-${uid}`;
 
@@ -49,9 +52,24 @@ const ExpenseForm = ({
   const [variableBillId, setVariableBillId] = useState('');
   const [variableBillManuallySet, setVariableBillManuallySet] = useState(false);
   const [useEmergencyFund, setUseEmergencyFund] = useState(false);
+  const [useSinkingFund, setUseSinkingFund] = useState(false);
+  const [sinkingFundId, setSinkingFundId] = useState('');
   const [isInstallment, setIsInstallment] = useState(false);
   const [installmentMonths, setInstallmentMonths] = useState(2);
   const [showCalc, setShowCalc] = useState(false);
+
+  const activeSinkingFunds = useMemo(
+    () => (sinkingFunds || []).filter((f) => f && f.is_active !== false),
+    [sinkingFunds],
+  );
+
+  const selectableSinkingFunds = useMemo(() => {
+    if (expense?.sinking_fund_id && !activeSinkingFunds.some((f) => f.id === expense.sinking_fund_id)) {
+      const existing = (sinkingFunds || []).find((f) => f && f.id === expense.sinking_fund_id);
+      if (existing) return [...activeSinkingFunds, existing];
+    }
+    return activeSinkingFunds;
+  }, [activeSinkingFunds, sinkingFunds, expense]);
 
   const activeVariableBills = useMemo(
     () =>
@@ -82,9 +100,10 @@ const ExpenseForm = ({
       null
     : null;
   const isLinkedToRecurringRule = Boolean(expense?.is_recurring || expense?.recurring_id);
-  const isLinkedRecurring = !useEmergencyFund && (isLinkedToRecurringRule || Boolean(variableBillId));
+  const isLinkedRecurring =
+    !useEmergencyFund && !useSinkingFund && (isLinkedToRecurringRule || Boolean(variableBillId));
   const effectiveExpenseClass = (() => {
-    if (useEmergencyFund) return 'non_essential';
+    if (useEmergencyFund || useSinkingFund) return 'non_essential';
     if (variableBillId) {
       if (selectedBill) {
         return resolveRecurringExpenseClass(selectedBill);
@@ -100,11 +119,24 @@ const ExpenseForm = ({
     return 'non_essential';
   })();
 
+  const selectedSinkingFund = useMemo(
+    () => selectableSinkingFunds.find((f) => f.id === sinkingFundId) || null,
+    [selectableSinkingFunds, sinkingFundId],
+  );
+
   const routingHint = (() => {
     if (useEmergencyFund) {
       return utilitiesBudgetActive
         ? "Deducts from your Emergency Fund (won't affect Wants, Grocery, or Utilities)"
         : "Deducts from your Emergency Fund (won't affect Wants or Grocery)";
+    }
+    if (useSinkingFund) {
+      if (selectedSinkingFund) {
+        return utilitiesBudgetActive
+          ? `Deducts from Sinking Fund: ${selectedSinkingFund.name} (won't affect Wants, Grocery, or Utilities)`
+          : `Deducts from Sinking Fund: ${selectedSinkingFund.name} (won't affect Wants or Grocery)`;
+      }
+      return 'Select a Sinking Fund to deduct from';
     }
     if (variableBillId) {
       const billName =
@@ -161,8 +193,11 @@ const ExpenseForm = ({
           : 'non_essential',
       );
       const efFlag = Boolean(expense.use_emergency_fund);
+      const sfId = !efFlag && expense.sinking_fund_id ? String(expense.sinking_fund_id) : '';
       setUseEmergencyFund(efFlag);
-      const existingBillId = efFlag ? '' : expense.variable_bill_id || '';
+      setUseSinkingFund(Boolean(sfId));
+      setSinkingFundId(sfId || activeSinkingFunds[0]?.id || '');
+      const existingBillId = efFlag || sfId ? '' : expense.variable_bill_id || '';
       setVariableBillId(existingBillId);
       setVariableBillManuallySet(Boolean(existingBillId));
       setIsInstallment(false);
@@ -187,6 +222,8 @@ const ExpenseForm = ({
       );
       setExpenseClass('non_essential');
       setUseEmergencyFund(false);
+      setUseSinkingFund(false);
+      setSinkingFundId(activeSinkingFunds[0]?.id || '');
       setVariableBillId(initialMatches.length === 1 ? initialMatches[0].id : '');
       setVariableBillManuallySet(false);
       setIsInstallment(false);
@@ -194,7 +231,16 @@ const ExpenseForm = ({
     }
     setWalletError('');
     setShowCalc(false);
-  }, [expense, wallets, categories, paymentMethods, activeVariableBills, defaultDate, isOpen]);
+  }, [
+    expense,
+    wallets,
+    categories,
+    paymentMethods,
+    activeVariableBills,
+    activeSinkingFunds,
+    defaultDate,
+    isOpen,
+  ]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -209,7 +255,7 @@ const ExpenseForm = ({
 
   const handleCategoryChange = (nextCatId) => {
     setCategoryId(nextCatId);
-    if (!expense && !variableBillManuallySet && !useEmergencyFund) {
+    if (!expense && !variableBillManuallySet && !useEmergencyFund && !useSinkingFund) {
       const matches = activeVariableBills.filter(
         (b) => (b.category_id ?? b.categoryId) === nextCatId,
       );
@@ -226,6 +272,7 @@ const ExpenseForm = ({
     setVariableBillId(nextBillId);
     if (nextBillId) {
       setUseEmergencyFund(false);
+      setUseSinkingFund(false);
       const matched = activeVariableBills.find((b) => b.id === nextBillId);
       const billCatId = matched?.category_id ?? matched?.categoryId;
       if (billCatId) {
@@ -238,7 +285,24 @@ const ExpenseForm = ({
     setUseEmergencyFund((prev) => {
       const next = !prev;
       if (next) {
+        setUseSinkingFund(false);
         setVariableBillId('');
+      } else if (!expense && !variableBillManuallySet && matchingCategoryBills.length === 1) {
+        setVariableBillId(matchingCategoryBills[0].id);
+      }
+      return next;
+    });
+  };
+
+  const handleToggleSinkingFund = () => {
+    setUseSinkingFund((prev) => {
+      const next = !prev;
+      if (next) {
+        setUseEmergencyFund(false);
+        setVariableBillId('');
+        if (!sinkingFundId && selectableSinkingFunds[0]?.id) {
+          setSinkingFundId(selectableSinkingFunds[0].id);
+        }
       } else if (!expense && !variableBillManuallySet && matchingCategoryBills.length === 1) {
         setVariableBillId(matchingCategoryBills[0].id);
       }
@@ -258,6 +322,10 @@ const ExpenseForm = ({
       setWalletError('No active wallet is available. Please refresh and try again.');
       return;
     }
+    if (useSinkingFund && !sinkingFundId) {
+      setWalletError('Please select a sinking fund.');
+      return;
+    }
     setWalletError('');
 
     onSave({
@@ -268,8 +336,9 @@ const ExpenseForm = ({
       payment_method_id: paymentMethodId,
       expense_date: date,
       expense_class: effectiveExpenseClass,
-      variable_bill_id: useEmergencyFund ? null : variableBillId || null,
+      variable_bill_id: useEmergencyFund || useSinkingFund ? null : variableBillId || null,
       use_emergency_fund: useEmergencyFund,
+      sinking_fund_id: !useEmergencyFund && useSinkingFund ? sinkingFundId || null : null,
       is_installment: isInstallment,
       installment_months: isInstallment
         ? Math.min(60, Math.max(2, parseInt(installmentMonths, 10) || 2))
@@ -398,7 +467,7 @@ const ExpenseForm = ({
                   ))}
                 </select>
 
-                {matchingCategoryBills.length >= 2 && !useEmergencyFund && (
+                {matchingCategoryBills.length >= 2 && !useEmergencyFund && !useSinkingFund && (
                   <div
                     role="group"
                     aria-label="Link to Variable Bill"
@@ -502,13 +571,73 @@ const ExpenseForm = ({
                 </div>
               </div>
 
+              <div className="ww-installment-card">
+                <div className="ww-installment-header">
+                  <div className="ww-installment-label-wrap">
+                    <PiggyBank
+                      size={15}
+                      strokeWidth={2.2}
+                      style={{ color: '#35D49A' }}
+                      aria-hidden="true"
+                    />
+                    <label htmlFor={sfSwitchId} className="ww-installment-label">
+                      Paid from Sinking Fund
+                    </label>
+                  </div>
+
+                  <button
+                    id={sfSwitchId}
+                    type="button"
+                    role="switch"
+                    aria-checked={useSinkingFund}
+                    disabled={selectableSinkingFunds.length === 0 && !useSinkingFund}
+                    className={`ww-switch ${useSinkingFund ? 'active' : ''}`}
+                    style={
+                      selectableSinkingFunds.length === 0 && !useSinkingFund
+                        ? { opacity: 0.45, cursor: 'not-allowed' }
+                        : undefined
+                    }
+                    onClick={handleToggleSinkingFund}
+                  >
+                    <motion.span
+                      className="ww-switch-thumb"
+                      layout
+                      transition={{ type: 'spring', stiffness: 520, damping: 34 }}
+                    />
+                  </button>
+                </div>
+
+                {useSinkingFund && (
+                  <div className="ww-field ww-installment-months-field">
+                    <label htmlFor={sfSelectId}>Sinking Fund</label>
+                    <select
+                      id={sfSelectId}
+                      value={sinkingFundId}
+                      onChange={(e) => setSinkingFundId(e.target.value)}
+                      required
+                    >
+                      <option value="">Select a sinking fund...</option>
+                      {selectableSinkingFunds.map((sf) => (
+                        <option key={sf.id} value={sf.id}>
+                          {sf.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+
               <p
                 role="status"
                 style={{
                   margin: 0,
                   fontSize: '0.76rem',
                   fontWeight: 600,
-                  color: useEmergencyFund ? '#B4A8FC' : 'var(--text-secondary, #98B3AA)',
+                  color: useEmergencyFund
+                    ? '#B4A8FC'
+                    : useSinkingFund
+                      ? '#35D49A'
+                      : 'var(--text-secondary, #98B3AA)',
                 }}
               >
                 {routingHint}
@@ -550,7 +679,7 @@ const ExpenseForm = ({
                   <select
                     id={variableBillFieldId}
                     value={variableBillId}
-                    disabled={useEmergencyFund}
+                    disabled={useEmergencyFund || useSinkingFund}
                     onChange={(e) => handleVariableBillChange(e.target.value)}
                   >
                     <option value="">None (regular expense)</option>

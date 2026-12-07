@@ -9,6 +9,7 @@ import {
   toCents,
   todayLocalYmd,
   V2_4_MIGRATION_REQUIRED_ERROR,
+  V2_7_MIGRATION_REQUIRED_ERROR,
 } from '../utils/budgetMath';
 import { fetchAllPages } from '../utils/supabasePagination';
 
@@ -287,6 +288,7 @@ export const useBudgetPlan = (month, year) => {
         name: String(fund.name || '').trim(),
         target_amount: Number(fund.target_amount),
         saved_amount: Number(fund.saved_amount ?? 0),
+        start_date: fund.start_date || null,
         target_date: fund.target_date,
         cadence: fund.cadence || 'one_time',
         monthly_override:
@@ -298,11 +300,25 @@ export const useBudgetPlan = (month, year) => {
         is_active: fund.is_active !== false,
       };
 
-      const { data: created, error: err } = await supabase
+      let { data: created, error: err } = await supabase
         .from('sinking_funds')
         .insert([payload])
         .select('*')
         .single();
+
+      if (err && isSchemaMissingError(err) && 'start_date' in payload) {
+        if (payload.start_date) {
+          throw new Error(V2_7_MIGRATION_REQUIRED_ERROR);
+        }
+        const { start_date: _sd, ...legacyPayload } = payload;
+        const retry = await supabase
+          .from('sinking_funds')
+          .insert([legacyPayload])
+          .select('*')
+          .single();
+        created = retry.data;
+        err = retry.error;
+      }
 
       if (err) throw err;
       setSinkingFunds((prev) =>
@@ -327,14 +343,31 @@ export const useBudgetPlan = (month, year) => {
     try {
       const payload = { ...updates };
       if (payload.monthly_override === '') payload.monthly_override = null;
+      if ('start_date' in payload) payload.start_date = payload.start_date || null;
 
-      const { data: updated, error: err } = await supabase
+      let { data: updated, error: err } = await supabase
         .from('sinking_funds')
         .update(payload)
         .eq('id', id)
         .eq('user_id', user.id)
         .select('*')
         .single();
+
+      if (err && isSchemaMissingError(err) && 'start_date' in payload) {
+        if (payload.start_date) {
+          throw new Error(V2_7_MIGRATION_REQUIRED_ERROR);
+        }
+        const { start_date: _sd, ...legacyPayload } = payload;
+        const retry = await supabase
+          .from('sinking_funds')
+          .update(legacyPayload)
+          .eq('id', id)
+          .eq('user_id', user.id)
+          .select('*')
+          .single();
+        updated = retry.data;
+        err = retry.error;
+      }
 
       if (err) throw err;
       setSinkingFunds((prev) => prev.map((f) => (f.id === id ? updated : f)));
@@ -414,6 +447,15 @@ export const useBudgetPlan = (month, year) => {
           .eq('user_id', user.id);
         if (splitUpdateErr) throw splitUpdateErr;
       }
+    }
+
+    const { error: clearExpErr } = await supabase
+      .from('expenses')
+      .update({ sinking_fund_id: null })
+      .eq('user_id', user.id)
+      .eq('sinking_fund_id', id);
+    if (clearExpErr && !isSchemaMissingError(clearExpErr)) {
+      throw clearExpErr;
     }
 
     const { error: deleteFundErr } = await supabase

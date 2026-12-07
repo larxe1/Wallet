@@ -25,6 +25,7 @@ import {
   formatYmd,
   isEssentialExpense,
   isGroceryBudgetExpense,
+  isSinkingFundExpense,
   isUtilitiesBudgetExpense,
   projectRecurringForMonth,
   resolveRecurringExpenseClass,
@@ -506,10 +507,14 @@ const Calendar = () => {
                     {dayExpenses.map((exp) => {
                       const catName = exp.categories?.name;
                       const isEmergencyFund = Boolean(exp.use_emergency_fund);
-                      const isEssential = !isEmergencyFund && isEssentialExpense(exp, catName);
-                      const isGrocery = !isEmergencyFund && isGroceryBudgetExpense(exp, catName);
+                      const isSinkingFund = isSinkingFundExpense(exp);
+                      const isEssential =
+                        !isEmergencyFund && !isSinkingFund && isEssentialExpense(exp, catName);
+                      const isGrocery =
+                        !isEmergencyFund && !isSinkingFund && isGroceryBudgetExpense(exp, catName);
                       const isUtilities =
                         !isEmergencyFund &&
+                        !isSinkingFund &&
                         utilitiesBudgetActive &&
                         isUtilitiesBudgetExpense(exp, catName);
                       return (
@@ -546,6 +551,16 @@ const Calendar = () => {
                                     }}
                                   >
                                     Emergency Fund
+                                  </span>
+                                ) : isSinkingFund ? (
+                                  <span
+                                    className="cal-class-pill"
+                                    style={{
+                                      background: 'rgba(40, 201, 145, 0.14)',
+                                      color: '#35D49A',
+                                    }}
+                                  >
+                                    Sinking Fund
                                   </span>
                                 ) : isEssential ? (
                                   <span className="cal-class-pill is-essential">Essential</span>
@@ -656,6 +671,7 @@ const Calendar = () => {
         categories={categories}
         paymentMethods={paymentMethods}
         variableBills={variableBills}
+        sinkingFunds={sinkingFunds}
         utilitiesBudgetActive={utilitiesBudgetActive}
       />
 

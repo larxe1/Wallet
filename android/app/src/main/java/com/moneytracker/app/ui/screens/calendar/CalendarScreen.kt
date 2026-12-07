@@ -439,12 +439,13 @@ fun CalendarScreen(
             categories = state.categories,
             paymentMethods = state.paymentMethods,
             variableBillRules = variableBillRules,
+            sinkingFunds = state.sinkingFunds,
             defaultDate = sheetDefaultDate ?: state.selectedDate,
             onDismiss = {
                 showExpenseSheet = false
                 sheetDefaultDate = null
             },
-            onSave = { walletId, categoryId, paymentMethodId, amount, description, expenseDate, installmentMonths, expenseClass, variableBillId, useEmergencyFund ->
+            onSave = { walletId, categoryId, paymentMethodId, amount, description, expenseDate, installmentMonths, expenseClass, variableBillId, useEmergencyFund, sinkingFundId ->
                 viewModel.addExpense(
                     walletId = walletId,
                     categoryId = categoryId,
@@ -455,7 +456,8 @@ fun CalendarScreen(
                     installmentMonths = installmentMonths,
                     expenseClass = expenseClass,
                     variableBillId = variableBillId,
-                    useEmergencyFund = useEmergencyFund
+                    useEmergencyFund = useEmergencyFund,
+                    sinkingFundId = sinkingFundId
                 ) { success ->
                     if (success) {
                         showExpenseSheet = false

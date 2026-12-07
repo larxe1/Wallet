@@ -116,6 +116,7 @@ fun RecurringScreen(
                 state.items.forEach { item ->
                     if (!item.isActive || item.type.equals("income", ignoreCase = true)) return@forEach
                     if (!FinanceMath.isRecurringStartedForMonth(item, today.year, today.monthValue)) return@forEach
+                    if (FinanceMath.isRecurringEndedForMonth(item, today.year, today.monthValue)) return@forEach
                     val freq = item.frequencyType.lowercase(Locale.US)
                     val normalized = when {
                         freq == "interval" && (item.intervalDays ?: 0) > 0 ->
@@ -227,7 +228,7 @@ fun RecurringScreen(
                 showFormSheet = false
                 editingItem = null
             },
-            onSave = { type, amount, description, walletId, categoryId, paymentMethodId, frequencyType, dayOfMonth, startDate, intervalDays, isActive, expenseClass, endOfMonth, isVariableBill, spilloverWantsPct ->
+            onSave = { type, amount, description, walletId, categoryId, paymentMethodId, frequencyType, dayOfMonth, startDate, intervalDays, isActive, expenseClass, endOfMonth, isVariableBill, spilloverWantsPct, endDate ->
                 viewModel.saveRecurring(
                     editingId = editingItem?.id,
                     type = type,
@@ -244,7 +245,8 @@ fun RecurringScreen(
                     expenseClass = expenseClass,
                     endOfMonth = endOfMonth,
                     isVariableBill = isVariableBill,
-                    spilloverWantsPct = spilloverWantsPct
+                    spilloverWantsPct = spilloverWantsPct,
+                    endDate = endDate
                 ) { success ->
                     if (success) {
                         showFormSheet = false
@@ -285,6 +287,15 @@ private fun RecurringRuleCard(
     val accentColor = if (isIncome) ObsidianColors.EmeraldPrimary else ObsidianColors.Danger
     val resolvedClass = FinanceMath.resolveRecurringExpenseClass(item)
     val isEssential = resolvedClass == FinanceMath.EXPENSE_CLASS_ESSENTIAL
+    val today = remember { LocalDate.now() }
+    val endParsed = remember(item.endDate) { FinanceMath.parseLocalDate(item.endDate) }
+    val nextDue = remember(item, today) {
+        if (item.isActive) FinanceMath.computeNextRecurringDate(item, today) else null
+    }
+    val isEnded = endParsed != null && (today.isAfter(endParsed) || (item.isActive && nextDue == null))
+    val endFormatted = remember(item.endDate) {
+        item.endDate?.let { FinanceMath.formatDateDisplay(it, "MMM d, yyyy").takeIf { s -> s.isNotEmpty() } }
+    }
 
     ObsidianSurfaceCard(
         modifier = Modifier
@@ -363,6 +374,25 @@ private fun RecurringRuleCard(
                         }
                     }
 
+                    if (endFormatted != null) {
+                        Surface(
+                            color = if (isEnded) {
+                                ObsidianColors.Danger.copy(alpha = 0.14f)
+                            } else {
+                                ObsidianColors.Warning.copy(alpha = 0.14f)
+                            },
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = if (isEnded) "Ended $endFormatted" else "Ends $endFormatted",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isEnded) ObsidianColors.Danger else ObsidianColors.Warning,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                maxLines = 1
+                            )
+                        }
+                    }
+
                     item.categories?.let { cat ->
                         Surface(
                             color = ObsidianColors.JadeElevated,
@@ -423,7 +453,7 @@ private fun RecurringRuleCard(
                     tint = ObsidianColors.ElectricViolet,
                     modifier = Modifier.size(15.dp)
                 )
-                val scheduleText = when (freq) {
+                val baseScheduleText = when (freq) {
                     "flexible_monthly" -> "Flexible Monthly • Anytime this month"
                     "interval" -> {
                         val unit = if (intervalDays == 1) "day" else "days"
@@ -471,6 +501,11 @@ private fun RecurringRuleCard(
                             "Every month on the ${FinanceMath.getOrdinalDay(item.dayOfMonth ?: 1)}"
                         }
                     }
+                }
+                val scheduleText = if (endFormatted != null) {
+                    "$baseScheduleText • until $endFormatted"
+                } else {
+                    baseScheduleText
                 }
                 Text(
                     text = scheduleText,

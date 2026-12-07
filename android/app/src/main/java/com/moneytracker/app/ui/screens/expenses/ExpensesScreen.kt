@@ -137,6 +137,7 @@ fun ExpensesScreen(
 
     val categoryMap = remember(uiState.categories) { uiState.categories.associateBy { it.id } }
     val paymentMethodMap = remember(uiState.paymentMethods) { uiState.paymentMethods.associateBy { it.id } }
+    val sinkingFundMap = remember(uiState.sinkingFunds) { uiState.sinkingFunds.associateBy { it.id } }
 
     Box(modifier = Modifier.fillMaxSize()) {
         PullToRefreshBox(
@@ -296,7 +297,7 @@ fun ExpensesScreen(
             item(key = "kpis") {
                 val essentialTotal = remember(uiState.filteredExpenses, categoryMap) {
                     uiState.filteredExpenses.sumOf { exp ->
-                        if (exp.useEmergencyFund) return@sumOf 0.0
+                        if (exp.useEmergencyFund || FinanceMath.isSinkingFundExpense(exp)) return@sumOf 0.0
                         val catName = categoryMap[exp.categoryId]?.name ?: exp.categories?.name
                         if (FinanceMath.isEssentialExpense(exp, catName)) {
                             exp.amount
@@ -307,7 +308,7 @@ fun ExpensesScreen(
                 }
                 val wantsTotal = remember(uiState.filteredExpenses, categoryMap) {
                     uiState.filteredExpenses.sumOf { exp ->
-                        if (exp.useEmergencyFund) return@sumOf 0.0
+                        if (exp.useEmergencyFund || FinanceMath.isSinkingFundExpense(exp)) return@sumOf 0.0
                         val catName = categoryMap[exp.categoryId]?.name ?: exp.categories?.name
                         if (!FinanceMath.isEssentialExpense(exp, catName)) {
                             exp.amount
@@ -617,11 +618,13 @@ fun ExpensesScreen(
                 items(uiState.filteredExpenses, key = { it.id }) { expense ->
                     val category = categoryMap[expense.categoryId]
                     val method = paymentMethodMap[expense.paymentMethodId]
+                    val sfName = expense.sinkingFundId?.let { sinkingFundMap[it]?.name }
 
                     ExpenseLedgerCard(
                         expense = expense,
                         category = category,
                         paymentMethod = method,
+                        sinkingFundName = sfName,
                         onEdit = {
                             editingExpense = expense
                             isFormOpen = true
@@ -739,11 +742,12 @@ fun ExpensesScreen(
             categories = uiState.categories,
             paymentMethods = uiState.paymentMethods,
             variableBillRules = uiState.variableBillRules,
+            sinkingFunds = uiState.sinkingFunds,
             onDismiss = {
                 isFormOpen = false
                 editingExpense = null
             },
-            onSave = { walletId, categoryId, paymentMethodId, amount, description, expenseDate, installmentMonths, expenseClass, variableBillId, useEmergencyFund ->
+            onSave = { walletId, categoryId, paymentMethodId, amount, description, expenseDate, installmentMonths, expenseClass, variableBillId, useEmergencyFund, sinkingFundId ->
                 val currentEditing = editingExpense
                 if (currentEditing != null) {
                     viewModel.updateExpense(
@@ -756,7 +760,8 @@ fun ExpensesScreen(
                         expenseDate = expenseDate,
                         expenseClass = expenseClass,
                         variableBillId = variableBillId,
-                        useEmergencyFund = useEmergencyFund
+                        useEmergencyFund = useEmergencyFund,
+                        sinkingFundId = sinkingFundId
                     ) { success ->
                         if (success) {
                             isFormOpen = false
@@ -774,7 +779,8 @@ fun ExpensesScreen(
                         installmentMonths = installmentMonths,
                         expenseClass = expenseClass,
                         variableBillId = variableBillId,
-                        useEmergencyFund = useEmergencyFund
+                        useEmergencyFund = useEmergencyFund,
+                        sinkingFundId = sinkingFundId
                     ) { success ->
                         if (success) {
                             isFormOpen = false
@@ -819,6 +825,7 @@ private fun ExpenseLedgerCard(
     expense: Expense,
     category: Category?,
     paymentMethod: PaymentMethod?,
+    sinkingFundName: String? = null,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -911,9 +918,11 @@ private fun ExpenseLedgerCard(
                         }
                     }
 
-                    // Essential / Wants / Emergency Fund badge
+                    // Essential / Wants / Emergency Fund / Sinking Fund badge
                     val badgeLabel = when {
                         expense.useEmergencyFund -> "Emergency Fund"
+                        FinanceMath.isSinkingFundExpense(expense) ->
+                            if (!sinkingFundName.isNullOrBlank()) "Sinking · $sinkingFundName" else "Sinking Fund"
                         isEssential -> "Essential"
                         else -> "Wants"
                     }

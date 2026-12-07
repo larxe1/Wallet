@@ -12,6 +12,9 @@ export const V2_4_MIGRATION_REQUIRED_ERROR =
 export const V2_5_MIGRATION_REQUIRED_ERROR =
   'Run supabase/migrations/20261206_v2_5_billing_installments_safety.sql in Supabase SQL Editor first.';
 
+export const V2_7_MIGRATION_REQUIRED_ERROR =
+  'Run supabase/migrations/20261207_v2_7_forecast_sinking_spend_and_end_date.sql in Supabase SQL Editor first.';
+
 export const LEDGER_START_YMD = `${String(LEDGER_START_YEAR).padStart(4, '0')}-${String(LEDGER_START_MONTH + 1).padStart(2, '0')}-01`;
 
 export function isOnOrAfterLedgerStart(dateStr) {
@@ -168,6 +171,12 @@ export function isEmergencyFundExpense(exp) {
   return Boolean(exp?.use_emergency_fund ?? exp?.useEmergencyFund);
 }
 
+export function isSinkingFundExpense(exp) {
+  return Boolean(
+    exp && !isEmergencyFundExpense(exp) && (exp.sinking_fund_id ?? exp.sinkingFundId),
+  );
+}
+
 export function isIncomeAllocationConstraintError(err) {
   if (!err) return false;
   const code = String(err.code || '').toUpperCase();
@@ -256,6 +265,7 @@ export function isLinkedRecurringExpense(exp) {
 export function isEssentialExpense(exp, categoryName) {
   if (!isLinkedRecurringExpense(exp)) return false;
   if (isEmergencyFundExpense(exp)) return false;
+  if (isSinkingFundExpense(exp)) return false;
   const resolvedCategory = categoryName ?? exp?.categories?.name ?? exp?.categoryName ?? null;
   return resolveExpenseClass(exp?.expense_class ?? exp?.expenseClass, resolvedCategory) === 'essential';
 }
@@ -263,6 +273,7 @@ export function isEssentialExpense(exp, categoryName) {
 export function isGroceryBudgetExpense(exp, categoryName) {
   if (!exp) return false;
   if (isEmergencyFundExpense(exp)) return false;
+  if (isSinkingFundExpense(exp)) return false;
   if (isLinkedRecurringExpense(exp)) return false;
   const resolvedCategory = categoryName ?? exp?.categories?.name ?? exp?.categoryName ?? null;
   return isGroceryCategory(resolvedCategory);
@@ -271,6 +282,7 @@ export function isGroceryBudgetExpense(exp, categoryName) {
 export function isUtilitiesBudgetExpense(exp, categoryName) {
   if (!exp) return false;
   if (isEmergencyFundExpense(exp)) return false;
+  if (isSinkingFundExpense(exp)) return false;
   if (isLinkedRecurringExpense(exp)) return false;
   const resolvedCategory = categoryName ?? exp?.categories?.name ?? exp?.categoryName ?? null;
   return isUtilitiesCategory(resolvedCategory);
@@ -377,14 +389,34 @@ export function isRecurringStartedForMonth(rule, year, month) {
   return Number(year) * 12 + safeMonth >= start.year * 12 + start.month;
 }
 
+/**
+ * Returns true when a recurring rule's end_date falls in a month strictly before (year, month 1..12).
+ * Rules with null/blank/unparseable end_date never expire.
+ */
+export function isRecurringEndedForMonth(rule, year, month) {
+  const end = parseYmd(rule?.end_date);
+  if (!end) return false;
+  const safeMonth = Math.min(12, Math.max(1, Number(month)));
+  return Number(year) * 12 + safeMonth > end.year * 12 + end.month;
+}
+
 function isVariableBillDueInMonth(rule, year, month, hasLinkedExpenses = false) {
   if (hasLinkedExpenses) return true;
   const freq = String(rule?.frequency_type || 'monthly').toLowerCase();
   const isFlexibleDue =
-    freq === 'flexible_monthly' && isRecurringStartedForMonth(rule, year, month);
+    freq === 'flexible_monthly' &&
+    isRecurringStartedForMonth(rule, year, month) &&
+    !isRecurringEndedForMonth(rule, year, month);
   const isScheduledDue =
     freq !== 'flexible_monthly' && getRecurringOccurrencesInMonth(rule, year, month).length > 0;
   return isFlexibleDue || isScheduledDue;
+}
+
+function filterOccurrencesByEndDate(occurrences, rule) {
+  const end = parseYmd(rule?.end_date);
+  if (!end || !occurrences.length) return occurrences;
+  const endStr = formatYmd(end.year, end.month, end.day);
+  return occurrences.filter((occ) => occ <= endStr);
 }
 
 /**
@@ -394,6 +426,7 @@ function isVariableBillDueInMonth(rule, year, month, hasLinkedExpenses = false) 
 export function getRecurringOccurrencesInMonth(rule, year, month) {
   if (!rule || rule.is_active === false) return [];
   const safeMonth = Math.min(12, Math.max(1, Number(month)));
+  if (isRecurringEndedForMonth(rule, year, safeMonth)) return [];
   const maxDay = daysInMonth(year, safeMonth);
   const freq = String(rule.frequency_type || 'monthly').toLowerCase();
   const endOfMonth = Boolean(rule.end_of_month);
@@ -421,7 +454,7 @@ export function getRecurringOccurrencesInMonth(rule, year, month) {
       cursor = addDaysYmd(cursor, intervalDays);
       safety++;
     }
-    return occurrences;
+    return filterOccurrencesByEndDate(occurrences, rule);
   }
 
   if (freq === 'semi_annual' || freq === 'annual') {
@@ -432,7 +465,7 @@ export function getRecurringOccurrencesInMonth(rule, year, month) {
     if (monthsDiff < 0 || monthsDiff % stepMonths !== 0) return [];
     const desiredDay = Math.max(1, Number(rule.day_of_month || anchor.day));
     const clampedDay = endOfMonth ? maxDay : Math.min(desiredDay, maxDay);
-    return [formatYmd(year, safeMonth, clampedDay)];
+    return filterOccurrencesByEndDate([formatYmd(year, safeMonth, clampedDay)], rule);
   }
 
   // Default: monthly
@@ -444,7 +477,7 @@ export function getRecurringOccurrencesInMonth(rule, year, month) {
     const startStr = formatYmd(start.year, start.month, start.day);
     if (occ < startStr) return [];
   }
-  return [occ];
+  return filterOccurrencesByEndDate([occ], rule);
 }
 
 /**
@@ -508,7 +541,12 @@ export function projectRecurringForMonth(
     const isIncome = String(rule.type || 'expense').toLowerCase() === 'income';
 
     if (freq === 'flexible_monthly') {
-      if (!isRecurringStartedForMonth(rule, year, safeMonth)) continue;
+      if (
+        !isRecurringStartedForMonth(rule, year, safeMonth) ||
+        isRecurringEndedForMonth(rule, year, safeMonth)
+      ) {
+        continue;
+      }
       if (isIncome) {
         const matched = monthInc.filter((i) => matchesRecurringIncomeRow(i, rule));
         flexibleItems.push({
@@ -519,7 +557,10 @@ export function projectRecurringForMonth(
         });
       } else {
         const matched = monthExp.filter(
-          (e) => e.recurring_id === rule.id || e.variable_bill_id === rule.id,
+          (e) =>
+            !isEmergencyFundExpense(e) &&
+            !isSinkingFundExpense(e) &&
+            (e.recurring_id === rule.id || e.variable_bill_id === rule.id),
         );
         flexibleItems.push({
           rule,
@@ -539,7 +580,12 @@ export function projectRecurringForMonth(
           .filter((i) => matchesRecurringIncomeRow(i, rule))
           .map((i) => String(i.income_date || '').slice(0, 10))
       : monthExp
-          .filter((e) => e.recurring_id === rule.id || e.variable_bill_id === rule.id)
+          .filter(
+            (e) =>
+              !isEmergencyFundExpense(e) &&
+              !isSinkingFundExpense(e) &&
+              (e.recurring_id === rule.id || e.variable_bill_id === rule.id),
+          )
           .map((e) => String(e.expense_date || '').slice(0, 10));
 
     const remainingOccurrences = suppressPostedOccurrences(occurrences, postedDates);
@@ -584,7 +630,8 @@ export function projectRecurringForMonth(
 }
 
 /**
- * Computes the next due date ('YYYY-MM-DD') for a recurring rule on or after todayYmd.
+ * Computes the next due date ('YYYY-MM-DD') for a recurring rule on or after todayYmd,
+ * or null when the rule has ended (candidate > end_date).
  */
 export function computeNextRecurringDate(rule, todayYmd = todayLocalYmd()) {
   const today = parseYmd(todayYmd) || parseYmd(todayLocalYmd());
@@ -592,19 +639,26 @@ export function computeNextRecurringDate(rule, todayYmd = todayLocalYmd()) {
   const lastPostedStr = rule.last_posted_date ? String(rule.last_posted_date).slice(0, 10) : null;
   const freq = String(rule.frequency_type || 'monthly').toLowerCase();
   const endOfMonth = Boolean(rule.end_of_month);
+  const end = parseYmd(rule?.end_date);
+  const endStr = end ? formatYmd(end.year, end.month, end.day) : null;
+  const finishCandidate = (cand) => {
+    if (!cand) return null;
+    if (endStr && cand > endStr) return null;
+    return cand;
+  };
 
   if (freq === 'flexible_monthly') {
     const start = parseYmd(rule.start_date);
     if (start && start.year * 12 + start.month > today.year * 12 + today.month) {
-      return formatYmd(start.year, start.month, 1);
+      return finishCandidate(formatYmd(start.year, start.month, 1));
     }
     const lp = parseYmd(lastPostedStr);
     if (lp && lp.year === today.year && lp.month === today.month) {
       const nextMonth = today.month === 12 ? 1 : today.month + 1;
       const nextYear = today.month === 12 ? today.year + 1 : today.year;
-      return formatYmd(nextYear, nextMonth, 1);
+      return finishCandidate(formatYmd(nextYear, nextMonth, 1));
     }
-    return todayStr;
+    return finishCandidate(todayStr);
   }
 
   if (freq === 'interval' && rule.start_date && Number(rule.interval_days) > 0) {
@@ -617,7 +671,7 @@ export function computeNextRecurringDate(rule, todayYmd = todayLocalYmd()) {
         cursor = addDaysYmd(cursor, step);
         safety++;
       }
-      return cursor;
+      return finishCandidate(cursor);
     }
   }
 
@@ -635,11 +689,12 @@ export function computeNextRecurringDate(rule, todayYmd = todayLocalYmd()) {
         const d = endOfMonth ? maxD : Math.min(desiredDay, maxD);
         const cand = formatYmd(y, m, d);
         if (cand > todayStr || (cand === todayStr && lastPostedStr !== todayStr)) {
-          return cand;
+          return finishCandidate(cand);
         }
         totalMonths += stepMonths;
         safety++;
       }
+      return null;
     }
   }
 
@@ -658,7 +713,7 @@ export function computeNextRecurringDate(rule, todayYmd = todayLocalYmd()) {
     const nextMax = daysInMonth(nextYear, nextMonth);
     candidate = formatYmd(nextYear, nextMonth, endOfMonth ? nextMax : Math.min(dom, nextMax));
   }
-  return candidate;
+  return finishCandidate(candidate);
 }
 
 /**
@@ -765,7 +820,7 @@ export function computeBudgetPlan({
   );
 
   const matchesVariableBillForPlan = (exp, rule) => {
-    if (!exp || !rule || isEmergencyFundExpense(exp)) return false;
+    if (!exp || !rule || isEmergencyFundExpense(exp) || isSinkingFundExpense(exp)) return false;
     const expVarId = exp.variable_bill_id ?? exp.variableBillId ?? null;
     const expRecId = exp.recurring_id ?? exp.recurringId ?? null;
     if (expVarId || expRecId) {
@@ -800,10 +855,46 @@ export function computeBudgetPlan({
     });
   }
 
-  // 0. Inter-bucket transfers (user-scoped, filtered to >= LEDGER_START_YMD)
+  // Sinking Fund tagged expenses (excluded from Wants/Grocery/Utilities/Essentials, deduct from fund effectiveSaved)
   const existingSinkingFundIds = new Set(
     (sinkingFunds || []).map((f) => f?.id).filter(Boolean),
   );
+  const sinkingFundMap = new Map(
+    (sinkingFunds || []).filter((f) => f?.id).map((f) => [f.id, f]),
+  );
+  const allTimeSinkingSpentByFundCents = new Map();
+  for (const exp of scopedAllExpenses) {
+    if (!isSinkingFundExpense(exp)) continue;
+    const fundId = exp.sinking_fund_id ?? exp.sinkingFundId ?? null;
+    if (fundId && existingSinkingFundIds.has(fundId)) {
+      allTimeSinkingSpentByFundCents.set(
+        fundId,
+        (allTimeSinkingSpentByFundCents.get(fundId) || 0) + toCents(exp.amount),
+      );
+    }
+  }
+
+  let monthSinkingFundSpentCents = 0;
+  const sinkingFundSpentItems = [];
+  for (const exp of scopedExpenses) {
+    if (!isSinkingFundExpense(exp)) continue;
+    const fundId = exp.sinking_fund_id ?? exp.sinkingFundId ?? null;
+    const fund = fundId ? sinkingFundMap.get(fundId) : null;
+    const amountCents = toCents(exp.amount);
+    const catName = exp.categories?.name ?? exp.categoryName ?? null;
+    monthSinkingFundSpentCents += amountCents;
+    sinkingFundSpentItems.push({
+      id: exp.id ?? null,
+      label: exp.description || catName || 'Sinking Fund Expense',
+      fundId,
+      fundName: fund?.name || 'Sinking Fund',
+      categoryName: catName || 'Uncategorized',
+      amount: fromCents(amountCents),
+      date: String(exp.expense_date || '').slice(0, 10),
+    });
+  }
+
+  // 0. Inter-bucket transfers (user-scoped, filtered to >= LEDGER_START_YMD)
   let allTimeEfNetTransferCents = 0;
   const allTimeSinkingTransferNetByFundCents = new Map();
   let monthEfLockedFromPlanCents = 0;
@@ -1100,7 +1191,12 @@ export function computeBudgetPlan({
     const amountCents = toCents(rule.amount);
 
     if (freq === 'flexible_monthly') {
-      if (!isRecurringStartedForMonth(rule, safeYear, safeMonth)) continue;
+      if (
+        !isRecurringStartedForMonth(rule, safeYear, safeMonth) ||
+        isRecurringEndedForMonth(rule, safeYear, safeMonth)
+      ) {
+        continue;
+      }
       const posted = scopedIncome.some((i) => matchesRecurringIncomeRow(i, rule));
       if (!posted) {
         unpostedRecurringIncomeCents += amountCents;
@@ -1260,16 +1356,21 @@ export function computeBudgetPlan({
     let unpostedCount = 0;
 
     if (freq === 'flexible_monthly') {
-      if (!isRecurringStartedForMonth(rule, safeYear, safeMonth)) continue;
+      if (
+        !isRecurringStartedForMonth(rule, safeYear, safeMonth) ||
+        isRecurringEndedForMonth(rule, safeYear, safeMonth)
+      ) {
+        continue;
+      }
       const posted = scopedExpenses.some(
-        (e) => !isEmergencyFundExpense(e) && e.recurring_id === rule.id,
+        (e) => !isEmergencyFundExpense(e) && !isSinkingFundExpense(e) && e.recurring_id === rule.id,
       );
       unpostedCount = posted ? 0 : 1;
     } else {
       const occurrences = getRecurringOccurrencesInMonth(rule, safeYear, safeMonth);
       if (!occurrences.length) continue;
       const postedCount = scopedExpenses.filter(
-        (e) => !isEmergencyFundExpense(e) && e.recurring_id === rule.id,
+        (e) => !isEmergencyFundExpense(e) && !isSinkingFundExpense(e) && e.recurring_id === rule.id,
       ).length;
       unpostedCount = Math.max(0, occurrences.length - postedCount);
     }
@@ -1325,7 +1426,7 @@ export function computeBudgetPlan({
   let wantsSpentFromWeekStartOnwardCents = 0;
   const wantsTodayItems = [];
   for (const exp of scopedExpenses) {
-    if (isEmergencyFundExpense(exp)) continue;
+    if (isEmergencyFundExpense(exp) || isSinkingFundExpense(exp)) continue;
     if ((exp.id != null && variableBillExpenseIds.has(exp.id)) || variableBillExpenseRefs.has(exp)) {
       continue;
     }
@@ -1395,7 +1496,8 @@ export function computeBudgetPlan({
     essentialVariableBillsReservedCents +
     postedEssentialExpensesCents;
 
-  // 4. Sinking Funds (centavo-rounded per fund)
+  // 4. Sinking Funds (centavo-rounded per fund, with start_date, past-target stop, cycle rollover, and spent deduction)
+  const viewedYm = safeYear * 12 + safeMonth;
   const sinkingFundContributions = (sinkingFunds || [])
     .filter((f) => f.is_active !== false)
     .map((fund) => {
@@ -1403,25 +1505,75 @@ export function computeBudgetPlan({
       const savedCents = Math.max(0, toCents(fund.saved_amount));
       const directAddedCents = allTimeDirectSinkingByFundCents.get(fund.id) || 0;
       const transferNetCents = allTimeSinkingTransferNetByFundCents.get(fund.id) || 0;
-      const effectiveSavedCents = savedCents + directAddedCents + transferNetCents;
+      const spentCents = allTimeSinkingSpentByFundCents.get(fund.id) || 0;
+      const effectiveSavedCents = Math.max(
+        0,
+        savedCents + directAddedCents + transferNetCents - spentCents,
+      );
       const remainingCents = Math.max(0, targetCents - effectiveSavedCents);
+      const startParsed = parseYmd(fund.start_date);
       const targetParsed = parseYmd(fund.target_date);
-      const monthsRemaining = targetParsed
-        ? monthsInclusive(safeYear, safeMonth, targetParsed.year, targetParsed.month)
-        : 1;
+      const cadence = String(fund.cadence || 'one_time').trim().toLowerCase();
       const hasOverride = fund.monthly_override != null && fund.monthly_override !== '';
-      const monthlySetAsideCents = hasOverride
-        ? Math.max(0, toCents(fund.monthly_override))
-        : Math.round(remainingCents / Math.max(1, monthsRemaining));
+      const overrideCents = hasOverride ? Math.max(0, toCents(fund.monthly_override)) : 0;
+
+      let monthsRemaining = 1;
+      let monthlySetAsideCents = 0;
+      let isNotStartedYet = false;
+      let isPastTarget = false;
+
+      if (startParsed && viewedYm < startParsed.year * 12 + startParsed.month) {
+        isNotStartedYet = true;
+        isPastTarget = false;
+        monthlySetAsideCents = 0;
+        monthsRemaining = targetParsed
+          ? monthsInclusive(startParsed.year, startParsed.month, targetParsed.year, targetParsed.month)
+          : 1;
+      } else if (targetParsed) {
+        const targetYm = targetParsed.year * 12 + targetParsed.month;
+        if (cadence === 'one_time' && viewedYm > targetYm) {
+          monthlySetAsideCents = 0;
+          monthsRemaining = 0;
+          isPastTarget = true;
+        } else if ((cadence === 'semi_annual' || cadence === 'annual') && viewedYm > targetYm) {
+          const step = cadence === 'semi_annual' ? 6 : 12;
+          let effectiveTargetYm = targetYm;
+          while (effectiveTargetYm < viewedYm) {
+            effectiveTargetYm += step;
+          }
+          monthsRemaining = effectiveTargetYm - viewedYm + 1;
+          monthlySetAsideCents =
+            remainingCents <= 0
+              ? 0
+              : hasOverride
+                ? overrideCents
+                : Math.round(remainingCents / monthsRemaining);
+        } else {
+          monthsRemaining = targetYm - viewedYm + 1;
+          monthlySetAsideCents =
+            remainingCents <= 0
+              ? 0
+              : hasOverride
+                ? overrideCents
+                : Math.round(remainingCents / monthsRemaining);
+        }
+      } else {
+        monthsRemaining = 1;
+        monthlySetAsideCents =
+          remainingCents <= 0 ? 0 : hasOverride ? overrideCents : remainingCents;
+      }
 
       return {
         fund,
         directAdded: fromCents(directAddedCents),
         transferNet: fromCents(transferNetCents),
+        spentFromFund: fromCents(spentCents),
         effectiveSaved: fromCents(effectiveSavedCents),
         remainingAmount: fromCents(remainingCents),
         monthsRemaining,
         monthlySetAside: fromCents(monthlySetAsideCents),
+        isNotStartedYet,
+        isPastTarget,
         _monthlySetAsideCents: monthlySetAsideCents,
       };
     });
@@ -1539,7 +1691,7 @@ export function computeBudgetPlan({
     let prevGrocerySpentCents = 0;
     let prevUtilitiesSpentCents = 0;
     for (const exp of prevScopedExpenses) {
-      if (isEmergencyFundExpense(exp)) continue;
+      if (isEmergencyFundExpense(exp) || isSinkingFundExpense(exp)) continue;
       if (
         (exp.id != null && prevVariableBillExpenseIds.has(exp.id)) ||
         prevVariableBillExpenseRefs.has(exp)
@@ -1859,7 +2011,8 @@ export function computeBudgetPlan({
     .filter(
       (r) =>
         String(r.frequency_type || '').toLowerCase() === 'flexible_monthly' &&
-        isRecurringStartedForMonth(r, safeYear, safeMonth),
+        isRecurringStartedForMonth(r, safeYear, safeMonth) &&
+        !isRecurringEndedForMonth(r, safeYear, safeMonth),
     )
     .map((rule) => {
       const isIncome = String(rule.type || 'expense').toLowerCase() === 'income';
@@ -1875,6 +2028,7 @@ export function computeBudgetPlan({
         rule.is_variable_bill
           ? matchesVariableBillForPlan(e, rule)
           : !isEmergencyFundExpense(e) &&
+            !isSinkingFundExpense(e) &&
             (e.recurring_id === rule.id || e.variable_bill_id === rule.id),
       );
       return {
@@ -1931,6 +2085,8 @@ export function computeBudgetPlan({
     monthEmergencyFundSpent: fromCents(monthEmergencyFundSpentCents),
     allTimeEmergencyFundSpent: fromCents(allTimeEmergencyFundSpentCents),
     emergencyFundSpentItems,
+    monthSinkingFundSpent: fromCents(monthSinkingFundSpentCents),
+    sinkingFundSpentItems,
     settledEmergencyBalance: fromCents(settledEmergencyBalanceCents),
     effectiveEmergencyBalance: fromCents(effectiveEmergencyBalanceCents),
     projectedEmergencyBalance: fromCents(projectedEmergencyBalanceCents),
@@ -2036,7 +2192,8 @@ function computeUnpostedRecurringForMonth(
     if (isIncome) {
       const scheduledOccurrences =
         freq === 'flexible_monthly'
-          ? isRecurringStartedForMonth(rule, safeYear, safeMonth)
+          ? isRecurringStartedForMonth(rule, safeYear, safeMonth) &&
+            !isRecurringEndedForMonth(rule, safeYear, safeMonth)
             ? 1
             : 0
           : getRecurringOccurrencesInMonth(rule, safeYear, safeMonth).length;
@@ -2045,7 +2202,12 @@ function computeUnpostedRecurringForMonth(
       const unpostedCount = Math.max(0, scheduledOccurrences - postedMatches);
       unpostedRecurringInflowCents += unpostedCount * ruleAmountCents;
     } else if (rule.is_variable_bill) {
-      const linked = monthExpenses.filter((e) => matchesRecurringExpenseRow(e, rule));
+      const linked = monthExpenses.filter(
+        (e) =>
+          !isEmergencyFundExpense(e) &&
+          !isSinkingFundExpense(e) &&
+          matchesRecurringExpenseRow(e, rule),
+      );
       const isDue = isVariableBillDueInMonth(rule, safeYear, safeMonth, linked.length > 0);
       if (!isDue) continue;
       const paidForBillInMonthCents = linked.reduce((s, e) => s + toCents(e.amount), 0);
@@ -2053,13 +2215,17 @@ function computeUnpostedRecurringForMonth(
     } else {
       const scheduledOccurrences =
         freq === 'flexible_monthly'
-          ? isRecurringStartedForMonth(rule, safeYear, safeMonth)
+          ? isRecurringStartedForMonth(rule, safeYear, safeMonth) &&
+            !isRecurringEndedForMonth(rule, safeYear, safeMonth)
             ? 1
             : 0
           : getRecurringOccurrencesInMonth(rule, safeYear, safeMonth).length;
       if (scheduledOccurrences <= 0) continue;
-      const postedMatches = monthExpenses.filter((e) =>
-        matchesRecurringExpenseRow(e, rule),
+      const postedMatches = monthExpenses.filter(
+        (e) =>
+          !isEmergencyFundExpense(e) &&
+          !isSinkingFundExpense(e) &&
+          matchesRecurringExpenseRow(e, rule),
       ).length;
       const unpostedCount = Math.max(0, scheduledOccurrences - postedMatches);
       unpostedRecurringOutflowCents += unpostedCount * ruleAmountCents;
@@ -2634,7 +2800,8 @@ function computePlanTotalSpentCents(plan) {
     toCents(plan.grocerySpent) +
     toCents(plan.utilitiesSpent) +
     toCents(plan.postedNonEssentialExpenses) +
-    toCents(plan.monthEmergencyFundSpent)
+    toCents(plan.monthEmergencyFundSpent) +
+    toCents(plan.monthSinkingFundSpent)
   );
 }
 
@@ -2800,7 +2967,9 @@ export function computeUpcomingBillReminders({
           ? []
           : getRecurringOccurrencesInMonth(rule, today.year, today.month);
       const isFlexibleDue =
-        freq === 'flexible_monthly' && isRecurringStartedForMonth(rule, today.year, today.month);
+        freq === 'flexible_monthly' &&
+        isRecurringStartedForMonth(rule, today.year, today.month) &&
+        !isRecurringEndedForMonth(rule, today.year, today.month);
       const isScheduledDue = freq !== 'flexible_monthly' && occurrences.length > 0;
       const isDueThisMonth = isFlexibleDue || isScheduledDue;
       if (!isDueThisMonth) continue;
@@ -2809,7 +2978,7 @@ export function computeUpcomingBillReminders({
       if (dueDateYmd > windowEndYmd) continue;
 
       const matched = currentMonthExpenses.filter((e) => {
-        if (isEmergencyFundExpense(e)) return false;
+        if (isEmergencyFundExpense(e) || isSinkingFundExpense(e)) return false;
         if (e.variable_bill_id === rule.id || e.recurring_id === rule.id) return true;
         if (e.category_id && !e.variable_bill_id && !e.recurring_id) {
           return resolveUniqueVariableBillForCategory(e.category_id, activeVariableBills)?.id === rule.id;
@@ -2836,10 +3005,16 @@ export function computeUpcomingBillReminders({
 
     // 3. Flexible monthly expenses not yet logged this month
     if (freq === 'flexible_monthly') {
-      if (!isRecurringStartedForMonth(rule, today.year, today.month)) continue;
+      if (
+        !isRecurringStartedForMonth(rule, today.year, today.month) ||
+        isRecurringEndedForMonth(rule, today.year, today.month)
+      ) {
+        continue;
+      }
       const alreadyLogged = currentMonthExpenses.some(
         (e) =>
           !isEmergencyFundExpense(e) &&
+          !isSinkingFundExpense(e) &&
           (e.recurring_id === rule.id || e.variable_bill_id === rule.id),
       );
       if (alreadyLogged) continue;
@@ -2871,7 +3046,7 @@ export function computeUpcomingBillReminders({
       const tmEnd = formatYmd(tm.year, tm.month, daysInMonth(tm.year, tm.month));
       const tmPostedDates = expensePool
         .filter((e) => {
-          if (!e || isEmergencyFundExpense(e)) return false;
+          if (!e || isEmergencyFundExpense(e) || isSinkingFundExpense(e)) return false;
           const d = String(e.expense_date || '').slice(0, 10);
           if (d < tmStart || d > tmEnd) return false;
           return e.recurring_id === rule.id || matchesRecurringExpenseRow(e, rule);
@@ -2944,4 +3119,420 @@ export function computeUpcomingBillReminders({
   });
 
   return reminders;
+}
+
+// =====================================================================
+// v2.7 Core Math: Clean Baseline Budget Forecast
+// =====================================================================
+
+function resolveBudgetSettingCents(rawVal, defaultVal) {
+  const num =
+    rawVal !== undefined && rawVal !== null && rawVal !== '' ? Number(rawVal) : Number(defaultVal);
+  const safe = Number.isFinite(num) ? Math.max(0, num) : Number(defaultVal);
+  return toCents(safe);
+}
+
+/**
+ * Computes a clean baseline forward-looking monthly budget forecast.
+ * Strictly models recurring foundation + budget caps + simulated sinking funds + EF accumulation:
+ * NO overages, NO prior-month auto-sweeps, NO ad-hoc expenses, NO one-off bucket transfers, NO windfall income.
+ */
+export function computeBudgetForecast({
+  startYear,
+  startMonth,
+  monthsCount = 12,
+  currentYear,
+  currentMonth,
+  recurring = [],
+  budgetSettings = DEFAULT_BUDGET_SETTINGS,
+  sinkingFunds = [],
+  allIncome = [],
+  allExpenses = [],
+  bucketTransfers = [],
+  startingEfBalance = null,
+  visibleWalletIds = null,
+} = {}) {
+  const now = new Date();
+  const safeCurrentYear = Number(currentYear ?? now.getFullYear());
+  const safeCurrentMonth = Math.min(12, Math.max(1, Number(currentMonth ?? now.getMonth() + 1)));
+  const defaultNextTotal = safeCurrentYear * 12 + (safeCurrentMonth - 1) + 1;
+  const safeStartYear = Number(startYear ?? Math.floor(defaultNextTotal / 12));
+  const safeStartMonth = Math.min(
+    12,
+    Math.max(1, Number(startMonth ?? (defaultNextTotal % 12) + 1)),
+  );
+  const safeMonthsCount = Math.max(1, Math.floor(Number(monthsCount) || 12));
+
+  const walletSet =
+    visibleWalletIds instanceof Set && visibleWalletIds.size > 0
+      ? visibleWalletIds
+      : Array.isArray(visibleWalletIds) && visibleWalletIds.length > 0
+        ? new Set(visibleWalletIds)
+        : null;
+  const inScopeWallet = (wId) => !walletSet || walletSet.has(wId);
+
+  const activeRecurring = (recurring || []).filter(
+    (r) => r && r.is_active !== false && inScopeWallet(r.wallet_id),
+  );
+  const scopedAllIncome = (allIncome || []).filter((i) => i && inScopeWallet(i.wallet_id));
+  const scopedAllExpenses = (allExpenses || []).filter((e) => e && inScopeWallet(e.wallet_id));
+
+  const existingSinkingFundIds = new Set(
+    (sinkingFunds || []).map((f) => f?.id).filter(Boolean),
+  );
+
+  let allTimeDirectEmergencyIncomeCents = 0;
+  const allTimeDirectSinkingByFundCents = new Map();
+  for (const inc of scopedAllIncome) {
+    const amountCents = toCents(inc.amount);
+    const alloc = resolveIncomeAllocation(inc);
+    if (alloc === 'emergency') {
+      allTimeDirectEmergencyIncomeCents += amountCents;
+    } else if (alloc === 'sinking') {
+      const fundId = inc.sinking_fund_id ?? inc.sinkingFundId ?? null;
+      if (fundId && existingSinkingFundIds.has(fundId)) {
+        allTimeDirectSinkingByFundCents.set(
+          fundId,
+          (allTimeDirectSinkingByFundCents.get(fundId) || 0) + amountCents,
+        );
+      }
+    } else if (alloc === 'split') {
+      const split = normalizeAllocationSplits(
+        inc.allocation_splits ?? inc.allocationSplits,
+        amountCents,
+      );
+      if (split.emergencyCents > 0) {
+        allTimeDirectEmergencyIncomeCents += split.emergencyCents;
+      }
+      const splitFundId = split.sinkingFundId ?? inc.sinking_fund_id ?? inc.sinkingFundId ?? null;
+      if (split.sinkingCents > 0 && splitFundId && existingSinkingFundIds.has(splitFundId)) {
+        allTimeDirectSinkingByFundCents.set(
+          splitFundId,
+          (allTimeDirectSinkingByFundCents.get(splitFundId) || 0) + split.sinkingCents,
+        );
+      }
+    }
+  }
+
+  let allTimeEfNetTransferCents = 0;
+  const allTimeSinkingTransferNetByFundCents = new Map();
+  for (const t of bucketTransfers || []) {
+    if (!t) continue;
+    const rawDate = t.transfer_date ?? t.transferDate ?? '';
+    if (!isOnOrAfterLedgerStart(rawDate)) continue;
+    const amountCents = Math.max(0, toCents(t.amount));
+    if (amountCents <= 0) continue;
+
+    const fromBucket = String(t.from_bucket ?? t.fromBucket ?? '').trim().toLowerCase();
+    const toBucket = String(t.to_bucket ?? t.toBucket ?? '').trim().toLowerCase();
+    const fromSinkingFundId = t.from_sinking_fund_id ?? t.fromSinkingFundId ?? null;
+    const toSinkingFundId = t.to_sinking_fund_id ?? t.toSinkingFundId ?? null;
+    const isOrphanSinkingTransfer =
+      (fromBucket === 'sinking' &&
+        (!fromSinkingFundId || !existingSinkingFundIds.has(fromSinkingFundId))) ||
+      (toBucket === 'sinking' &&
+        (!toSinkingFundId || !existingSinkingFundIds.has(toSinkingFundId)));
+    if (isOrphanSinkingTransfer) continue;
+
+    if (toBucket === 'emergency') allTimeEfNetTransferCents += amountCents;
+    if (fromBucket === 'emergency') allTimeEfNetTransferCents -= amountCents;
+    if (toBucket === 'sinking' && toSinkingFundId) {
+      allTimeSinkingTransferNetByFundCents.set(
+        toSinkingFundId,
+        (allTimeSinkingTransferNetByFundCents.get(toSinkingFundId) || 0) + amountCents,
+      );
+    }
+    if (fromBucket === 'sinking' && fromSinkingFundId) {
+      allTimeSinkingTransferNetByFundCents.set(
+        fromSinkingFundId,
+        (allTimeSinkingTransferNetByFundCents.get(fromSinkingFundId) || 0) - amountCents,
+      );
+    }
+  }
+
+  let allTimeEmergencyFundSpentCents = 0;
+  const allTimeSinkingSpentByFundCents = new Map();
+  for (const exp of scopedAllExpenses) {
+    if (isEmergencyFundExpense(exp)) {
+      allTimeEmergencyFundSpentCents += toCents(exp.amount);
+    } else if (isSinkingFundExpense(exp)) {
+      const fundId = exp.sinking_fund_id ?? exp.sinkingFundId ?? null;
+      if (fundId && existingSinkingFundIds.has(fundId)) {
+        allTimeSinkingSpentByFundCents.set(
+          fundId,
+          (allTimeSinkingSpentByFundCents.get(fundId) || 0) + toCents(exp.amount),
+        );
+      }
+    }
+  }
+
+  const settings = { ...DEFAULT_BUDGET_SETTINGS, ...(budgetSettings || {}) };
+  const groceryBudgetCents = resolveBudgetSettingCents(
+    settings.grocery_budget,
+    DEFAULT_BUDGET_SETTINGS.grocery_budget,
+  );
+  const utilitiesBudgetCents = resolveBudgetSettingCents(
+    settings.utilities_budget,
+    DEFAULT_BUDGET_SETTINGS.utilities_budget,
+  );
+  const emergencyMode = String(settings.emergency_mode || 'percent').toLowerCase();
+  const emergencyValue = Math.max(0, Number(settings.emergency_value) || 0);
+
+  const settledEmergencyBalanceCents =
+    toCents(settings.emergency_current_balance) +
+    allTimeDirectEmergencyIncomeCents +
+    allTimeEfNetTransferCents -
+    allTimeEmergencyFundSpentCents;
+  let runningEfBalanceCents =
+    startingEfBalance != null ? toCents(startingEfBalance) : settledEmergencyBalanceCents;
+
+  const simFunds = (sinkingFunds || [])
+    .filter((f) => f && f.is_active !== false)
+    .map((fund) => {
+      const targetCents = Math.max(0, toCents(fund.target_amount));
+      const savedCents = Math.max(0, toCents(fund.saved_amount));
+      const directAddedCents = allTimeDirectSinkingByFundCents.get(fund.id) || 0;
+      const transferNetCents = allTimeSinkingTransferNetByFundCents.get(fund.id) || 0;
+      const spentCents = allTimeSinkingSpentByFundCents.get(fund.id) || 0;
+      const effectiveSavedCents = Math.max(
+        0,
+        savedCents + directAddedCents + transferNetCents - spentCents,
+      );
+      const startParsed = parseYmd(fund.start_date);
+      const targetParsed = parseYmd(fund.target_date);
+      const cadence = String(fund.cadence || 'one_time').trim().toLowerCase();
+      const hasOverride = fund.monthly_override != null && fund.monthly_override !== '';
+      const overrideCents = hasOverride ? Math.max(0, toCents(fund.monthly_override)) : 0;
+
+      return {
+        fund,
+        targetCents,
+        savedCents: effectiveSavedCents,
+        startYm: startParsed ? startParsed.year * 12 + startParsed.month : null,
+        effectiveTargetYm: targetParsed ? targetParsed.year * 12 + targetParsed.month : null,
+        cadence,
+        hasOverride,
+        overrideCents,
+      };
+    });
+
+  const stepSimulatedFund = (sim, curYm) => {
+    if (sim.startYm != null && curYm < sim.startYm) {
+      return { monthlySetAsideCents: 0, isNotStartedYet: true, isPastTarget: false };
+    }
+    if (sim.effectiveTargetYm != null && curYm > sim.effectiveTargetYm) {
+      if (sim.cadence === 'semi_annual' || sim.cadence === 'annual') {
+        const step = sim.cadence === 'semi_annual' ? 6 : 12;
+        while (sim.effectiveTargetYm < curYm) {
+          sim.effectiveTargetYm += step;
+        }
+        sim.savedCents = Math.max(0, sim.savedCents - sim.targetCents);
+      } else {
+        return { monthlySetAsideCents: 0, isNotStartedYet: false, isPastTarget: true };
+      }
+    }
+    const remainingCents = Math.max(0, sim.targetCents - sim.savedCents);
+    const monthsRemaining =
+      sim.effectiveTargetYm != null ? Math.max(1, sim.effectiveTargetYm - curYm + 1) : 1;
+    const monthlySetAsideCents =
+      remainingCents <= 0
+        ? 0
+        : sim.hasOverride
+          ? sim.overrideCents
+          : Math.round(remainingCents / monthsRemaining);
+    return { monthlySetAsideCents, isNotStartedYet: false, isPastTarget: false };
+  };
+
+  // Advance simulated sinking funds through any intervening months between currentYm and startYm
+  const currentYm = safeCurrentYear * 12 + safeCurrentMonth;
+  const startYm = safeStartYear * 12 + safeStartMonth;
+  if (startYm > currentYm) {
+    for (let ym = currentYm; ym < startYm; ym++) {
+      for (const sim of simFunds) {
+        const { monthlySetAsideCents } = stepSimulatedFund(sim, ym);
+        sim.savedCents += monthlySetAsideCents;
+      }
+    }
+  }
+
+  const startTotalMonths0 = safeStartYear * 12 + (safeStartMonth - 1);
+  const months = [];
+  let totalWantsAllowanceCents = 0;
+  let lowestWantsMonth = null;
+  let lowestWantsCents = Number.POSITIVE_INFINITY;
+  let deficitMonthCount = 0;
+
+  for (let offset = 0; offset < safeMonthsCount; offset++) {
+    const tm0 = startTotalMonths0 + offset;
+    const mYear = Math.floor(tm0 / 12);
+    const mMonth = (tm0 % 12) + 1;
+    const curYm = mYear * 12 + mMonth;
+    const label = `${SHORT_MONTH_NAMES[mMonth - 1]} ${mYear}`;
+    const totalDays = daysInMonth(mYear, mMonth);
+
+    let recurringIncomeCents = 0;
+    let essentialCommitmentsCents = 0;
+    let nonEssentialRecurringCents = 0;
+    const incomeItems = [];
+    const essentialItems = [];
+    const wantsRecurringItems = [];
+
+    for (const rule of activeRecurring) {
+      const isIncome = String(rule.type || 'expense').toLowerCase() === 'income';
+      const freq = String(rule.frequency_type || 'monthly').toLowerCase();
+      const amountCents = Math.max(0, toCents(rule.amount));
+      if (amountCents <= 0) continue;
+
+      if (isIncome) {
+        const count =
+          freq === 'flexible_monthly'
+            ? isRecurringStartedForMonth(rule, mYear, mMonth) &&
+              !isRecurringEndedForMonth(rule, mYear, mMonth)
+              ? 1
+              : 0
+            : getRecurringOccurrencesInMonth(rule, mYear, mMonth).length;
+        if (count <= 0) continue;
+        const totalCents = amountCents * count;
+        recurringIncomeCents += totalCents;
+        incomeItems.push({
+          id: rule.id ?? null,
+          label: rule.description || 'Recurring Income',
+          amount: fromCents(totalCents),
+          count,
+          frequencyType: freq,
+        });
+      } else if (rule.is_variable_bill) {
+        if (!isVariableBillDueInMonth(rule, mYear, mMonth, false)) continue;
+        const catName = rule.categories?.name ?? rule.categoryName ?? null;
+        const itemLabel = rule.description || catName || 'Variable Bill';
+        const expClass = resolveRecurringExpenseClass(rule);
+        const item = {
+          id: rule.id ?? null,
+          label: itemLabel,
+          amount: fromCents(amountCents),
+          count: 1,
+          isVariableBill: true,
+          frequencyType: freq,
+        };
+        if (expClass === 'essential') {
+          essentialCommitmentsCents += amountCents;
+          essentialItems.push(item);
+        } else {
+          nonEssentialRecurringCents += amountCents;
+          wantsRecurringItems.push(item);
+        }
+      } else {
+        const count =
+          freq === 'flexible_monthly'
+            ? isRecurringStartedForMonth(rule, mYear, mMonth) &&
+              !isRecurringEndedForMonth(rule, mYear, mMonth)
+              ? 1
+              : 0
+            : getRecurringOccurrencesInMonth(rule, mYear, mMonth).length;
+        if (count <= 0) continue;
+        const totalCents = amountCents * count;
+        const catName = rule.categories?.name ?? rule.categoryName ?? null;
+        const itemLabel = rule.description || catName || 'Recurring Expense';
+        const expClass = resolveRecurringExpenseClass(rule);
+        const item = {
+          id: rule.id ?? null,
+          label: itemLabel,
+          amount: fromCents(totalCents),
+          count,
+          isVariableBill: false,
+          frequencyType: freq,
+        };
+        if (expClass === 'essential') {
+          essentialCommitmentsCents += totalCents;
+          essentialItems.push(item);
+        } else {
+          nonEssentialRecurringCents += totalCents;
+          wantsRecurringItems.push(item);
+        }
+      }
+    }
+
+    let sinkingFundMonthlyCents = 0;
+    const sinkingItems = [];
+    for (const sim of simFunds) {
+      const { monthlySetAsideCents, isNotStartedYet, isPastTarget } = stepSimulatedFund(sim, curYm);
+      sim.savedCents += monthlySetAsideCents;
+      sinkingFundMonthlyCents += monthlySetAsideCents;
+      sinkingItems.push({
+        fundId: sim.fund.id ?? null,
+        label: sim.fund.name,
+        amount: fromCents(monthlySetAsideCents),
+        isNotStartedYet,
+        isPastTarget,
+      });
+    }
+
+    const leftToAllocateCents =
+      recurringIncomeCents -
+      essentialCommitmentsCents -
+      sinkingFundMonthlyCents -
+      groceryBudgetCents -
+      utilitiesBudgetCents;
+    const positiveLeftCents = Math.max(0, leftToAllocateCents);
+    const emergencyAllocationCents =
+      emergencyMode === 'fixed'
+        ? Math.min(positiveLeftCents, toCents(emergencyValue))
+        : Math.round(positiveLeftCents * (emergencyValue / 100));
+
+    runningEfBalanceCents += emergencyAllocationCents;
+
+    const wantsAllowanceCents =
+      leftToAllocateCents - emergencyAllocationCents - nonEssentialRecurringCents;
+    const wantsAllowance = fromCents(wantsAllowanceCents);
+    const wantsPerDay = wantsAllowance / totalDays;
+    const wantsPerWeek = wantsAllowance / Math.max(1, totalDays / 7);
+    const isDeficit = wantsAllowanceCents < 0 || leftToAllocateCents < 0;
+
+    if (isDeficit) deficitMonthCount++;
+    totalWantsAllowanceCents += wantsAllowanceCents;
+
+    const monthEntry = {
+      year: mYear,
+      month: mMonth,
+      label,
+      recurringIncome: fromCents(recurringIncomeCents),
+      essentialCommitments: fromCents(essentialCommitmentsCents),
+      nonEssentialRecurring: fromCents(nonEssentialRecurringCents),
+      sinkingFundMonthly: fromCents(sinkingFundMonthlyCents),
+      groceryBudget: fromCents(groceryBudgetCents),
+      utilitiesBudget: fromCents(utilitiesBudgetCents),
+      leftToAllocate: fromCents(leftToAllocateCents),
+      emergencyAllocation: fromCents(emergencyAllocationCents),
+      wantsAllowance,
+      wantsPerDay,
+      wantsPerWeek,
+      projectedEfBalance: fromCents(runningEfBalanceCents),
+      isDeficit,
+      incomeItems,
+      essentialItems,
+      sinkingItems,
+      wantsRecurringItems,
+    };
+
+    if (wantsAllowanceCents < lowestWantsCents) {
+      lowestWantsCents = wantsAllowanceCents;
+      lowestWantsMonth = monthEntry;
+    }
+
+    months.push(monthEntry);
+  }
+
+  return {
+    startYear: safeStartYear,
+    startMonth: safeStartMonth,
+    monthsCount: safeMonthsCount,
+    months,
+    averageWantsAllowance: fromCents(Math.round(totalWantsAllowanceCents / months.length)),
+    lowestWantsMonth,
+    deficitMonthCount,
+    endingProjectedEfBalance:
+      months.length > 0
+        ? months[months.length - 1].projectedEfBalance
+        : fromCents(runningEfBalanceCents),
+  };
 }

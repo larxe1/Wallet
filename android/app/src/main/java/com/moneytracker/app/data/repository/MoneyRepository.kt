@@ -209,6 +209,7 @@ class MoneyRepository(
 
                 val isIncome = item.type.equals("income", ignoreCase = true)
                 val lastDate = FinanceMath.parseLocalDate(item.lastPostedDate)
+                val endDate = FinanceMath.parseLocalDate(item.endDate)
 
                 if (freq == "interval") {
                     val startDate = FinanceMath.parseLocalDate(item.startDate) ?: continue
@@ -224,6 +225,7 @@ class MoneyRepository(
                     var lastPostedStr: String? = null
                     var safety = 0
                     while (!nextDue.isAfter(today) && safety < 500) {
+                        if (endDate != null && nextDue.isAfter(endDate)) break
                         val postDateStr = nextDue.format(FinanceMath.ISO_DATE)
                         val dedupKey = "${item.id}|$postDateStr"
                         val alreadyExists = if (isIncome) {
@@ -273,6 +275,7 @@ class MoneyRepository(
                     val dueDate = LocalDate.of(today.year, today.monthValue, clampedDay)
 
                     if (freq == "monthly" && start != null && dueDate.isBefore(start)) continue
+                    if (endDate != null && dueDate.isAfter(endDate)) continue
 
                     // Clamp day_of_month / end_of_month BEFORE checking dueDate <= today
                     if (dueDate.isAfter(today)) continue
@@ -576,7 +579,8 @@ class MoneyRepository(
         targetDate: String,
         cadence: String = "one_time",
         monthlyOverride: Double? = null,
-        isActive: Boolean = true
+        isActive: Boolean = true,
+        startDate: String? = null
     ): SinkingFund {
         val userId = requireUserId()
         val normalizedCadence = when (cadence.lowercase(Locale.US)) {
@@ -590,6 +594,7 @@ class MoneyRepository(
                 name = name.trim(),
                 targetAmount = targetAmount,
                 savedAmount = savedAmount.coerceAtLeast(0.0),
+                startDate = startDate?.trim()?.takeIf { it.isNotEmpty() },
                 targetDate = targetDate,
                 cadence = normalizedCadence,
                 monthlyOverride = monthlyOverride?.coerceAtLeast(0.0),
@@ -608,7 +613,8 @@ class MoneyRepository(
         targetDate: String,
         cadence: String = "one_time",
         monthlyOverride: Double? = null,
-        isActive: Boolean = true
+        isActive: Boolean = true,
+        startDate: String? = null
     ): SinkingFund {
         val userId = requireUserId()
         val normalizedCadence = when (cadence.lowercase(Locale.US)) {
@@ -623,6 +629,7 @@ class MoneyRepository(
                 name = name.trim(),
                 targetAmount = targetAmount,
                 savedAmount = savedAmount.coerceAtLeast(0.0),
+                startDate = startDate?.trim()?.takeIf { it.isNotEmpty() },
                 targetDate = targetDate,
                 cadence = normalizedCadence,
                 monthlyOverride = monthlyOverride?.coerceAtLeast(0.0),
@@ -948,13 +955,24 @@ class MoneyRepository(
         variableBillId: String? = null,
         recurringId: String? = null,
         isRecurring: Boolean? = null,
-        useEmergencyFund: Boolean = false
+        useEmergencyFund: Boolean = false,
+        sinkingFundId: String? = null
     ): MutationQueueResult<List<Expense>> {
         val userId = requireUserId()
-        val cleanVariableBillId = if (useEmergencyFund) {
+        val cleanSinkingFundId = if (useEmergencyFund) {
+            null
+        } else {
+            sinkingFundId?.takeIf { it.isNotBlank() }
+        }
+        val cleanVariableBillId = if (useEmergencyFund || cleanSinkingFundId != null) {
             null
         } else {
             variableBillId?.takeIf { it.isNotBlank() }
+        }
+        val effectiveExpenseClass = if (useEmergencyFund || cleanSinkingFundId != null) {
+            FinanceMath.EXPENSE_CLASS_NON_ESSENTIAL
+        } else {
+            expenseClass?.takeIf { it.isNotBlank() }
         }
         val base = ExpenseInsert(
             userId = userId,
@@ -966,9 +984,10 @@ class MoneyRepository(
             expenseDate = expenseDate.ifBlank { LocalDate.now().format(FinanceMath.ISO_DATE) },
             isRecurring = isRecurring,
             recurringId = recurringId?.takeIf { it.isNotBlank() },
-            expenseClass = expenseClass?.takeIf { it.isNotBlank() },
+            expenseClass = effectiveExpenseClass,
             variableBillId = cleanVariableBillId,
             useEmergencyFund = useEmergencyFund,
+            sinkingFundId = cleanSinkingFundId,
             clientRequestId = UUID.randomUUID().toString()
         )
         val batch = FinanceMath.buildInstallmentBatch(base, installmentMonths).map { row ->
@@ -1035,13 +1054,24 @@ class MoneyRepository(
         expenseDate: String,
         expenseClass: String? = null,
         variableBillId: String? = null,
-        useEmergencyFund: Boolean = false
+        useEmergencyFund: Boolean = false,
+        sinkingFundId: String? = null
     ): Expense {
         val userId = requireUserId()
-        val cleanVariableBillId = if (useEmergencyFund) {
+        val cleanSinkingFundId = if (useEmergencyFund) {
+            null
+        } else {
+            sinkingFundId?.takeIf { it.isNotBlank() }
+        }
+        val cleanVariableBillId = if (useEmergencyFund || cleanSinkingFundId != null) {
             null
         } else {
             variableBillId?.takeIf { it.isNotBlank() }
+        }
+        val effectiveExpenseClass = if (useEmergencyFund || cleanSinkingFundId != null) {
+            FinanceMath.EXPENSE_CLASS_NON_ESSENTIAL
+        } else {
+            expenseClass?.takeIf { it.isNotBlank() }
         }
         val updated = supabase.updateExpense(
             id = id,
@@ -1053,9 +1083,10 @@ class MoneyRepository(
                 amount = amount,
                 description = description?.trim()?.takeIf { it.isNotEmpty() },
                 expenseDate = expenseDate,
-                expenseClass = expenseClass?.takeIf { it.isNotBlank() },
+                expenseClass = effectiveExpenseClass,
                 variableBillId = cleanVariableBillId,
-                useEmergencyFund = useEmergencyFund
+                useEmergencyFund = useEmergencyFund,
+                sinkingFundId = cleanSinkingFundId
             )
         )
         afterMutation()
@@ -1255,7 +1286,8 @@ class MoneyRepository(
         expenseClass: String = FinanceMath.EXPENSE_CLASS_ESSENTIAL,
         endOfMonth: Boolean = false,
         isVariableBill: Boolean = false,
-        spilloverWantsPct: Double = 50.0
+        spilloverWantsPct: Double = 50.0,
+        endDate: String? = null
     ): RecurringTransaction {
         val userId = requireUserId()
         val isIncome = type.equals("income", ignoreCase = true)
@@ -1275,6 +1307,7 @@ class MoneyRepository(
             "monthly", "interval", "semi_annual", "annual" -> startDate?.takeIf { it.isNotBlank() }
             else -> null
         }
+        val resolvedEnd = endDate?.trim()?.takeIf { it.isNotEmpty() }
         val resolvedInterval = if (freq == "interval") (intervalDays ?: 30).coerceAtLeast(1) else null
         val resolvedEndOfMonth = if (freq in setOf("monthly", "semi_annual", "annual")) endOfMonth else false
 
@@ -1290,6 +1323,7 @@ class MoneyRepository(
                 frequencyType = freq,
                 dayOfMonth = resolvedDom,
                 startDate = resolvedStart,
+                endDate = resolvedEnd,
                 intervalDays = resolvedInterval,
                 isActive = isActive,
                 expenseClass = normalizedClass,
@@ -1318,7 +1352,8 @@ class MoneyRepository(
         expenseClass: String = FinanceMath.EXPENSE_CLASS_ESSENTIAL,
         endOfMonth: Boolean = false,
         isVariableBill: Boolean = false,
-        spilloverWantsPct: Double = 50.0
+        spilloverWantsPct: Double = 50.0,
+        endDate: String? = null
     ): RecurringTransaction {
         val userId = requireUserId()
         val isIncome = type.equals("income", ignoreCase = true)
@@ -1338,6 +1373,7 @@ class MoneyRepository(
             "monthly", "interval", "semi_annual", "annual" -> startDate?.takeIf { it.isNotBlank() }
             else -> null
         }
+        val resolvedEnd = endDate?.trim()?.takeIf { it.isNotEmpty() }
         val resolvedInterval = if (freq == "interval") (intervalDays ?: 30).coerceAtLeast(1) else null
         val resolvedEndOfMonth = if (freq in setOf("monthly", "semi_annual", "annual")) endOfMonth else false
 
@@ -1354,6 +1390,7 @@ class MoneyRepository(
                 frequencyType = freq,
                 dayOfMonth = resolvedDom,
                 startDate = resolvedStart,
+                endDate = resolvedEnd,
                 intervalDays = resolvedInterval,
                 isActive = isActive,
                 expenseClass = normalizedClass,

@@ -5,12 +5,17 @@ import {
   ChevronUp,
   Copy,
   Download,
+  FileJson,
   FileText,
   Printer,
   Sparkles,
   X,
 } from 'lucide-react';
-import { buildAiFinanceMarkdown, buildAiFinancePrintHtml } from '../utils/aiFinanceExport';
+import {
+  buildAiFinanceJson,
+  buildAiFinanceMarkdown,
+  buildAiFinancePrintHtml,
+} from '../utils/aiFinanceExport';
 import { todayLocalYmd } from '../utils/budgetMath';
 import './AiExportModal.css';
 
@@ -31,48 +36,122 @@ export default function AiExportModal({
   isOpen,
   onClose,
   periodLabel,
+  year = null,
+  month = null,
   plan,
+  prevPlan = null,
   budgetSettings,
   cashOnHand,
+  dashboardData = null,
   recurring = [],
   sinkingFunds = [],
   monthExpenses = [],
   monthIncome = [],
+  allExpenses = null,
+  allIncome = null,
   categories = [],
+  wallets = [],
+  paymentMethods = [],
+  variableBillMonths = [],
+  bucketTransfers = [],
+  creditCardStatements = null,
+  installmentPlans = null,
+  monthCloseout = null,
+  upcomingReminders = null,
 }) {
   const [copied, setCopied] = useState(false);
   const [statusMessage, setStatusMessage] = useState('');
   const [showPreview, setShowPreview] = useState(true);
+  const [includeAllTimeHistory, setIncludeAllTimeHistory] = useState(true);
   const copyTimerRef = useRef(null);
 
   const generatedDate = useMemo(() => todayLocalYmd(), [isOpen]);
 
-  const markdownReport = useMemo(() => {
-    if (!isOpen) return '';
-    return buildAiFinanceMarkdown({
+  const exportParams = useMemo(
+    () => ({
       periodLabel,
       generatedDate,
+      year,
+      month,
       plan,
+      prevPlan,
       budgetSettings,
       cashOnHand,
+      dashboardData,
       recurring,
       sinkingFunds,
       monthExpenses,
       monthIncome,
+      allExpenses,
+      allIncome,
       categories,
-    });
+      wallets,
+      paymentMethods,
+      variableBillMonths,
+      bucketTransfers,
+      creditCardStatements,
+      installmentPlans,
+      monthCloseout,
+      upcomingReminders,
+      includeAllTimeHistory,
+    }),
+    [
+      periodLabel,
+      generatedDate,
+      year,
+      month,
+      plan,
+      prevPlan,
+      budgetSettings,
+      cashOnHand,
+      dashboardData,
+      recurring,
+      sinkingFunds,
+      monthExpenses,
+      monthIncome,
+      allExpenses,
+      allIncome,
+      categories,
+      wallets,
+      paymentMethods,
+      variableBillMonths,
+      bucketTransfers,
+      creditCardStatements,
+      installmentPlans,
+      monthCloseout,
+      upcomingReminders,
+      includeAllTimeHistory,
+    ],
+  );
+
+  const markdownReport = useMemo(() => {
+    if (!isOpen) return '';
+    return buildAiFinanceMarkdown(exportParams);
+  }, [isOpen, exportParams]);
+
+  const exportedTxCount = useMemo(() => {
+    if (includeAllTimeHistory) {
+      const expPool = Array.isArray(allExpenses)
+        ? allExpenses
+        : Array.isArray(dashboardData?.allExpenses)
+          ? dashboardData.allExpenses
+          : monthExpenses;
+      const incPool = Array.isArray(allIncome)
+        ? allIncome
+        : Array.isArray(dashboardData?.allIncome)
+          ? dashboardData.allIncome
+          : monthIncome;
+      return (expPool?.length || 0) + (incPool?.length || 0);
+    }
+    return (monthIncome?.length || 0) + (monthExpenses?.length || 0);
   }, [
-    isOpen,
-    periodLabel,
-    generatedDate,
-    plan,
-    budgetSettings,
-    cashOnHand,
-    recurring,
-    sinkingFunds,
-    monthExpenses,
+    includeAllTimeHistory,
+    allExpenses,
+    allIncome,
+    dashboardData?.allExpenses,
+    dashboardData?.allIncome,
     monthIncome,
-    categories,
+    monthExpenses,
   ]);
 
   const reportStats = useMemo(() => {
@@ -120,7 +199,7 @@ export default function AiExportModal({
     }
   };
 
-  const handleCopyForGemini = async () => {
+  const handleCopyForAi = async () => {
     let success = false;
     try {
       if (navigator?.clipboard?.writeText) {
@@ -150,7 +229,7 @@ export default function AiExportModal({
 
     if (success) {
       setCopied(true);
-      setStatusMessage('Copied to clipboard!');
+      setStatusMessage('Copied complete AI report to clipboard!');
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       copyTimerRef.current = setTimeout(() => {
         setCopied(false);
@@ -161,10 +240,8 @@ export default function AiExportModal({
     }
   };
 
-  const handleDownloadMarkdown = () => {
-    const slug = slugifyPeriod(periodLabel);
-    const filename = `wallet-watch-ai-report-${slug}.md`;
-    const blob = new Blob([markdownReport], { type: 'text/markdown;charset=utf-8' });
+  const triggerDownload = (content, filename, mimeType) => {
+    const blob = new Blob([content], { type: mimeType });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
@@ -173,6 +250,20 @@ export default function AiExportModal({
     link.click();
     document.body.removeChild(link);
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleDownloadMarkdown = () => {
+    const slug = slugifyPeriod(periodLabel);
+    const filename = `wallet-watch-ai-report-${slug}.md`;
+    triggerDownload(markdownReport, filename, 'text/markdown;charset=utf-8');
+    setStatusMessage(`Downloaded ${filename}`);
+  };
+
+  const handleDownloadJson = () => {
+    const slug = slugifyPeriod(periodLabel);
+    const filename = `wallet-watch-ai-data-${slug}.json`;
+    const jsonStr = buildAiFinanceJson(exportParams);
+    triggerDownload(jsonStr, filename, 'application/json;charset=utf-8');
     setStatusMessage(`Downloaded ${filename}`);
   };
 
@@ -221,7 +312,7 @@ export default function AiExportModal({
             <div>
               <h2 id="ai-export-modal-title">Export for AI Analysis</h2>
               <p className="ww-ai-subtitle">
-                {periodLabel || 'Selected Period'} · Ready for Gemini Web App or PDF
+                {periodLabel || 'Selected Period'} · Complete Dashboard, Recurring &amp; Ledger Report for Any AI
               </p>
             </div>
           </div>
@@ -250,20 +341,27 @@ export default function AiExportModal({
           </div>
           <div className="ww-ai-kpi-pill">
             <span className="ww-ai-kpi-label">Transactions</span>
-            <strong className="ww-ai-kpi-value">
-              {monthIncome.length + monthExpenses.length}
-            </strong>
+            <strong className="ww-ai-kpi-value">{exportedTxCount}</strong>
           </div>
         </div>
+
+        <label className="ww-ai-options-row">
+          <input
+            type="checkbox"
+            checked={includeAllTimeHistory}
+            onChange={(e) => setIncludeAllTimeHistory(e.target.checked)}
+          />
+          <span>Include all-time transaction history &amp; multi-month archive</span>
+        </label>
 
         <div className="ww-ai-actions">
           <button
             type="button"
             className="ww-ai-btn ww-ai-btn-primary"
-            onClick={handleCopyForGemini}
+            onClick={handleCopyForAi}
           >
             {copied ? <Check size={16} /> : <Copy size={16} />}
-            <span>{copied ? 'Copied to clipboard!' : 'Copy for Gemini'}</span>
+            <span>{copied ? 'Copied to clipboard!' : 'Copy for AI'}</span>
           </button>
 
           <button
@@ -273,6 +371,15 @@ export default function AiExportModal({
           >
             <Download size={16} />
             <span>Download .md</span>
+          </button>
+
+          <button
+            type="button"
+            className="ww-ai-btn ww-ai-btn-secondary"
+            onClick={handleDownloadJson}
+          >
+            <FileJson size={16} />
+            <span>Download .json</span>
           </button>
 
           <button

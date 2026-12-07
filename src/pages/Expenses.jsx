@@ -26,6 +26,7 @@ import { formatCurrency, parseLocalDate, formatDate } from '../utils/format';
 import {
   isEssentialExpense,
   isGroceryBudgetExpense,
+  isSinkingFundExpense,
   isUtilitiesBudgetExpense,
 } from '../utils/budgetMath';
 import {
@@ -106,7 +107,7 @@ const Expenses = () => {
   const { wallets } = useWallets();
   const { categories } = useCategories();
   const { paymentMethods } = usePaymentMethods();
-  const { budgetSettings } = useBudgetPlan(selectedMonth, selectedYear);
+  const { budgetSettings, sinkingFunds } = useBudgetPlan(selectedMonth, selectedYear);
   const { showToast, confirm } = useFeedback();
 
   const utilitiesBudgetActive = Number(budgetSettings?.utilities_budget) > 0;
@@ -168,6 +169,12 @@ const Expenses = () => {
     (recurring || []).forEach((r) => map.set(r.id, r));
     return map;
   }, [recurring]);
+
+  const sinkingFundMap = useMemo(() => {
+    const map = new Map();
+    (sinkingFunds || []).forEach((f) => map.set(f.id, f));
+    return map;
+  }, [sinkingFunds]);
 
   const handleEdit = (expense) => {
     setEditingExpense(expense);
@@ -279,7 +286,7 @@ const Expenses = () => {
     filteredExpenses.forEach((e) => {
       const amt = Number(e.amount || 0);
       total += amt;
-      if (e.use_emergency_fund) return;
+      if (e.use_emergency_fund || isSinkingFundExpense(e)) return;
       const cat = categoryMap.get(e.category_id);
       const catName = cat?.name || e.categories?.name;
       if (isEssentialExpense(e, catName)) {
@@ -516,14 +523,21 @@ const Expenses = () => {
                   const method = paymentMethodMap.get(expense.payment_method_id);
                   const catName = cat?.name || expense.categories?.name;
                   const isEmergencyFund = Boolean(expense.use_emergency_fund);
-                  const isEssential = !isEmergencyFund && isEssentialExpense(expense, catName);
-                  const isGrocery = !isEmergencyFund && isGroceryBudgetExpense(expense, catName);
+                  const isSinkingFund = isSinkingFundExpense(expense);
+                  const linkedFund = isSinkingFund
+                    ? sinkingFundMap.get(expense.sinking_fund_id)
+                    : null;
+                  const isEssential =
+                    !isEmergencyFund && !isSinkingFund && isEssentialExpense(expense, catName);
+                  const isGrocery =
+                    !isEmergencyFund && !isSinkingFund && isGroceryBudgetExpense(expense, catName);
                   const isUtilities =
                     !isEmergencyFund &&
+                    !isSinkingFund &&
                     utilitiesBudgetActive &&
                     isUtilitiesBudgetExpense(expense, catName);
                   const linkedBill =
-                    !isEmergencyFund && expense.variable_bill_id
+                    !isEmergencyFund && !isSinkingFund && expense.variable_bill_id
                       ? variableBillMap.get(expense.variable_bill_id)
                       : null;
                   const installmentBadge = getInstallmentBadgeText(expense);
@@ -560,6 +574,17 @@ const Expenses = () => {
                                 }}
                               >
                                 Emergency Fund
+                              </span>
+                            ) : isSinkingFund ? (
+                              <span
+                                className="exp-class-pill"
+                                style={{
+                                  background: 'rgba(40, 201, 145, 0.14)',
+                                  border: '1px solid rgba(40, 201, 145, 0.32)',
+                                  color: '#35D49A',
+                                }}
+                              >
+                                {linkedFund ? `Sinking: ${linkedFund.name}` : 'Sinking Fund'}
                               </span>
                             ) : isEssential ? (
                               <span className="exp-class-pill is-essential">Essential</span>
@@ -672,10 +697,17 @@ const Expenses = () => {
               const method = paymentMethodMap.get(expense.payment_method_id);
               const catName = cat?.name || expense.categories?.name;
               const isEmergencyFund = Boolean(expense.use_emergency_fund);
-              const isEssential = !isEmergencyFund && isEssentialExpense(expense, catName);
-              const isGrocery = !isEmergencyFund && isGroceryBudgetExpense(expense, catName);
+              const isSinkingFund = isSinkingFundExpense(expense);
+              const linkedFund = isSinkingFund
+                ? sinkingFundMap.get(expense.sinking_fund_id)
+                : null;
+              const isEssential =
+                !isEmergencyFund && !isSinkingFund && isEssentialExpense(expense, catName);
+              const isGrocery =
+                !isEmergencyFund && !isSinkingFund && isGroceryBudgetExpense(expense, catName);
               const isUtilities =
                 !isEmergencyFund &&
+                !isSinkingFund &&
                 utilitiesBudgetActive &&
                 isUtilitiesBudgetExpense(expense, catName);
               const installmentBadge = getInstallmentBadgeText(expense);
@@ -720,6 +752,17 @@ const Expenses = () => {
                         }}
                       >
                         Emergency Fund
+                      </span>
+                    ) : isSinkingFund ? (
+                      <span
+                        className="exp-class-pill"
+                        style={{
+                          background: 'rgba(40, 201, 145, 0.14)',
+                          border: '1px solid rgba(40, 201, 145, 0.32)',
+                          color: '#35D49A',
+                        }}
+                      >
+                        {linkedFund ? `Sinking: ${linkedFund.name}` : 'Sinking Fund'}
                       </span>
                     ) : isEssential ? (
                       <span className="exp-class-pill is-essential">Essential</span>
@@ -848,6 +891,7 @@ const Expenses = () => {
         categories={categories}
         paymentMethods={paymentMethods}
         variableBills={variableBills}
+        sinkingFunds={sinkingFunds}
         utilitiesBudgetActive={utilitiesBudgetActive}
       />
     </div>

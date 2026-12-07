@@ -712,6 +712,86 @@
   color: #35D49A;
 }
 
+.bp-fund-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.bp-fund-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.67rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.bp-fund-badge.is-upcoming {
+  background: rgba(142, 124, 248, 0.16);
+  border: 1px solid rgba(142, 124, 248, 0.34);
+  color: #B4A8FC;
+}
+
+.bp-fund-badge.is-warning {
+  background: rgba(240, 180, 74, 0.16);
+  border: 1px solid rgba(240, 180, 74, 0.34);
+  color: #F0B44A;
+}
+
+.bp-fund-badge.is-funded {
+  background: rgba(40, 201, 145, 0.15);
+  border: 1px solid rgba(40, 201, 145, 0.32);
+  color: #35D49A;
+}
+
+.bp-fund-badge.is-spent {
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  color: #38BDF8;
+}
+
+.bp-paused-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.bp-paused-toggle {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: var(--text-secondary, #98ADA6);
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.bp-paused-toggle:hover {
+  color: var(--text-primary, #F2F7F5);
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.bp-paused-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bp-item-well.is-paused {
+  opacity: 0.78;
+  border-style: dashed;
+}
+
 .bp-warning-line {
   margin: 0;
   display: inline-flex;

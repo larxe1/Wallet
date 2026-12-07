@@ -3325,4 +3325,525 @@ class FinanceMathTest {
         assertEquals(500.0, plan.sinkingFundContributions[0].directAdded, 1e-6)
         assertEquals(1800.0, plan.sinkingFundContributions[0].effectiveSaved, 1e-6)
     }
+
+    @Test
+    fun recurringEndDate_stopsOccurrencesNextDueBudgetCashRemindersAndSummary() {
+        val endedMonthly = RecurringTransaction(
+            id = "rec-ended",
+            type = "expense",
+            amount = 1500.0,
+            description = "Old Gym",
+            walletId = "w1",
+            categoryId = "cat-wants",
+            frequencyType = "monthly",
+            dayOfMonth = 15,
+            startDate = "2026-01-01",
+            endDate = "2026-03-31",
+            isActive = true,
+            expenseClass = FinanceMath.EXPENSE_CLASS_NON_ESSENTIAL
+        )
+        val midMonthEndingInterval = RecurringTransaction(
+            id = "rec-interval",
+            type = "expense",
+            amount = 200.0,
+            description = "Passes",
+            walletId = "w1",
+            categoryId = "cat-ess",
+            frequencyType = "interval",
+            intervalDays = 10,
+            startDate = "2026-04-01",
+            endDate = "2026-04-15",
+            isActive = true,
+            expenseClass = FinanceMath.EXPENSE_CLASS_ESSENTIAL
+        )
+        val activeIncome = RecurringTransaction(
+            id = "rec-salary",
+            type = "income",
+            amount = 50000.0,
+            description = "Salary",
+            walletId = "w1",
+            frequencyType = "monthly",
+            dayOfMonth = 15,
+            startDate = "2026-01-01",
+            endDate = "2026-12-31",
+            isActive = true
+        )
+        val endedFlexible = RecurringTransaction(
+            id = "rec-flex-ended",
+            type = "expense",
+            amount = 600.0,
+            description = "Flex Ended",
+            walletId = "w1",
+            frequencyType = "flexible_monthly",
+            startDate = "2026-01-01",
+            endDate = "2026-03-20",
+            isActive = true
+        )
+
+        // Month-level check
+        assertFalse(FinanceMath.isRecurringEndedForMonth(endedMonthly, 2026, 3))
+        assertTrue(FinanceMath.isRecurringEndedForMonth(endedMonthly, 2026, 4))
+        assertFalse(FinanceMath.isRecurringEndedForMonth(midMonthEndingInterval, 2026, 4))
+        assertTrue(FinanceMath.isRecurringEndedForMonth(midMonthEndingInterval, 2026, 5))
+
+        // Occurrence filtering: April 1, April 11 only (April 21 > endDate 2026-04-15)
+        assertEquals(emptyList<LocalDate>(), FinanceMath.getRecurringOccurrencesInMonth(endedMonthly, 2026, 4))
+        assertEquals(
+            listOf(LocalDate.of(2026, 4, 1), LocalDate.of(2026, 4, 11)),
+            FinanceMath.getRecurringOccurrencesInMonth(midMonthEndingInterval, 2026, 4)
+        )
+
+        // computeNextRecurringDate returns null when past endDate
+        assertNull(FinanceMath.computeNextRecurringDate(endedMonthly, LocalDate.of(2026, 4, 1)))
+        assertNull(FinanceMath.computeNextRecurringDate(midMonthEndingInterval, LocalDate.of(2026, 4, 12)))
+        assertNull(FinanceMath.computeNextRecurringDate(endedFlexible, LocalDate.of(2026, 4, 1)))
+        assertEquals(
+            LocalDate.of(2026, 4, 15),
+            FinanceMath.computeNextRecurringDate(activeIncome, LocalDate.of(2026, 4, 5))
+        )
+
+        // Calendar projection excludes ended rules & truncated occurrences
+        val calProj = FinanceMath.projectCalendarMonth(
+            recurring = listOf(endedMonthly, midMonthEndingInterval, activeIncome, endedFlexible),
+            year = 2026,
+            month = 4,
+            postedExpenses = emptyList(),
+            postedIncome = emptyList()
+        )
+        assertTrue(calProj.projectedExpenses.none { it.recurringId == "rec-ended" })
+        assertEquals(
+            listOf("2026-04-01", "2026-04-11"),
+            calProj.projectedExpenses.filter { it.recurringId == "rec-interval" }.map { it.expenseDate }
+        )
+        assertTrue(calProj.flexibleItems.none { it.rule.id == "rec-flex-ended" })
+
+        // Summary excludes ended rules in current month
+        val summary = FinanceMath.computeRecurringSummary(
+            items = listOf(endedMonthly, activeIncome, endedFlexible),
+            today = LocalDate.of(2026, 4, 5)
+        )
+        assertEquals(50000.0, summary.monthlyIncome, 1e-6)
+        assertEquals(0.0, summary.monthlyExpenses, 1e-6)
+        assertEquals("rec-salary", summary.nextItem?.id)
+
+        // Upcoming reminders exclude ended rule
+        val reminders = FinanceMath.computeUpcomingBillReminders(
+            recurring = listOf(endedMonthly, midMonthEndingInterval),
+            paymentMethods = emptyList(),
+            monthExpenses = emptyList(),
+            today = LocalDate.of(2026, 4, 5),
+            leadDays = 30
+        )
+        assertTrue(reminders.none { it.ruleId == "rec-ended" })
+        assertTrue(reminders.any { it.ruleId == "rec-interval" })
+
+        // Budget plan + Cash on Hand exclude ended rule
+        val plan = FinanceMath.computeBudgetPlan(
+            year = 2026,
+            month = 4,
+            monthExpenses = emptyList(),
+            monthIncome = listOf(Income(id = "inc1", amount = 50000.0, incomeDate = "2026-04-01", walletId = "w1")),
+            recurring = listOf(endedMonthly, midMonthEndingInterval, activeIncome),
+            budgetSettings = BudgetSettings(
+                emergencyMode = "fixed",
+                emergencyValue = 0.0,
+                emergencyCurrentBalance = 0.0,
+                groceryBudget = 0.0,
+                utilitiesBudget = 0.0
+            ),
+            sinkingFunds = emptyList(),
+            allIncome = listOf(Income(id = "inc1", amount = 50000.0, incomeDate = "2026-04-01", walletId = "w1")),
+            allExpenses = emptyList(),
+            today = LocalDate.of(2026, 4, 5)
+        )
+        // Only midMonthEndingInterval (2 x 200 = 400) is essential commitment; endedMonthly (1500) is excluded
+        assertEquals(400.0, plan.committedEssentials, 1e-6)
+        assertEquals(0.0, plan.nonEssentialRecurringCommitted, 1e-6)
+    }
+
+    @Test
+    fun sinkingFundExpense_deductsEffectiveSavedAndSkipsWantsGroceryUtilitiesAndAutoSweep() {
+        val travelFund = SinkingFund(
+            id = "sf-travel",
+            name = "Japan Trip",
+            targetAmount = 20000.0,
+            savedAmount = 12000.0,
+            targetDate = "2026-12-31",
+            cadence = "one_time",
+            isActive = true
+        )
+        val sfExpense1 = Expense(
+            id = "exp-sf-1",
+            amount = 3000.0,
+            description = "Flight booking",
+            expenseDate = "2026-04-10",
+            walletId = "w1",
+            categoryId = "cat-groc",
+            categories = CategorySummaryRef(name = "Groceries"),
+            expenseClass = FinanceMath.EXPENSE_CLASS_NON_ESSENTIAL,
+            sinkingFundId = "sf-travel"
+        )
+        val normalWants = Expense(
+            id = "exp-wants",
+            amount = 500.0,
+            description = "Dinner",
+            expenseDate = "2026-04-12",
+            walletId = "w1",
+            categoryId = "cat-fun",
+            expenseClass = FinanceMath.EXPENSE_CLASS_NON_ESSENTIAL
+        )
+        val incomeList = listOf(
+            Income(id = "inc-1", amount = 30000.0, incomeDate = "2026-04-01", walletId = "w1")
+        )
+        val allExpenses = listOf(sfExpense1, normalWants)
+
+        assertTrue(FinanceMath.isSinkingFundExpense(sfExpense1))
+        assertFalse(FinanceMath.isSinkingFundExpense(normalWants))
+        assertFalse(FinanceMath.isGroceryBudgetExpense(sfExpense1, "Groceries"))
+        assertFalse(FinanceMath.isUtilitiesBudgetExpense(sfExpense1, "Utilities"))
+
+        val plan = FinanceMath.computeBudgetPlan(
+            year = 2026,
+            month = 4,
+            monthExpenses = allExpenses,
+            monthIncome = incomeList,
+            recurring = emptyList(),
+            budgetSettings = BudgetSettings(
+                emergencyMode = "fixed",
+                emergencyValue = 0.0,
+                emergencyCurrentBalance = 0.0,
+                groceryBudget = 4000.0,
+                utilitiesBudget = 2000.0
+            ),
+            sinkingFunds = listOf(travelFund),
+            allIncome = incomeList,
+            allExpenses = allExpenses,
+            today = LocalDate.of(2026, 4, 15)
+        )
+
+        // Effective saved = 12000 - 3000 = 9000; 9 months Apr..Dec -> remaining 11000
+        assertEquals(3000.0, plan.monthSinkingFundSpent, 1e-6)
+        assertEquals(1, plan.sinkingFundSpentItems.size)
+        assertEquals(1, plan.sinkingFundContributions.size)
+        val contrib = plan.sinkingFundContributions[0]
+        assertEquals(3000.0, contrib.spentFromFund, 1e-6)
+        assertEquals(9000.0, contrib.effectiveSaved, 1e-6)
+        assertEquals(11000.0, contrib.remainingAmount, 1e-6)
+
+        // Sinking fund expense skipped from Wants, Grocery, Utilities, Essentials, and Auto-Sweep
+        assertEquals(500.0, plan.postedNonEssentialExpenses, 1e-6)
+        assertEquals(0.0, plan.grocerySpent, 1e-6)
+        assertEquals(0.0, plan.utilitiesSpent, 1e-6)
+        assertEquals(0.0, plan.priorMonthAutoSweep.total, 1e-6)
+        assertEquals(500.0, plan.wantsCommittedAndSpent, 1e-6)
+
+        // Cash on Hand still counts both outflows (30000 - 3500 = 26500)
+        val cash = FinanceMath.computeCashOnHand(
+            income = incomeList,
+            expenses = allExpenses,
+            recurringTransactions = emptyList(),
+            selectedYear = 2026,
+            selectedMonth = 4,
+            nowYear = 2026,
+            nowMonth = 4
+        )
+        assertEquals(26500.0, cash.thisMonth.balance, 1e-6)
+    }
+
+    @Test
+    fun sinkingFund_startDatePastTargetOneTimeAndRollover() {
+        val futureFund = SinkingFund(
+            id = "sf-future",
+            name = "Future Laptop",
+            targetAmount = 12000.0,
+            savedAmount = 0.0,
+            startDate = "2026-07-01",
+            targetDate = "2026-12-31",
+            cadence = "one_time",
+            isActive = true
+        )
+        val pastOneTimeFund = SinkingFund(
+            id = "sf-past",
+            name = "Expired Trip",
+            targetAmount = 10000.0,
+            savedAmount = 4000.0,
+            targetDate = "2026-02-28",
+            cadence = "one_time",
+            isActive = true
+        )
+        val rollingAnnualFund = SinkingFund(
+            id = "sf-annual",
+            name = "Car Insurance",
+            targetAmount = 12000.0,
+            savedAmount = 2000.0,
+            targetDate = "2026-03-31",
+            cadence = "annual",
+            isActive = true
+        )
+
+        val plan = FinanceMath.computeBudgetPlan(
+            year = 2026,
+            month = 4,
+            monthExpenses = emptyList(),
+            monthIncome = listOf(Income(id = "inc-1", amount = 50000.0, incomeDate = "2026-04-01", walletId = "w1")),
+            recurring = emptyList(),
+            budgetSettings = BudgetSettings(
+                emergencyMode = "fixed",
+                emergencyValue = 0.0,
+                emergencyCurrentBalance = 0.0,
+                groceryBudget = 0.0,
+                utilitiesBudget = 0.0
+            ),
+            sinkingFunds = listOf(futureFund, pastOneTimeFund, rollingAnnualFund),
+            allIncome = listOf(Income(id = "inc-1", amount = 50000.0, incomeDate = "2026-04-01", walletId = "w1")),
+            allExpenses = emptyList(),
+            today = LocalDate.of(2026, 4, 10)
+        )
+
+        val byId = plan.sinkingFundContributions.associateBy { it.fund.id }
+        val futureC = byId["sf-future"]!!
+        assertTrue(futureC.isNotStartedYet)
+        assertFalse(futureC.isPastTarget)
+        assertEquals(0.0, futureC.monthlySetAside, 1e-6)
+
+        val pastC = byId["sf-past"]!!
+        assertTrue(pastC.isPastTarget)
+        assertFalse(pastC.isNotStartedYet)
+        assertEquals(0.0, pastC.monthlySetAside, 1e-6)
+
+        val annualC = byId["sf-annual"]!!
+        assertFalse(annualC.isPastTarget)
+        // Rolled target 2027-03: 12 months Apr 2026..Mar 2027; remaining = 12000 - 2000 = 10000; monthly = 10000 / 12 = 833.33
+        assertEquals(2000.0, annualC.effectiveSaved, 1e-6)
+        assertEquals(12, annualC.monthsRemaining)
+        assertEquals(833.33, annualC.monthlySetAside, 1e-2)
+    }
+
+    @Test
+    fun computeBudgetForecast_cleanBaselineNextMonthAndMultiMonthWithEfAndRollover() {
+        val salary = RecurringTransaction(
+            id = "rec-sal",
+            type = "income",
+            amount = 50000.0,
+            description = "Salary",
+            walletId = "w1",
+            frequencyType = "monthly",
+            dayOfMonth = 15,
+            startDate = "2026-01-01",
+            isActive = true
+        )
+        val rent = RecurringTransaction(
+            id = "rec-rent",
+            type = "expense",
+            amount = 15000.0,
+            description = "Rent",
+            walletId = "w1",
+            frequencyType = "monthly",
+            dayOfMonth = 5,
+            startDate = "2026-01-01",
+            isActive = true,
+            expenseClass = FinanceMath.EXPENSE_CLASS_ESSENTIAL
+        )
+        val limitedSub = RecurringTransaction(
+            id = "rec-sub",
+            type = "expense",
+            amount = 1000.0,
+            description = "Course",
+            walletId = "w1",
+            frequencyType = "monthly",
+            dayOfMonth = 20,
+            startDate = "2026-01-01",
+            endDate = "2026-06-30",
+            isActive = true,
+            expenseClass = FinanceMath.EXPENSE_CLASS_NON_ESSENTIAL
+        )
+        val delayedSf = SinkingFund(
+            id = "sf-delayed",
+            name = "Phone",
+            targetAmount = 6000.0,
+            savedAmount = 0.0,
+            startDate = "2026-06-01",
+            targetDate = "2026-08-31",
+            cadence = "one_time",
+            isActive = true
+        )
+        val rollingSemi = SinkingFund(
+            id = "sf-semi",
+            name = "HOA",
+            targetAmount = 6000.0,
+            savedAmount = 0.0,
+            targetDate = "2026-05-31",
+            cadence = "semi_annual",
+            isActive = true
+        )
+        // Ad-hoc bonus income and ad-hoc expense in April must NOT leak into Next Month forecast
+        val aprilIncome = listOf(
+            Income(id = "inc-apr", amount = 90000.0, incomeDate = "2026-04-01", walletId = "w1")
+        )
+        val aprilExpenses = listOf(
+            Expense(
+                id = "exp-over",
+                amount = 12000.0,
+                description = "Grocery blowout",
+                expenseDate = "2026-04-10",
+                walletId = "w1",
+                categories = CategorySummaryRef(name = "Groceries"),
+                expenseClass = FinanceMath.EXPENSE_CLASS_ESSENTIAL
+            )
+        )
+        val settings = BudgetSettings(
+            emergencyMode = "percent",
+            emergencyValue = 20.0,
+            emergencyCurrentBalance = 10000.0,
+            groceryBudget = 5000.0,
+            utilitiesBudget = 3000.0
+        )
+
+        // 1. Next Month (May 2026) starting from current month April 2026
+        val nextForecast = FinanceMath.computeBudgetForecast(
+            startYear = 2026,
+            startMonth = 5,
+            monthsCount = 1,
+            currentYear = 2026,
+            currentMonth = 4,
+            recurring = listOf(salary, rent, limitedSub),
+            budgetSettings = settings,
+            sinkingFunds = listOf(delayedSf, rollingSemi),
+            allIncome = aprilIncome,
+            allExpenses = aprilExpenses
+        )
+        assertEquals(1, nextForecast.months.size)
+        val may = nextForecast.months[0]
+        // In April (intervening current month): rollingSemi sets aside 6000/2 = 3000, so entering May saved = 3000;
+        // In May (target 2026-05): rollingSemi sets aside remaining 3000/1 = 3000 (and reaches target 6000).
+        // delayedSf starts 2026-06 -> 0 in May.
+        // May income=50000, ess=15000, sf=3000, groc=5000, util=3000 -> leftToAllocate = 24000
+        // EF = 20% of 24000 = 4800; wantsRecurring = 1000 -> wantsAllowance = 24000 - 4800 - 1000 = 18200
+        assertEquals(50000.0, may.recurringIncome, 1e-6)
+        assertEquals(15000.0, may.essentialCommitments, 1e-6)
+        assertEquals(3000.0, may.sinkingFundMonthly, 1e-6)
+        assertEquals(5000.0, may.groceryBudget, 1e-6)
+        assertEquals(3000.0, may.utilitiesBudget, 1e-6)
+        assertEquals(24000.0, may.leftToAllocate, 1e-6)
+        assertEquals(4800.0, may.emergencyAllocation, 1e-6)
+        assertEquals(1000.0, may.nonEssentialRecurring, 1e-6)
+        assertEquals(18200.0, may.wantsAllowance, 1e-6)
+        assertFalse(may.isDeficit)
+        // startingEfBalance defaults to settled (10000) + May 4800 = 14800
+        assertEquals(14800.0, may.projectedEfBalance, 1e-6)
+
+        // 2. Multi-month (6 months: May..Oct 2026) checks startDate activation, rollover, and endDate cutoff
+        val sixMonth = FinanceMath.computeBudgetForecast(
+            startYear = 2026,
+            startMonth = 5,
+            monthsCount = 6,
+            currentYear = 2026,
+            currentMonth = 4,
+            recurring = listOf(salary, rent, limitedSub),
+            budgetSettings = settings,
+            sinkingFunds = listOf(delayedSf, rollingSemi),
+            allIncome = aprilIncome,
+            allExpenses = aprilExpenses
+        )
+        assertEquals(6, sixMonth.months.size)
+        val june = sixMonth.months[1] // 2026-06: delayedSf activates (6000/3 = 2000), rollingSemi rolls over (saved 6000-6000=0, 6000/6 = 1000) -> sf = 3000; limitedSub still active (1000)
+        assertEquals(3000.0, june.sinkingFundMonthly, 1e-6)
+        assertEquals(1000.0, june.nonEssentialRecurring, 1e-6)
+
+        val july = sixMonth.months[2] // 2026-07: limitedSub ended 2026-06-30 -> nonEssentialRecurring = 0!
+        assertEquals(0.0, july.nonEssentialRecurring, 1e-6)
+
+        val sept = sixMonth.months[4] // 2026-09: delayedSf one_time finished in 2026-08 -> sf = only rollingSemi (1000)
+        assertEquals(1000.0, sept.sinkingFundMonthly, 1e-6)
+        assertEquals(0, sixMonth.deficitMonthCount)
+        assertTrue(sixMonth.endingProjectedEfBalance > 14800.0)
+    }
+
+    @Test
+    fun reviewParityFixes_projectCalendarIgnoresFundedExpensesAndSimFundPreStartNeverRolls() {
+        val flexRule = RecurringTransaction(
+            id = "rec-flex",
+            type = "expense",
+            amount = 1000.0,
+            description = "Water Bill",
+            walletId = "w1",
+            frequencyType = "flexible_monthly",
+            startDate = "2026-01-01",
+            isActive = true,
+            isVariableBill = true
+        )
+        val schedRule = RecurringTransaction(
+            id = "rec-sched",
+            type = "expense",
+            amount = 2000.0,
+            description = "Phone Bill",
+            walletId = "w1",
+            frequencyType = "monthly",
+            dayOfMonth = 15,
+            startDate = "2026-01-01",
+            isActive = true
+        )
+        val sfPaidFlex = Expense(
+            id = "exp-sf-flex",
+            amount = 1000.0,
+            expenseDate = "2026-04-10",
+            walletId = "w1",
+            variableBillId = "rec-flex",
+            sinkingFundId = "sf-1"
+        )
+        val efPaidSched = Expense(
+            id = "exp-ef-sched",
+            amount = 2000.0,
+            expenseDate = "2026-04-15",
+            walletId = "w1",
+            recurringId = "rec-sched",
+            useEmergencyFund = true
+        )
+        val cal = FinanceMath.projectCalendarMonth(
+            recurring = listOf(flexRule, schedRule),
+            year = 2026,
+            month = 4,
+            postedExpenses = listOf(sfPaidFlex, efPaidSched),
+            postedIncome = emptyList()
+        )
+        val flexPending = cal.flexibleItems.first { it.rule.id == "rec-flex" }
+        assertFalse(flexPending.isSettledThisMonth)
+        assertEquals(0.0, flexPending.postedThisMonth, 1e-6)
+        assertEquals(2000.0, cal.projectedExpenses.first { it.recurringId == "rec-sched" }.amount, 1e-6)
+
+        // Pre-start semi_annual fund whose target_date (2026-03) precedes start_date (2026-07):
+        // May/June forecast months must NOT roll over or deduct savedAmount (5000) before July!
+        val futureStartSemi = SinkingFund(
+            id = "sf-future-semi",
+            name = "Semi Future",
+            targetAmount = 4000.0,
+            savedAmount = 5000.0,
+            startDate = "2026-07-01",
+            targetDate = "2026-03-31",
+            cadence = "semi_annual",
+            isActive = true
+        )
+        val forecast = FinanceMath.computeBudgetForecast(
+            startYear = 2026,
+            startMonth = 5,
+            monthsCount = 3, // May, Jun, Jul
+            currentYear = 2026,
+            currentMonth = 5,
+            recurring = emptyList(),
+            budgetSettings = BudgetSettings(
+                emergencyMode = "fixed",
+                emergencyValue = 0.0,
+                emergencyCurrentBalance = 0.0,
+                groceryBudget = 0.0,
+                utilitiesBudget = 0.0
+            ),
+            sinkingFunds = listOf(futureStartSemi),
+            allIncome = emptyList(),
+            allExpenses = emptyList()
+        )
+        assertEquals(0.0, forecast.months[0].sinkingFundMonthly, 1e-6) // May < Jul
+        assertEquals(0.0, forecast.months[1].sinkingFundMonthly, 1e-6) // Jun < Jul
+        // In July (ymInt >= startYmInt), rollover deducts 4000 from 5000 -> saved = 1000, rolled target = 2026-09 (3 months Jul..Sep), remaining 3000 / 3 = 1000
+        assertEquals(1000.0, forecast.months[2].sinkingFundMonthly, 1e-6)
+    }
 }

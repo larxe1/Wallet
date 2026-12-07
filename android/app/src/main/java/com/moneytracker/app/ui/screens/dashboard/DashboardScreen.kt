@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -38,6 +40,8 @@ import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PauseCircleOutline
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistAddCheck
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Remove
@@ -100,6 +104,7 @@ import com.moneytracker.app.data.model.VariableBillStatus
 import com.moneytracker.app.data.model.WantsCategoryItem
 import com.moneytracker.app.domain.FinanceMath
 import com.moneytracker.app.ui.components.BucketTransferSheet
+import com.moneytracker.app.ui.components.BudgetForecastSheet
 import com.moneytracker.app.ui.components.CategoryAveragesList
 import com.moneytracker.app.ui.components.CategoryDonutChart
 import com.moneytracker.app.ui.components.CategoryIcon
@@ -152,6 +157,7 @@ fun DashboardScreen(
     var selectedStatementCardId by remember { mutableStateOf<String?>(null) }
     var showStatementsSheet by remember { mutableStateOf(false) }
     var showCloseoutSheet by remember { mutableStateOf(false) }
+    var showForecastSheet by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         if (state.summary == null && !state.isLoading) {
@@ -362,6 +368,7 @@ fun DashboardScreen(
                         isPrivacyMode = state.isPrivacyMode,
                         onConfigureEmergency = { showEmergencySheet = true },
                         onOpenTransfer = { showTransferSheet = true },
+                        onOpenForecast = { showForecastSheet = true },
                         onOpenCloseout = if (state.monthCloseoutSummary != null) {
                             { showCloseoutSheet = true }
                         } else {
@@ -407,7 +414,9 @@ fun DashboardScreen(
                 item(key = "sinking_funds") {
                     SinkingFundsCard(
                         contributions = budgetPlan.sinkingFundContributions,
+                        allFunds = state.sinkingFunds,
                         totalMonthly = budgetPlan.sinkingFundMonthly,
+                        monthSinkingSpent = budgetPlan.monthSinkingFundSpent,
                         isPrivacyMode = state.isPrivacyMode,
                         onAddFund = {
                             editingSinkingFund = null
@@ -417,7 +426,10 @@ fun DashboardScreen(
                             editingSinkingFund = fund
                             showSinkingForm = true
                         },
-                        onTopUpFund = { fund -> topUpFund = fund }
+                        onTopUpFund = { fund -> topUpFund = fund },
+                        onToggleActive = { fund, nextActive ->
+                            viewModel.updateSinkingFundActive(fund, nextActive)
+                        }
                     )
                 }
 
@@ -856,7 +868,7 @@ fun DashboardScreen(
                 showSinkingForm = false
                 editingSinkingFund = null
             },
-            onSave = { name, targetAmount, savedAmount, targetDate, cadence, monthlyOverride, isActive, onComplete ->
+            onSave = { name, targetAmount, savedAmount, targetDate, cadence, monthlyOverride, isActive, startDate, onComplete ->
                 val current = editingSinkingFund
                 if (current == null) {
                     viewModel.addSinkingFund(
@@ -866,6 +878,7 @@ fun DashboardScreen(
                         targetDate = targetDate,
                         cadence = cadence,
                         monthlyOverride = monthlyOverride,
+                        startDate = startDate,
                         onComplete = onComplete
                     )
                 } else {
@@ -878,6 +891,7 @@ fun DashboardScreen(
                         cadence = cadence,
                         monthlyOverride = monthlyOverride,
                         isActive = isActive,
+                        startDate = startDate,
                         onComplete = onComplete
                     )
                 }
@@ -902,6 +916,7 @@ fun DashboardScreen(
                     cadence = fund.cadence,
                     monthlyOverride = fund.monthlyOverride,
                     isActive = fund.isActive,
+                    startDate = fund.startDate,
                     onComplete = onComplete
                 )
             }
@@ -936,10 +951,11 @@ fun DashboardScreen(
             categories = state.categories,
             paymentMethods = state.paymentMethods,
             variableBillRules = budgetPlan?.variableBills?.map { it.rule }.orEmpty(),
+            sinkingFunds = state.sinkingFunds,
             utilitiesBudgetActive = budgetPlan?.utilitiesBudgetActive == true,
             defaultDate = null,
             onDismiss = { quickAddType = null },
-            onSave = { walletId, categoryId, paymentMethodId, amount, description, expenseDate, installmentMonths, expenseClass, variableBillId, useEmergencyFund ->
+            onSave = { walletId, categoryId, paymentMethodId, amount, description, expenseDate, installmentMonths, expenseClass, variableBillId, useEmergencyFund, sinkingFundId ->
                 viewModel.quickAddExpense(
                     walletId = walletId,
                     categoryId = categoryId,
@@ -950,7 +966,8 @@ fun DashboardScreen(
                     installmentMonths = installmentMonths,
                     expenseClass = expenseClass,
                     variableBillId = variableBillId,
-                    useEmergencyFund = useEmergencyFund
+                    useEmergencyFund = useEmergencyFund,
+                    sinkingFundId = sinkingFundId
                 ) { ok ->
                     if (ok) quickAddType = null
                 }
@@ -1084,6 +1101,18 @@ fun DashboardScreen(
                 )
             },
             onDismiss = { showCloseoutSheet = false }
+        )
+    }
+
+    if (showForecastSheet && budgetPlan != null) {
+        BudgetForecastSheet(
+            planYear = budgetPlan.year,
+            planMonth = budgetPlan.month,
+            isPrivacyMode = state.isPrivacyMode,
+            onComputeForecast = { startY, startM, count ->
+                viewModel.computeForecast(startY, startM, count)
+            },
+            onDismiss = { showForecastSheet = false }
         )
     }
 }
@@ -1662,12 +1691,14 @@ private fun PacingMiniMetric(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MoneyLeftBreakdownCard(
     plan: BudgetPlanSummary,
     isPrivacyMode: Boolean,
     onConfigureEmergency: () -> Unit,
     onOpenTransfer: () -> Unit,
+    onOpenForecast: () -> Unit,
     onOpenCloseout: (() -> Unit)? = null,
     onLockMonthlyEf: () -> Unit
 ) {
@@ -1718,9 +1749,36 @@ private fun MoneyLeftBreakdownCard(
                 modifier = Modifier.weight(1f)
             )
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                Surface(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable(role = Role.Button, onClick = onOpenForecast),
+                    shape = RoundedCornerShape(999.dp),
+                    color = ObsidianColors.ElectricViolet.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, ObsidianColors.ElectricViolet.copy(alpha = 0.45f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.TrendingUp,
+                            contentDescription = null,
+                            tint = ObsidianColors.ElectricViolet,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "Forecast",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = ObsidianColors.ElectricViolet,
+                            maxLines = 1
+                        )
+                    }
+                }
                 if (onOpenCloseout != null) {
                     Surface(
                         modifier = Modifier
@@ -2756,15 +2814,22 @@ private fun VariableBillsCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SinkingFundsCard(
     contributions: List<SinkingFundContribution>,
+    allFunds: List<SinkingFund>,
     totalMonthly: Double,
+    monthSinkingSpent: Double,
     isPrivacyMode: Boolean,
     onAddFund: () -> Unit,
     onEditFund: (SinkingFund) -> Unit,
-    onTopUpFund: (SinkingFund) -> Unit
+    onTopUpFund: (SinkingFund) -> Unit,
+    onToggleActive: (SinkingFund, Boolean) -> Unit
 ) {
+    val pausedFunds = remember(allFunds) { allFunds.filter { !it.isActive } }
+    var showPaused by remember { mutableStateOf(false) }
+
     ObsidianSurfaceCard(
         modifier = Modifier.fillMaxWidth(),
         cornerRadius = 22.dp,
@@ -2781,10 +2846,18 @@ private fun SinkingFundsCard(
                     style = MaterialTheme.typography.titleLarge,
                     color = ObsidianColors.TextPrimary
                 )
+                val subtitleText = buildString {
+                    append("Monthly set-aside: ${FinanceMath.formatPhpCurrency(totalMonthly, masked = isPrivacyMode)}")
+                    if (monthSinkingSpent > 0.0) {
+                        append(" · Spent ${FinanceMath.formatPhpCurrency(monthSinkingSpent, compact = true, masked = isPrivacyMode)}")
+                    }
+                }
                 Text(
-                    text = "Monthly set-aside: ${FinanceMath.formatPhpCurrency(totalMonthly, masked = isPrivacyMode)}",
+                    text = subtitleText,
                     style = MaterialTheme.typography.bodySmall,
-                    color = ObsidianColors.TextSecondary
+                    color = ObsidianColors.TextSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             TextButton(
@@ -2835,7 +2908,7 @@ private fun SinkingFundsCard(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
                                 text = fund.name,
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
@@ -2850,6 +2923,37 @@ private fun SinkingFundsCard(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            if (contrib.isNotStartedYet || contrib.isPastTarget || contrib.remainingAmount <= 0.0 || contrib.spentFromFund > 0.0) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    if (contrib.isNotStartedYet) {
+                                        val startLabel = FinanceMath.formatDateDisplay(fund.startDate, "MMM yyyy")
+                                            .ifBlank { fund.startDate.orEmpty() }
+                                        SinkingStatusBadge(
+                                            text = "Starts $startLabel",
+                                            color = ObsidianColors.SkyBlue
+                                        )
+                                    } else if (contrib.isPastTarget) {
+                                        SinkingStatusBadge(
+                                            text = "Past target",
+                                            color = ObsidianColors.Warning
+                                        )
+                                    } else if (contrib.remainingAmount <= 0.0) {
+                                        SinkingStatusBadge(
+                                            text = "Funded",
+                                            color = ObsidianColors.EmeraldPrimary
+                                        )
+                                    }
+                                    if (contrib.spentFromFund > 0.0) {
+                                        SinkingStatusBadge(
+                                            text = "Spent ${FinanceMath.formatPhpCurrency(contrib.spentFromFund, compact = true, masked = isPrivacyMode)}",
+                                            color = ObsidianColors.Danger
+                                        )
+                                    }
+                                }
+                            }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Surface(
@@ -2868,8 +2972,19 @@ private fun SinkingFundsCard(
                                 )
                             }
                             IconButton(
+                                onClick = { onToggleActive(fund, false) },
+                                modifier = Modifier.size(38.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PauseCircleOutline,
+                                    contentDescription = "Pause ${fund.name}",
+                                    tint = ObsidianColors.TextMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            IconButton(
                                 onClick = { onEditFund(fund) },
-                                modifier = Modifier.size(40.dp)
+                                modifier = Modifier.size(38.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Edit,
@@ -2903,7 +3018,7 @@ private fun SinkingFundsCard(
                         Text(
                             text = "${FinanceMath.formatPhpCurrency(contrib.monthlySetAside, masked = isPrivacyMode)}/mo",
                             style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
-                            color = ObsidianColors.ElectricViolet
+                            color = if (contrib.isNotStartedYet || contrib.isPastTarget) ObsidianColors.TextMuted else ObsidianColors.ElectricViolet
                         )
                     }
                 }
@@ -2917,6 +3032,131 @@ private fun SinkingFundsCard(
                 }
             }
         }
+
+        if (pausedFunds.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(12.dp))
+            HorizontalDivider(color = ObsidianColors.Hairline, thickness = 1.dp)
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { showPaused = !showPaused }
+                    .padding(vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Paused Funds (${pausedFunds.size})",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = ObsidianColors.TextSecondary
+                )
+                Icon(
+                    imageVector = if (showPaused) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = "Toggle paused funds",
+                    tint = ObsidianColors.TextMuted,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            if (showPaused) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    pausedFunds.forEach { fund ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = ObsidianColors.JadeElevated,
+                            border = BorderStroke(1.dp, ObsidianColors.Hairline),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = fund.name,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = ObsidianColors.TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${FinanceMath.formatPhpCurrency(fund.savedAmount, compact = true, masked = isPrivacyMode)} / ${FinanceMath.formatPhpCurrency(fund.targetAmount, compact = true, masked = isPrivacyMode)}",
+                                        style = MonoStyle.copy(fontSize = 11.sp),
+                                        color = ObsidianColors.TextMuted
+                                    )
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Surface(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable(role = Role.Button) { onToggleActive(fund, true) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = ObsidianColors.EmeraldPrimary.copy(alpha = 0.14f),
+                                        border = BorderStroke(1.dp, ObsidianColors.EmeraldPrimary.copy(alpha = 0.4f))
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.PlayArrow,
+                                                contentDescription = null,
+                                                tint = ObsidianColors.EmeraldPrimary,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Text(
+                                                text = "Resume",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = ObsidianColors.EmeraldPrimary
+                                            )
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = { onEditFund(fund) },
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Edit,
+                                            contentDescription = "Edit ${fund.name}",
+                                            tint = ObsidianColors.TextSecondary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SinkingStatusBadge(
+    text: String,
+    color: Color
+) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = color.copy(alpha = 0.14f),
+        border = BorderStroke(1.dp, color.copy(alpha = 0.35f))
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = color,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+            maxLines = 1
+        )
     }
 }
 

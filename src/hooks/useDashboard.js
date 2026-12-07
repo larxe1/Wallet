@@ -55,7 +55,8 @@ export const useDashboard = () => {
               .select(`
                 *,
                 categories(name, icon),
-                wallets(name)
+                wallets(name),
+                payment_methods(label, type)
               `)
               .eq('user_id', user.id)
               .order('id', { ascending: true }),

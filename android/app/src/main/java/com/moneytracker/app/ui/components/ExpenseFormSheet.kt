@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Savings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.ButtonDefaults
@@ -75,6 +76,7 @@ import com.moneytracker.app.data.model.Category
 import com.moneytracker.app.data.model.Expense
 import com.moneytracker.app.data.model.PaymentMethod
 import com.moneytracker.app.data.model.RecurringTransaction
+import com.moneytracker.app.data.model.SinkingFund
 import com.moneytracker.app.data.model.Wallet
 import com.moneytracker.app.domain.FinanceMath
 import com.moneytracker.app.ui.theme.MonoStyle
@@ -120,6 +122,7 @@ fun ExpenseFormSheet(
     categories: List<Category>,
     paymentMethods: List<PaymentMethod>,
     variableBillRules: List<RecurringTransaction> = emptyList(),
+    sinkingFunds: List<SinkingFund> = emptyList(),
     utilitiesBudgetActive: Boolean = false,
     defaultDate: String? = null,
     onDismiss: () -> Unit,
@@ -133,7 +136,8 @@ fun ExpenseFormSheet(
         installmentMonths: Int,
         expenseClass: String,
         variableBillId: String?,
-        useEmergencyFund: Boolean
+        useEmergencyFund: Boolean,
+        sinkingFundId: String?
     ) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -164,8 +168,23 @@ fun ExpenseFormSheet(
         )
     }
     val isLinkedRecurring = FinanceMath.isLinkedRecurringExpense(editingExpense)
+    val availableSinkingFunds = remember(sinkingFunds, editingExpense?.sinkingFundId) {
+        sinkingFunds.filter { it.isActive || it.id == editingExpense?.sinkingFundId }
+    }
     var useEmergencyFund by remember(editingExpense?.id) {
         mutableStateOf(editingExpense?.useEmergencyFund == true)
+    }
+    var useSinkingFund by remember(editingExpense?.id) {
+        mutableStateOf(
+            editingExpense?.useEmergencyFund != true &&
+                !editingExpense?.sinkingFundId.isNullOrBlank()
+        )
+    }
+    var selectedSinkingFundId by remember(editingExpense?.id, availableSinkingFunds) {
+        mutableStateOf(
+            editingExpense?.sinkingFundId?.takeIf { it.isNotBlank() }
+                ?: availableSinkingFunds.firstOrNull()?.id
+        )
     }
     var userOverrodeVariableBill by remember(editingExpense?.id) {
         mutableStateOf(isEditing)
@@ -190,9 +209,12 @@ fun ExpenseFormSheet(
         isLinkedRecurring,
         selectedVariableBillId,
         selectedVariableBill,
+        useEmergencyFund,
+        useSinkingFund,
         categories
     ) {
         when {
+            useEmergencyFund || useSinkingFund -> FinanceMath.EXPENSE_CLASS_NON_ESSENTIAL
             selectedVariableBill != null -> FinanceMath.resolveRecurringExpenseClass(selectedVariableBill)
             isLinkedRecurring && editingExpense != null -> {
                 val initialCatName = editingExpense.categories?.name
@@ -224,7 +246,7 @@ fun ExpenseFormSheet(
         if (!isEditing && selectedCategoryId == null && categories.isNotEmpty()) {
             val firstCatId = categories.first().id
             selectedCategoryId = firstCatId
-            if (!userOverrodeVariableBill && !useEmergencyFund && selectedVariableBillId == null) {
+            if (!userOverrodeVariableBill && !useEmergencyFund && !useSinkingFund && selectedVariableBillId == null) {
                 selectedVariableBillId = FinanceMath.resolveUniqueVariableBillForCategory(
                     firstCatId,
                     variableBillRules
@@ -487,7 +509,7 @@ fun ExpenseFormSheet(
                             selected = selected,
                             onClick = {
                                 selectedCategoryId = category.id
-                                if (!isEditing && !userOverrodeVariableBill && !useEmergencyFund) {
+                                if (!isEditing && !userOverrodeVariableBill && !useEmergencyFund && !useSinkingFund) {
                                     selectedVariableBillId = FinanceMath.resolveUniqueVariableBillForCategory(
                                         category.id,
                                         variableBillRules
@@ -541,7 +563,7 @@ fun ExpenseFormSheet(
                     }
                 }
             }
-            if (!useEmergencyFund && categoryMatchedVariableBills.size >= 2) {
+            if (!useEmergencyFund && !useSinkingFund && categoryMatchedVariableBills.size >= 2) {
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
                     text = "Link to Bill",
@@ -649,6 +671,7 @@ fun ExpenseFormSheet(
                         onCheckedChange = { enabled ->
                             useEmergencyFund = enabled
                             if (enabled) {
+                                useSinkingFund = false
                                 selectedVariableBillId = null
                                 userOverrodeVariableBill = true
                             }
@@ -663,12 +686,130 @@ fun ExpenseFormSheet(
                 }
             }
 
+            // Paid from Sinking Fund toggle + fund picker chips
+            Spacer(modifier = Modifier.height(10.dp))
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = if (useSinkingFund) ObsidianColors.ElectricViolet.copy(alpha = 0.12f) else ObsidianColors.JadeMuted,
+                border = BorderStroke(
+                    1.dp,
+                    if (useSinkingFund) ObsidianColors.ElectricViolet.copy(alpha = 0.45f) else ObsidianColors.Hairline
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Savings,
+                                contentDescription = null,
+                                tint = if (useSinkingFund) ObsidianColors.ElectricViolet else ObsidianColors.TextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = "Paid from Sinking Fund",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = ObsidianColors.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Switch(
+                            checked = useSinkingFund,
+                            enabled = availableSinkingFunds.isNotEmpty() || useSinkingFund,
+                            onCheckedChange = { enabled ->
+                                validationError = null
+                                useSinkingFund = enabled
+                                if (enabled) {
+                                    useEmergencyFund = false
+                                    selectedVariableBillId = null
+                                    userOverrodeVariableBill = true
+                                    if (selectedSinkingFundId.isNullOrBlank()) {
+                                        selectedSinkingFundId = availableSinkingFunds.firstOrNull()?.id
+                                    }
+                                }
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = ObsidianColors.TextOnAccent,
+                                checkedTrackColor = ObsidianColors.ElectricViolet,
+                                uncheckedThumbColor = ObsidianColors.TextSecondary,
+                                uncheckedTrackColor = ObsidianColors.JadeSurface
+                            )
+                        )
+                    }
+                    if (availableSinkingFunds.isEmpty() && !useSinkingFund) {
+                        Text(
+                            text = "Add an active sinking fund in Budget to tag expenses against it.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ObsidianColors.TextMuted,
+                            modifier = Modifier.padding(bottom = 4.dp)
+                        )
+                    }
+                    AnimatedVisibility(visible = useSinkingFund && availableSinkingFunds.isNotEmpty()) {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp, bottom = 4.dp)
+                        ) {
+                            items(availableSinkingFunds, key = { "sf-pick-${it.id}" }) { fund ->
+                                val selected = selectedSinkingFundId == fund.id
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = {
+                                        selectedSinkingFundId = fund.id
+                                        validationError = null
+                                    },
+                                    label = {
+                                        Text(
+                                            text = fund.name,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        containerColor = ObsidianColors.JadeSurface,
+                                        labelColor = ObsidianColors.TextSecondary,
+                                        selectedContainerColor = ObsidianColors.ElectricViolet.copy(alpha = 0.24f),
+                                        selectedLabelColor = ObsidianColors.TextPrimary
+                                    ),
+                                    border = FilterChipDefaults.filterChipBorder(
+                                        enabled = true,
+                                        selected = selected,
+                                        borderColor = ObsidianColors.Hairline,
+                                        selectedBorderColor = ObsidianColors.ElectricViolet
+                                    ),
+                                    modifier = Modifier.heightIn(min = 42.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // Live 1-line bucket routing hint
             val selectedCategory = remember(selectedCategoryId, categories) {
                 categories.find { it.id == selectedCategoryId }
             }
+            val selectedSinkingFund = remember(selectedSinkingFundId, availableSinkingFunds) {
+                availableSinkingFunds.find { it.id == selectedSinkingFundId }
+            }
             val (routingHintText, routingHintColor) = remember(
                 useEmergencyFund,
+                useSinkingFund,
+                selectedSinkingFund,
                 selectedVariableBill,
                 selectedCategory,
                 isLinkedRecurring,
@@ -678,6 +819,10 @@ fun ExpenseFormSheet(
                 when {
                     useEmergencyFund ->
                         "Deducts from your Emergency Fund (won't affect Wants or Grocery)" to ObsidianColors.SkyBlue
+                    useSinkingFund -> {
+                        val fundName = selectedSinkingFund?.name ?: "Sinking Fund"
+                        "Deducts from Sinking Fund: $fundName (won't affect Wants or Grocery)" to ObsidianColors.ElectricViolet
+                    }
                     selectedVariableBill != null -> {
                         val billName = selectedVariableBill.description?.takeIf { it.isNotBlank() }
                             ?: selectedVariableBill.categories?.name
@@ -785,6 +930,7 @@ fun ExpenseFormSheet(
                                 selectedVariableBillId = rule.id
                                 userOverrodeVariableBill = true
                                 useEmergencyFund = false
+                                useSinkingFund = false
                                 if (!rule.categoryId.isNullOrBlank()) {
                                     selectedCategoryId = rule.categoryId
                                 }
@@ -1043,11 +1189,19 @@ fun ExpenseFormSheet(
                             selectedWalletId.isBlank() -> {
                                 validationError = "Account wallet is not loaded yet. Please try again."
                             }
+                            useSinkingFund && selectedSinkingFundId.isNullOrBlank() -> {
+                                validationError = "Select a sinking fund"
+                            }
                             else -> {
                                 val months = if (!isEditing && isInstallment) {
                                     installmentMonths.coerceIn(2, 60)
                                 } else {
                                     1
+                                }
+                                val resolvedSinkingFundId = if (!useEmergencyFund && useSinkingFund) {
+                                    selectedSinkingFundId
+                                } else {
+                                    null
                                 }
                                 onSave(
                                     selectedWalletId,
@@ -1058,8 +1212,9 @@ fun ExpenseFormSheet(
                                     dateStr,
                                     months,
                                     effectiveExpenseClass,
-                                    if (useEmergencyFund) null else selectedVariableBillId,
-                                    useEmergencyFund
+                                    if (useEmergencyFund || resolvedSinkingFundId != null) null else selectedVariableBillId,
+                                    useEmergencyFund,
+                                    resolvedSinkingFundId
                                 )
                             }
                         }

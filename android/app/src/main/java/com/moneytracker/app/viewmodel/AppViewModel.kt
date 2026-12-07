@@ -11,6 +11,7 @@ import com.moneytracker.app.data.local.WidgetSnapshotStore
 import com.moneytracker.app.data.model.AuthSession
 import com.moneytracker.app.data.model.BillReminderSettings
 import com.moneytracker.app.data.model.BucketTransfer
+import com.moneytracker.app.data.model.BudgetForecast
 import com.moneytracker.app.data.model.BudgetPlanSummary
 import com.moneytracker.app.data.model.BudgetSettings
 import com.moneytracker.app.data.model.CashOnHandSummary
@@ -36,9 +37,11 @@ import com.moneytracker.app.data.model.RecurringTransaction
 import com.moneytracker.app.data.model.SinkingFund
 import com.moneytracker.app.data.model.StatementDueOverride
 import com.moneytracker.app.data.model.TransactionSortOrder
+import com.moneytracker.app.data.model.UpcomingBillReminder
 import com.moneytracker.app.data.model.VariableBillMonth
 import com.moneytracker.app.data.model.Wallet
 import com.moneytracker.app.data.remote.SupabaseClient
+import com.moneytracker.app.data.repository.DashboardBundle
 import com.moneytracker.app.data.repository.MoneyRepository
 import com.moneytracker.app.domain.AiFinanceExport
 import com.moneytracker.app.domain.FinanceMath
@@ -554,6 +557,7 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
         targetDate: String,
         cadence: String = "one_time",
         monthlyOverride: Double? = null,
+        startDate: String? = null,
         onComplete: (Boolean) -> Unit = {}
     ) {
         viewModelScope.launch {
@@ -564,7 +568,8 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
                     savedAmount = savedAmount,
                     targetDate = targetDate,
                     cadence = cadence,
-                    monthlyOverride = monthlyOverride
+                    monthlyOverride = monthlyOverride,
+                    startDate = startDate
                 )
             }.onSuccess {
                 _uiState.update { it.copy(message = "Sinking fund added") }
@@ -585,6 +590,7 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
         cadence: String = "one_time",
         monthlyOverride: Double? = null,
         isActive: Boolean = true,
+        startDate: String? = null,
         onComplete: (Boolean) -> Unit = {}
     ) {
         viewModelScope.launch {
@@ -597,7 +603,8 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
                     targetDate = targetDate,
                     cadence = cadence,
                     monthlyOverride = monthlyOverride,
-                    isActive = isActive
+                    isActive = isActive,
+                    startDate = startDate
                 )
             }.onSuccess {
                 _uiState.update { it.copy(message = "Sinking fund updated") }
@@ -607,6 +614,60 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
                 onComplete(false)
             }
         }
+    }
+
+    fun updateSinkingFundActive(
+        fund: SinkingFund,
+        isActive: Boolean,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            runCatching {
+                repository.updateSinkingFund(
+                    id = fund.id,
+                    name = fund.name,
+                    targetAmount = fund.targetAmount,
+                    savedAmount = fund.savedAmount,
+                    targetDate = fund.targetDate,
+                    cadence = fund.cadence,
+                    monthlyOverride = fund.monthlyOverride,
+                    isActive = isActive,
+                    startDate = fund.startDate
+                )
+            }.onSuccess {
+                _uiState.update {
+                    it.copy(message = if (isActive) "Sinking fund resumed" else "Sinking fund paused")
+                }
+                onComplete(true)
+            }.onFailure { err ->
+                _uiState.update { it.copy(error = err.message ?: "Failed to update sinking fund status") }
+                onComplete(false)
+            }
+        }
+    }
+
+    fun computeForecast(
+        startYear: Int,
+        startMonth: Int,
+        monthsCount: Int
+    ): BudgetForecast {
+        val state = _uiState.value
+        val now = LocalDate.now()
+        val visibleIds = state.summary?.walletsData?.map { it.wallet.id }?.toSet()
+        return FinanceMath.computeBudgetForecast(
+            startYear = startYear,
+            startMonth = startMonth,
+            monthsCount = monthsCount,
+            currentYear = now.year,
+            currentMonth = now.monthValue,
+            recurring = state.recurring,
+            budgetSettings = state.budgetSettings,
+            sinkingFunds = state.sinkingFunds,
+            allIncome = state.allIncome,
+            allExpenses = state.allExpenses,
+            bucketTransfers = state.bucketTransfers,
+            visibleWalletIds = visibleIds
+        )
     }
 
     fun deleteSinkingFund(id: String) {
@@ -673,6 +734,7 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
         expenseClass: String? = null,
         variableBillId: String? = null,
         useEmergencyFund: Boolean = false,
+        sinkingFundId: String? = null,
         onComplete: (Boolean) -> Unit = {}
     ) {
         viewModelScope.launch {
@@ -687,7 +749,8 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
                     installmentMonths = installmentMonths,
                     expenseClass = expenseClass,
                     variableBillId = variableBillId,
-                    useEmergencyFund = useEmergencyFund
+                    useEmergencyFund = useEmergencyFund,
+                    sinkingFundId = sinkingFundId
                 )
             }.onSuccess { result ->
                 _uiState.update {
@@ -1002,6 +1065,7 @@ data class ExpensesUiState(
     val categories: List<Category> = emptyList(),
     val paymentMethods: List<PaymentMethod> = emptyList(),
     val variableBillRules: List<RecurringTransaction> = emptyList(),
+    val sinkingFunds: List<SinkingFund> = emptyList(),
     val totalAmount: Double = 0.0,
     val averageAmount: Double = 0.0,
     val isLoading: Boolean = false,
@@ -1057,9 +1121,10 @@ class ExpensesViewModel(private val repository: MoneyRepository) : ViewModel() {
                     val catDef = async { repository.getCategories() }
                     val pmDef = async { repository.getPaymentMethods() }
                     val recDef = async { runCatching { repository.getRecurring() }.getOrDefault(emptyList()) }
-                    Tuple6(allExpDef.await(), allIncDef.await(), walDef.await(), catDef.await(), pmDef.await(), recDef.await())
+                    val sfDef = async { runCatching { repository.getSinkingFundsSafe().first }.getOrDefault(emptyList()) }
+                    Tuple7(allExpDef.await(), allIncDef.await(), walDef.await(), catDef.await(), pmDef.await(), recDef.await(), sfDef.await())
                 }
-            }.onSuccess { (allExpenses, allIncome, wallets, categories, pms, recurring) ->
+            }.onSuccess { (allExpenses, allIncome, wallets, categories, pms, recurring, sinkingFunds) ->
                 val ym = YearMonth.of(state.selectedYear, state.selectedMonth.coerceIn(1, 12))
                 val monthStart = ym.atDay(1).format(FinanceMath.ISO_DATE)
                 val monthEnd = ym.atEndOfMonth().format(FinanceMath.ISO_DATE)
@@ -1082,6 +1147,7 @@ class ExpensesViewModel(private val repository: MoneyRepository) : ViewModel() {
                             categories = categories,
                             paymentMethods = pms,
                             variableBillRules = variableBills,
+                            sinkingFunds = sinkingFunds,
                             isLoading = false,
                             error = null
                         )
@@ -1147,6 +1213,7 @@ class ExpensesViewModel(private val repository: MoneyRepository) : ViewModel() {
         expenseClass: String? = null,
         variableBillId: String? = null,
         useEmergencyFund: Boolean = false,
+        sinkingFundId: String? = null,
         onComplete: (Boolean) -> Unit = {}
     ) {
         viewModelScope.launch {
@@ -1162,7 +1229,8 @@ class ExpensesViewModel(private val repository: MoneyRepository) : ViewModel() {
                     installmentMonths = installmentMonths,
                     expenseClass = expenseClass,
                     variableBillId = variableBillId,
-                    useEmergencyFund = useEmergencyFund
+                    useEmergencyFund = useEmergencyFund,
+                    sinkingFundId = sinkingFundId
                 )
             }.onSuccess { result ->
                 _uiState.update {
@@ -1194,6 +1262,7 @@ class ExpensesViewModel(private val repository: MoneyRepository) : ViewModel() {
         expenseClass: String? = null,
         variableBillId: String? = null,
         useEmergencyFund: Boolean = false,
+        sinkingFundId: String? = null,
         onComplete: (Boolean) -> Unit = {}
     ) {
         viewModelScope.launch {
@@ -1209,7 +1278,8 @@ class ExpensesViewModel(private val repository: MoneyRepository) : ViewModel() {
                     expenseDate = expenseDate,
                     expenseClass = expenseClass,
                     variableBillId = variableBillId,
-                    useEmergencyFund = useEmergencyFund
+                    useEmergencyFund = useEmergencyFund,
+                    sinkingFundId = sinkingFundId
                 )
             }.onSuccess {
                 _uiState.update { it.copy(isLoading = false, message = "Expense updated") }
@@ -1710,6 +1780,7 @@ class CalendarViewModel(private val repository: MoneyRepository) : ViewModel() {
         expenseClass: String? = null,
         variableBillId: String? = null,
         useEmergencyFund: Boolean = false,
+        sinkingFundId: String? = null,
         onComplete: (Boolean) -> Unit = {}
     ) {
         viewModelScope.launch {
@@ -1724,7 +1795,8 @@ class CalendarViewModel(private val repository: MoneyRepository) : ViewModel() {
                     installmentMonths = installmentMonths,
                     expenseClass = expenseClass,
                     variableBillId = variableBillId,
-                    useEmergencyFund = useEmergencyFund
+                    useEmergencyFund = useEmergencyFund,
+                    sinkingFundId = sinkingFundId
                 )
             }.onSuccess { result ->
                 _uiState.update {
@@ -1932,6 +2004,7 @@ class RecurringViewModel(private val repository: MoneyRepository) : ViewModel() 
         endOfMonth: Boolean = false,
         isVariableBill: Boolean = false,
         spilloverWantsPct: Double = 50.0,
+        endDate: String? = null,
         onComplete: (Boolean) -> Unit = {}
     ) {
         viewModelScope.launch {
@@ -1954,7 +2027,8 @@ class RecurringViewModel(private val repository: MoneyRepository) : ViewModel() 
                         expenseClass = expenseClass,
                         endOfMonth = endOfMonth,
                         isVariableBill = isVariableBill,
-                        spilloverWantsPct = spilloverWantsPct
+                        spilloverWantsPct = spilloverWantsPct,
+                        endDate = endDate
                     )
                 } else {
                     repository.addRecurring(
@@ -1972,7 +2046,8 @@ class RecurringViewModel(private val repository: MoneyRepository) : ViewModel() 
                         expenseClass = expenseClass,
                         endOfMonth = endOfMonth,
                         isVariableBill = isVariableBill,
-                        spilloverWantsPct = spilloverWantsPct
+                        spilloverWantsPct = spilloverWantsPct,
+                        endDate = endDate
                     )
                 }
             }.onSuccess {
@@ -2025,8 +2100,14 @@ data class SettingsUiState(
     val categories: List<Category> = emptyList(),
     val paymentMethods: List<PaymentMethod> = emptyList(),
     val userEmail: String? = null,
+    val aiExportYear: Int = initialClampedYearMonth().first,
+    val aiExportMonth: Int = initialClampedYearMonth().second,
+    val aiExportIncludeAllTime: Boolean = true,
     val aiExportPeriodLabel: String = "",
     val aiExportMarkdown: String? = null,
+    val aiExportSectionCount: Int = 0,
+    val aiExportLineCount: Int = 0,
+    val aiExportRecordCount: Int = 0,
     val pendingOfflineCount: Int = 0,
     val billReminderSettings: BillReminderSettings = BillReminderSettings(),
     val isExporting: Boolean = false,
@@ -2050,6 +2131,10 @@ class SettingsViewModel(private val repository: MoneyRepository) : ViewModel() {
     val pendingOfflineCount: StateFlow<Int> = repository.pendingOfflineCountFlow
     val billReminderSettings: StateFlow<BillReminderSettings> = repository.billReminderSettingsFlow
 
+    private var cachedExportBundle: DashboardBundle? = null
+    private var cachedExportYear: Int = initialClampedYearMonth().first
+    private var cachedExportMonth: Int = initialClampedYearMonth().second
+
     init {
         viewModelScope.launch {
             repository.pendingOfflineCountFlow.collect { count ->
@@ -2070,8 +2155,185 @@ class SettingsViewModel(private val repository: MoneyRepository) : ViewModel() {
         }
     }
 
+    private fun buildAiSnapshotFromBundle(
+        bundle: DashboardBundle,
+        curYear: Int,
+        curMonth: Int,
+        includeAllTime: Boolean
+    ): Triple<String, String, Triple<Int, Int, Int>> {
+        val visibleIds = bundle.summary.walletsData.map { it.wallet.id }.toSet()
+        val now = LocalDate.now()
+        val cashOnHand = FinanceMath.computeCashOnHand(
+            income = bundle.allIncome,
+            expenses = bundle.allExpenses,
+            recurringTransactions = bundle.recurring,
+            selectedYear = curYear,
+            selectedMonth = curMonth,
+            nowYear = now.year,
+            nowMonth = now.monthValue,
+            visibleWalletIds = visibleIds
+        )
+        val budgetPlan = FinanceMath.computeBudgetPlan(
+            year = curYear,
+            month = curMonth,
+            monthExpenses = bundle.monthExpenses,
+            monthIncome = bundle.monthIncome,
+            recurring = bundle.recurring,
+            budgetSettings = bundle.budgetSettings,
+            sinkingFunds = bundle.sinkingFunds,
+            variableBillMonths = bundle.variableBillMonths,
+            visibleWalletIds = visibleIds,
+            allIncome = bundle.allIncome,
+            allExpenses = bundle.allExpenses,
+            bucketTransfers = bundle.bucketTransfers
+        )
+        val prevYm = YearMonth.of(curYear, curMonth.coerceIn(1, 12)).minusMonths(1)
+        val prevPlan = if (!FinanceMath.isBeforeMonthFloor(prevYm.year, prevYm.monthValue)) {
+            val prevStart = prevYm.atDay(1).format(FinanceMath.ISO_DATE)
+            val prevEnd = prevYm.atEndOfMonth().format(FinanceMath.ISO_DATE)
+            FinanceMath.computeBudgetPlan(
+                year = prevYm.year,
+                month = prevYm.monthValue,
+                monthExpenses = bundle.allExpenses.filter { it.expenseDate.take(10) in prevStart..prevEnd },
+                monthIncome = bundle.allIncome.filter { it.incomeDate.take(10) in prevStart..prevEnd },
+                recurring = bundle.recurring,
+                budgetSettings = bundle.budgetSettings,
+                sinkingFunds = bundle.sinkingFunds,
+                variableBillMonths = bundle.variableBillMonths,
+                visibleWalletIds = visibleIds,
+                allIncome = bundle.allIncome,
+                allExpenses = bundle.allExpenses,
+                bucketTransfers = bundle.bucketTransfers
+            )
+        } else {
+            null
+        }
+        val todaySpent = FinanceMath.computeTodaySpent(
+            expenses = bundle.allExpenses,
+            visibleWalletIds = visibleIds,
+            today = now
+        )
+        val paceSummary = FinanceMath.computePaceDelta(bundle.summary.trendData)
+        val recurringSummary = FinanceMath.computeRecurringSummary(
+            items = bundle.recurring,
+            today = now,
+            visibleWalletIds = visibleIds
+        )
+        val monthCloseout = FinanceMath.computeMonthCloseoutSummary(
+            plan = budgetPlan,
+            prevPlan = prevPlan,
+            bucketTransfers = bundle.bucketTransfers,
+            today = now
+        )
+        val cardStatements = bundle.paymentMethods
+            .filter { it.type.equals("credit", ignoreCase = true) && it.statementCutoffDay != null }
+            .flatMap { card ->
+                FinanceMath.listCreditCardStatements(
+                    card = card,
+                    anchorYear = curYear,
+                    anchorMonth = curMonth,
+                    expenses = bundle.allExpenses,
+                    today = now,
+                    monthsBack = 2,
+                    monthsForward = 1
+                )
+            }
+        val installmentPlans = FinanceMath.computeInstallmentPlans(
+            allExpenses = bundle.allExpenses,
+            today = now
+        )
+        val upcomingReminders = FinanceMath.computeUpcomingBillReminders(
+            recurring = bundle.recurring,
+            paymentMethods = bundle.paymentMethods,
+            monthExpenses = bundle.monthExpenses,
+            allExpenses = bundle.allExpenses,
+            variableBillMonths = bundle.variableBillMonths,
+            today = now,
+            leadDays = 14,
+            includeFlexible = true
+        )
+        val periodLabel = YearMonth.of(curYear, curMonth.coerceIn(1, 12))
+            .atDay(1)
+            .format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.US))
+        val markdown = AiFinanceExport.buildMarkdownReport(
+            periodLabel = periodLabel,
+            generatedDate = now.format(FinanceMath.ISO_DATE),
+            plan = budgetPlan,
+            budgetSettings = bundle.budgetSettings,
+            cashOnHand = cashOnHand,
+            recurring = bundle.recurring,
+            sinkingFunds = bundle.sinkingFunds,
+            monthExpenses = bundle.monthExpenses,
+            monthIncome = bundle.monthIncome,
+            categories = bundle.categories,
+            year = curYear,
+            month = curMonth,
+            prevPlan = prevPlan,
+            dashboardSummary = bundle.summary,
+            todaySpent = todaySpent,
+            paceSummary = paceSummary,
+            recurringSummary = recurringSummary,
+            wallets = bundle.wallets,
+            paymentMethods = bundle.paymentMethods,
+            allExpenses = bundle.allExpenses,
+            allIncome = bundle.allIncome,
+            variableBillMonths = bundle.variableBillMonths,
+            bucketTransfers = bundle.bucketTransfers,
+            creditCardStatements = cardStatements,
+            installmentPlans = installmentPlans,
+            monthCloseout = monthCloseout,
+            upcomingReminders = upcomingReminders,
+            includeAllTimeHistory = includeAllTime
+        )
+        val mdLines = markdown.lines()
+        val sectionCount = mdLines.count { it.startsWith("## ") }
+        val lineCount = mdLines.size
+        val recordCount = if (includeAllTime) {
+            bundle.allExpenses.size + bundle.allIncome.size
+        } else {
+            bundle.monthExpenses.size + bundle.monthIncome.size
+        }
+        return Triple(periodLabel, markdown, Triple(sectionCount, lineCount, recordCount))
+    }
+
+    fun setAiExportMonthYear(year: Int, month: Int) {
+        val (clampedY, clampedM) = FinanceMath.clampToMonthFloor(year, month)
+        if (clampedY == _uiState.value.aiExportYear && clampedM == _uiState.value.aiExportMonth) return
+        _uiState.update { it.copy(aiExportYear = clampedY, aiExportMonth = clampedM) }
+        refresh()
+    }
+
+    fun setAiExportIncludeAllTime(include: Boolean) {
+        if (include == _uiState.value.aiExportIncludeAllTime) return
+        val cached = cachedExportBundle
+        if (cached != null) {
+            val (periodLabel, markdown, counts) = buildAiSnapshotFromBundle(
+                bundle = cached,
+                curYear = cachedExportYear,
+                curMonth = cachedExportMonth,
+                includeAllTime = include
+            )
+            _uiState.update {
+                it.copy(
+                    aiExportIncludeAllTime = include,
+                    aiExportPeriodLabel = periodLabel,
+                    aiExportMarkdown = markdown,
+                    aiExportSectionCount = counts.first,
+                    aiExportLineCount = counts.second,
+                    aiExportRecordCount = counts.third
+                )
+            }
+        } else {
+            _uiState.update { it.copy(aiExportIncludeAllTime = include) }
+            refresh()
+        }
+    }
+
     fun refresh() {
         viewModelScope.launch {
+            val curYear = _uiState.value.aiExportYear
+            val curMonth = _uiState.value.aiExportMonth
+            val includeAllTime = _uiState.value.aiExportIncludeAllTime
             _uiState.update {
                 it.copy(
                     isLoading = true,
@@ -2079,7 +2341,6 @@ class SettingsViewModel(private val repository: MoneyRepository) : ViewModel() {
                     userEmail = repository.sessionStore.getSession()?.user?.email
                 )
             }
-            val (curYear, curMonth) = initialClampedYearMonth()
             runCatching {
                 repository.fetchDashboardBundle(
                     year = curYear,
@@ -2087,46 +2348,14 @@ class SettingsViewModel(private val repository: MoneyRepository) : ViewModel() {
                     timeframe = DashboardTimeframe.MONTHLY
                 )
             }.onSuccess { bundle ->
-                val visibleIds = bundle.summary.walletsData.map { it.wallet.id }.toSet()
-                val now = LocalDate.now()
-                val cashOnHand = FinanceMath.computeCashOnHand(
-                    income = bundle.allIncome,
-                    expenses = bundle.allExpenses,
-                    recurringTransactions = bundle.recurring,
-                    selectedYear = curYear,
-                    selectedMonth = curMonth,
-                    nowYear = now.year,
-                    nowMonth = now.monthValue,
-                    visibleWalletIds = visibleIds
-                )
-                val budgetPlan = FinanceMath.computeBudgetPlan(
-                    year = curYear,
-                    month = curMonth,
-                    monthExpenses = bundle.monthExpenses,
-                    monthIncome = bundle.monthIncome,
-                    recurring = bundle.recurring,
-                    budgetSettings = bundle.budgetSettings,
-                    sinkingFunds = bundle.sinkingFunds,
-                    variableBillMonths = bundle.variableBillMonths,
-                    visibleWalletIds = visibleIds,
-                    allIncome = bundle.allIncome,
-                    allExpenses = bundle.allExpenses,
-                    bucketTransfers = bundle.bucketTransfers
-                )
-                val periodLabel = YearMonth.of(curYear, curMonth.coerceIn(1, 12))
-                    .atDay(1)
-                    .format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.US))
-                val markdown = AiFinanceExport.buildMarkdownReport(
-                    periodLabel = periodLabel,
-                    generatedDate = now.format(FinanceMath.ISO_DATE),
-                    plan = budgetPlan,
-                    budgetSettings = bundle.budgetSettings,
-                    cashOnHand = cashOnHand,
-                    recurring = bundle.recurring,
-                    sinkingFunds = bundle.sinkingFunds,
-                    monthExpenses = bundle.monthExpenses,
-                    monthIncome = bundle.monthIncome,
-                    categories = bundle.categories
+                cachedExportBundle = bundle
+                cachedExportYear = curYear
+                cachedExportMonth = curMonth
+                val (periodLabel, markdown, counts) = buildAiSnapshotFromBundle(
+                    bundle = bundle,
+                    curYear = curYear,
+                    curMonth = curMonth,
+                    includeAllTime = includeAllTime
                 )
                 _uiState.update {
                     it.copy(
@@ -2134,6 +2363,9 @@ class SettingsViewModel(private val repository: MoneyRepository) : ViewModel() {
                         paymentMethods = bundle.paymentMethods,
                         aiExportPeriodLabel = periodLabel,
                         aiExportMarkdown = markdown,
+                        aiExportSectionCount = counts.first,
+                        aiExportLineCount = counts.second,
+                        aiExportRecordCount = counts.third,
                         isLoading = false,
                         error = null
                     )

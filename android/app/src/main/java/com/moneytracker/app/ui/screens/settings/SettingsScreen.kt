@@ -110,6 +110,7 @@ import com.moneytracker.app.ui.components.AiExportSheet
 import com.moneytracker.app.ui.components.CATEGORY_ICON_OPTIONS
 import com.moneytracker.app.ui.components.CategoryIcon
 import com.moneytracker.app.ui.components.EmeraldPrimaryButton
+import com.moneytracker.app.ui.components.MonthSelectorPill
 import com.moneytracker.app.ui.components.ObsidianSegmentedPill
 import com.moneytracker.app.ui.components.ObsidianSurfaceCard
 import com.moneytracker.app.ui.theme.MonoStyle
@@ -363,7 +364,7 @@ fun SettingsScreen(
                         val periodCaption = state.aiExportPeriodLabel.takeIf { it.isNotBlank() }
                             ?: "Current period snapshot"
                         Text(
-                            text = "Copy or share Markdown financial snapshot ($periodCaption)",
+                            text = "Complete Dashboard, recurring, statements, installments & ledger ($periodCaption)",
                             style = MaterialTheme.typography.bodySmall,
                             color = ObsidianColors.TextSecondary,
                             maxLines = 2,
@@ -372,6 +373,13 @@ fun SettingsScreen(
                     }
                 }
                 Spacer(modifier = Modifier.height(12.dp))
+                MonthSelectorPill(
+                    month = state.aiExportMonth,
+                    year = state.aiExportYear,
+                    onChange = { m, y -> viewModel.setAiExportMonthYear(y, m) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(10.dp))
                 OutlinedButton(
                     onClick = { showAiExportSheet = true },
                     enabled = !state.aiExportMarkdown.isNullOrBlank(),
@@ -1058,6 +1066,11 @@ fun SettingsScreen(
         AiExportSheet(
             periodLabel = state.aiExportPeriodLabel.ifBlank { "Current Period" },
             markdown = aiMarkdown,
+            sectionCount = state.aiExportSectionCount,
+            lineCount = state.aiExportLineCount,
+            recordCount = state.aiExportRecordCount,
+            includeAllTimeHistory = state.aiExportIncludeAllTime,
+            onToggleIncludeAllTime = { viewModel.setAiExportIncludeAllTime(it) },
             onDismiss = { showAiExportSheet = false },
             onCopied = { onSnackbar("AI financial report copied to clipboard") }
         )

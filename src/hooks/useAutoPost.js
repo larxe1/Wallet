@@ -149,6 +149,8 @@ export const useAutoPost = () => {
           }
 
           const isIncome = String(item.type || 'expense').toLowerCase() === 'income';
+          const end = parseYmd(item.end_date);
+          const endStr = end ? formatYmd(end.year, end.month, end.day) : null;
           const lastPosted = parseYmd(item.last_posted_date);
           const alreadyMarkedThisMonth =
             lastPosted !== null &&
@@ -178,6 +180,8 @@ export const useAutoPost = () => {
                 if (dueYmd < startStr) continue;
               }
             }
+
+            if (endStr && dueYmd > endStr) continue;
 
             // Clamp BEFORE checking dueDate <= today
             if (dueYmd > todayYmd) continue;
@@ -217,7 +221,8 @@ export const useAutoPost = () => {
 
             let lastPostedStr = null;
             let safety = 0;
-            while (cursor <= todayYmd && safety < 500) {
+            const maxCursorYmd = endStr && endStr < todayYmd ? endStr : todayYmd;
+            while (cursor <= maxCursorYmd && safety < 500) {
               const dedupKey = `${item.id}|${cursor}`;
               const alreadyExists = isIncome
                 ? postedIncomeDates.has(dedupKey)

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
+  computeBudgetForecast,
   computeBudgetPlan,
   computeCashOnHand,
   computeCreditCardStatement,
@@ -22,8 +23,10 @@ import {
   isIncomeAllocationConstraintError,
   isLinkedRecurringExpense,
   isOnOrAfterLedgerStart,
+  isRecurringEndedForMonth,
   isRecurringStartedForMonth,
   isSchemaMissingError,
+  isSinkingFundExpense,
   isUtilitiesBudgetExpense,
   isUtilitiesCategory,
   listCreditCardStatements,
@@ -37,6 +40,7 @@ import {
   resolveUniqueVariableBillForCategory,
   toCents,
   V2_5_MIGRATION_REQUIRED_ERROR,
+  V2_7_MIGRATION_REQUIRED_ERROR,
 } from '../src/utils/budgetMath.js';
 
 const GOLDEN = JSON.parse(
@@ -3219,4 +3223,594 @@ test('v2.6: orphaned sinking-fund bucket_transfers, direct income, and split sin
     todayYmd: '2026-12-15',
   });
   assertNear(closeout.scorecard.saved, 3800);
+});
+
+test('v2.7: recurring end_date across monthly, interval, annual, flexible, reminders, and computeNextRecurringDate returning null', () => {
+  assert.ok(V2_7_MIGRATION_REQUIRED_ERROR.includes('20261207_v2_7'));
+
+  const monthlyLoan = {
+    id: 'r-loan-end',
+    type: 'expense',
+    amount: 15000,
+    description: 'Car Loan',
+    wallet_id: 'w1',
+    frequency_type: 'monthly',
+    day_of_month: 17,
+    start_date: '2026-01-17',
+    end_date: '2027-02-20',
+    expense_class: 'essential',
+    is_active: true,
+  };
+  const midMonthEnded = {
+    id: 'r-mid-end',
+    type: 'expense',
+    amount: 1200,
+    description: 'Ends Before Day 25',
+    wallet_id: 'w1',
+    frequency_type: 'monthly',
+    day_of_month: 25,
+    end_date: '2027-02-15',
+    expense_class: 'essential',
+    is_active: true,
+  };
+  const biweeklyRule = {
+    id: 'r-biweekly-end',
+    type: 'income',
+    amount: 10000,
+    description: 'Contract Stipend',
+    wallet_id: 'w1',
+    frequency_type: 'interval',
+    start_date: '2027-02-01',
+    interval_days: 14,
+    end_date: '2027-02-20', // hits 2027-02-01 and 2027-02-15, drops 2027-03-01
+    is_active: true,
+  };
+  const annualRule = {
+    id: 'r-annual-end',
+    type: 'expense',
+    amount: 5000,
+    description: 'Annual Sub',
+    wallet_id: 'w1',
+    frequency_type: 'annual',
+    start_date: '2026-03-10',
+    end_date: '2027-03-10',
+    expense_class: 'non_essential',
+    is_active: true,
+  };
+  const flexRule = {
+    id: 'r-flex-end',
+    type: 'expense',
+    amount: 800,
+    description: 'Flex Ending Feb',
+    wallet_id: 'w1',
+    frequency_type: 'flexible_monthly',
+    start_date: '2027-01-01',
+    end_date: '2027-02-28',
+    expense_class: 'non_essential',
+    is_active: true,
+  };
+  const flexVarBill = {
+    id: 'r-flex-vb-end',
+    type: 'expense',
+    amount: 2500,
+    description: 'Temp Internet',
+    wallet_id: 'w1',
+    frequency_type: 'flexible_monthly',
+    is_variable_bill: true,
+    start_date: '2027-01-01',
+    end_date: '2027-02-28',
+    expense_class: 'essential',
+    is_active: true,
+  };
+
+  // isRecurringEndedForMonth
+  assert.equal(isRecurringEndedForMonth({ end_date: null }, 2030, 1), false);
+  assert.equal(isRecurringEndedForMonth({ end_date: 'invalid' }, 2030, 1), false);
+  assert.equal(isRecurringEndedForMonth(monthlyLoan, 2027, 2), false);
+  assert.equal(isRecurringEndedForMonth(monthlyLoan, 2027, 3), true);
+
+  // getRecurringOccurrencesInMonth
+  assert.deepEqual(getRecurringOccurrencesInMonth(monthlyLoan, 2027, 2), ['2027-02-17']);
+  assert.deepEqual(getRecurringOccurrencesInMonth(monthlyLoan, 2027, 3), []);
+  assert.deepEqual(getRecurringOccurrencesInMonth(midMonthEnded, 2027, 2), []); // Feb 25 > Feb 15
+  assert.deepEqual(getRecurringOccurrencesInMonth(biweeklyRule, 2027, 2), [
+    '2027-02-01',
+    '2027-02-15',
+  ]);
+  assert.deepEqual(getRecurringOccurrencesInMonth(biweeklyRule, 2027, 3), []);
+  assert.deepEqual(getRecurringOccurrencesInMonth(annualRule, 2027, 3), ['2027-03-10']);
+  assert.deepEqual(getRecurringOccurrencesInMonth(annualRule, 2028, 3), []);
+
+  // computeNextRecurringDate returns null when candidate > end_date
+  assert.equal(computeNextRecurringDate(monthlyLoan, '2027-02-10'), '2027-02-17');
+  assert.equal(
+    computeNextRecurringDate({ ...monthlyLoan, last_posted_date: '2027-02-17' }, '2027-02-17'),
+    null,
+  );
+  assert.equal(computeNextRecurringDate(monthlyLoan, '2027-02-18'), null);
+  assert.equal(computeNextRecurringDate(midMonthEnded, '2027-02-01'), null);
+  assert.equal(computeNextRecurringDate(biweeklyRule, '2027-02-10'), '2027-02-15');
+  assert.equal(computeNextRecurringDate(biweeklyRule, '2027-02-16'), null);
+  assert.equal(computeNextRecurringDate(annualRule, '2027-03-10'), '2027-03-10');
+  assert.equal(computeNextRecurringDate(annualRule, '2027-03-11'), null);
+  assert.equal(computeNextRecurringDate(flexRule, '2027-02-10'), '2027-02-10');
+  assert.equal(
+    computeNextRecurringDate({ ...flexRule, last_posted_date: '2027-02-05' }, '2027-02-10'),
+    null,
+  );
+  assert.equal(computeNextRecurringDate(flexRule, '2027-03-01'), null);
+
+  // projectRecurringForMonth, computeBudgetPlan, computeCashOnHand, computeUpcomingBillReminders in Mar 2027
+  const allRules = [monthlyLoan, biweeklyRule, annualRule, flexRule, flexVarBill];
+  const marProj = projectRecurringForMonth(allRules, 2027, 3);
+  assert.deepEqual(
+    marProj.projectedExpenses.map((e) => e.recurring_id),
+    ['r-annual-end'],
+  );
+  assert.equal(marProj.projectedIncome.length, 0);
+  assert.equal(marProj.flexibleItems.length, 0);
+
+  const marPlan = computeBudgetPlan({
+    year: 2027,
+    month: 3,
+    recurring: allRules,
+    budgetSettings: { emergency_mode: 'fixed', emergency_value: 0, grocery_budget: 0 },
+    todayYmd: '2027-03-05',
+  });
+  assertNear(marPlan.plannedIncome, 0);
+  assertNear(marPlan.committedEssentials, 0);
+  assertNear(marPlan.nonEssentialRecurringCommitted, 5000);
+  assert.equal(marPlan.variableBills.length, 0);
+  assert.equal(marPlan.flexiblePendingItems.length, 0);
+
+  const marCash = computeCashOnHand({
+    recurringTransactions: allRules,
+    selectedYear: 2027,
+    selectedMonth: 3,
+    nowYear: 2027,
+    nowMonth: 3,
+  });
+  assertNear(marCash.thisMonth.unpostedRecurringInflow, 0);
+  assertNear(marCash.thisMonth.unpostedRecurringOutflow, 5000);
+
+  const marReminders = computeUpcomingBillReminders({
+    recurring: [monthlyLoan, flexRule, flexVarBill],
+    todayYmd: '2027-03-16',
+    leadDays: 5,
+    includeFlexible: true,
+  });
+  assert.equal(marReminders.length, 0);
+
+  // In Feb 2027 (before end_date), flexRule and flexVarBill are active
+  const febReminders = computeUpcomingBillReminders({
+    recurring: [monthlyLoan, flexRule, flexVarBill],
+    todayYmd: '2027-02-15',
+    leadDays: 14,
+    includeFlexible: true,
+  });
+  assert.deepEqual(
+    febReminders.map((r) => r.ruleId),
+    ['r-loan-end', 'r-flex-end', 'r-flex-vb-end'],
+  );
+});
+
+test('v2.7: spend from sinking fund deducts effectiveSaved without touching Wants/Grocery/Utilities/Essentials', () => {
+  const fund = {
+    id: 'sf-car-maint',
+    name: 'Car Maintenance',
+    target_amount: 10000,
+    saved_amount: 6000,
+    target_date: '2027-06-01', // Jan..Jun = 6 months
+    cadence: 'one_time',
+    is_active: true,
+  };
+
+  assert.equal(isSinkingFundExpense({ sinking_fund_id: 'sf-car-maint', use_emergency_fund: false }), true);
+  assert.equal(isSinkingFundExpense({ sinking_fund_id: 'sf-car-maint', use_emergency_fund: true }), false);
+  assert.equal(isSinkingFundExpense({ sinking_fund_id: null, use_emergency_fund: false }), false);
+
+  const monthIncome = [
+    { id: 'i-sal', wallet_id: 'w1', amount: 50000, income_date: '2027-01-01', budget_allocation: 'budget' },
+  ];
+  const monthExpenses = [
+    {
+      id: 'e-sf-pms',
+      wallet_id: 'w1',
+      amount: 4000,
+      description: '10k PMS',
+      expense_date: '2027-01-10',
+      sinking_fund_id: 'sf-car-maint',
+      use_emergency_fund: false,
+      categories: { name: 'Grocery' }, // even if category is Grocery/Bills, sinking_fund_id isolates it!
+    },
+    {
+      id: 'e-dine',
+      wallet_id: 'w1',
+      amount: 1000,
+      description: 'Lunch',
+      expense_date: '2027-01-12',
+      categories: { name: 'Restaurant' },
+    },
+  ];
+
+  // Prior Dec sinking fund spend of 1,000 + Jan spend of 4,000 = 5,000 allTime spent
+  // effectiveSaved = 6,000 - 5,000 = 1,000 -> remaining = 9,000 -> 9,000 / 6 = 1,500/mo
+  // (Include full Dec grocery/utilities spend so priorMonthAutoSweep is 0 and numbers isolate cleanly)
+  const allExpenses = [
+    {
+      id: 'e-sf-prev',
+      wallet_id: 'w1',
+      amount: 1000,
+      description: 'Wiper blades',
+      expense_date: '2026-12-20',
+      sinking_fund_id: 'sf-car-maint',
+    },
+    {
+      id: 'e-dec-groc',
+      wallet_id: 'w1',
+      amount: 8000,
+      expense_date: '2026-12-10',
+      categories: { name: 'Grocery' },
+    },
+    {
+      id: 'e-dec-util',
+      wallet_id: 'w1',
+      amount: 2000,
+      expense_date: '2026-12-10',
+      categories: { name: 'Bills' },
+    },
+    ...monthExpenses,
+  ];
+
+  const plan = computeBudgetPlan({
+    year: 2027,
+    month: 1,
+    monthExpenses,
+    allExpenses,
+    monthIncome,
+    allIncome: monthIncome,
+    sinkingFunds: [fund],
+    budgetSettings: {
+      emergency_mode: 'percent',
+      emergency_value: 20,
+      grocery_budget: 8000,
+      utilities_budget: 2000,
+    },
+    todayYmd: '2027-01-15',
+  });
+
+  assertNear(plan.sinkingFundContributions[0].spentFromFund, 5000);
+  assertNear(plan.sinkingFundContributions[0].effectiveSaved, 1000);
+  assertNear(plan.sinkingFundContributions[0].remainingAmount, 9000);
+  assertNear(plan.sinkingFundContributions[0].monthlySetAside, 1500);
+  assertNear(plan.monthSinkingFundSpent, 4000);
+  assert.equal(plan.sinkingFundSpentItems.length, 1);
+  assert.equal(plan.sinkingFundSpentItems[0].fundName, 'Car Maintenance');
+  assertNear(plan.sinkingFundSpentItems[0].amount, 4000);
+
+  // Grocery, Utilities, Essentials, and Wants are completely untouched by e-sf-pms
+  assertNear(plan.grocerySpent, 0);
+  assertNear(plan.utilitiesSpent, 0);
+  assertNear(plan.committedEssentials, 0);
+  assertNear(plan.postedNonEssentialExpenses, 1000);
+  // moneyLeftToAllocate = 50,000 - 1,500 (sinking) - 8,000 (grocery) - 2,000 (utilities) = 38,500
+  // EF = 20% * 38,500 = 7,700; Wants Allowance = 30,800; Wants Left = 29,800
+  assertNear(plan.moneyLeftToAllocate, 38500);
+  assertNear(plan.emergencyAllocation, 7700);
+  assertNear(plan.wantsAllowance, 30800);
+  assertNear(plan.wantsLeftMonth, 29800);
+
+  // Real cash outflow in Cash on Hand & Closeout still counts all expenses (4,000 + 1,000 = 5,000)
+  const cash = computeCashOnHand({
+    income: monthIncome,
+    expenses: allExpenses,
+    selectedYear: 2027,
+    selectedMonth: 1,
+    nowYear: 2027,
+    nowMonth: 1,
+  });
+  assertNear(cash.thisMonth.postedOutflow, 5000);
+  assertNear(cash.thisMonth.balance, 45000);
+
+  const closeout = computeMonthCloseoutSummary({ plan, todayYmd: '2027-01-15' });
+  assertNear(closeout.scorecard.spent, 5000);
+});
+
+test('v2.7: sinking fund start_date, one_time past-target stop, funded override stop, and semi_annual/annual rollover', () => {
+  const funds = [
+    {
+      id: 'sf-future',
+      name: 'Future Vacation',
+      target_amount: 12000,
+      saved_amount: 0,
+      start_date: '2027-04-01',
+      target_date: '2027-09-01', // Apr..Sep = 6 months
+      cadence: 'one_time',
+      is_active: true,
+    },
+    {
+      id: 'sf-past-onetime',
+      name: 'Old Gadget',
+      target_amount: 10000,
+      saved_amount: 2000,
+      target_date: '2026-12-15', // Past target in Jan 2027
+      cadence: 'one_time',
+      is_active: true,
+    },
+    {
+      id: 'sf-semi',
+      name: 'Semi-Annual HOA',
+      target_amount: 6000,
+      saved_amount: 0,
+      target_date: '2026-12-01', // Rolls +6 -> 2027-06 (Jan..Jun = 6 months -> 1,000/mo)
+      cadence: 'semi_annual',
+      is_active: true,
+    },
+    {
+      id: 'sf-annual',
+      name: 'Annual Insurance',
+      target_amount: 12000,
+      saved_amount: 0,
+      target_date: '2026-12-01', // Rolls +12 -> 2027-12 (Jan..Dec = 12 months -> 1,000/mo)
+      cadence: 'annual',
+      is_active: true,
+    },
+    {
+      id: 'sf-funded',
+      name: 'Already Funded',
+      target_amount: 5000,
+      saved_amount: 5000,
+      target_date: '2027-05-01',
+      cadence: 'one_time',
+      monthly_override: 1000,
+      is_active: true,
+    },
+  ];
+
+  const janPlan = computeBudgetPlan({
+    year: 2027,
+    month: 1,
+    monthIncome: [{ id: 'i1', wallet_id: 'w1', amount: 30000, income_date: '2027-01-01', budget_allocation: 'budget' }],
+    sinkingFunds: funds,
+    budgetSettings: { emergency_mode: 'fixed', emergency_value: 0, grocery_budget: 0 },
+    todayYmd: '2027-01-05',
+  });
+
+  const byId = Object.fromEntries(janPlan.sinkingFundContributions.map((c) => [c.fund.id, c]));
+
+  assert.equal(byId['sf-future'].isNotStartedYet, true);
+  assert.equal(byId['sf-future'].isPastTarget, false);
+  assertNear(byId['sf-future'].monthlySetAside, 0);
+  assert.equal(byId['sf-future'].monthsRemaining, 6);
+
+  assert.equal(byId['sf-past-onetime'].isPastTarget, true);
+  assert.equal(byId['sf-past-onetime'].isNotStartedYet, false);
+  assertNear(byId['sf-past-onetime'].monthlySetAside, 0);
+  assert.equal(byId['sf-past-onetime'].monthsRemaining, 0);
+
+  assert.equal(byId['sf-semi'].isPastTarget, false);
+  assert.equal(byId['sf-semi'].monthsRemaining, 6);
+  assertNear(byId['sf-semi'].monthlySetAside, 1000);
+
+  assert.equal(byId['sf-annual'].isPastTarget, false);
+  assert.equal(byId['sf-annual'].monthsRemaining, 12);
+  assertNear(byId['sf-annual'].monthlySetAside, 1000);
+
+  assertNear(byId['sf-funded'].monthlySetAside, 0);
+  assertNear(janPlan.sinkingFundMonthly, 2000);
+
+  // In Apr 2027, sf-future starts! Apr..Sep = 6 months -> 12,000 / 6 = 2,000/mo
+  const aprPlan = computeBudgetPlan({
+    year: 2027,
+    month: 4,
+    monthIncome: [{ id: 'i2', wallet_id: 'w1', amount: 30000, income_date: '2027-04-01', budget_allocation: 'budget' }],
+    sinkingFunds: funds,
+    budgetSettings: { emergency_mode: 'fixed', emergency_value: 0, grocery_budget: 0 },
+    todayYmd: '2027-01-05',
+  });
+  const aprFuture = aprPlan.sinkingFundContributions.find((c) => c.fund.id === 'sf-future');
+  assert.equal(aprFuture.isNotStartedYet, false);
+  assert.equal(aprFuture.monthsRemaining, 6);
+  assertNear(aprFuture.monthlySetAside, 2000);
+});
+
+test('v2.7: computeBudgetForecast clean baseline (Next Month + 12-month simulation with start/end dates, rollover, EF, deficit)', () => {
+  const recurring = [
+    {
+      id: 'r-sal',
+      type: 'income',
+      amount: 60000,
+      description: 'Salary',
+      wallet_id: 'w1',
+      frequency_type: 'monthly',
+      day_of_month: 25,
+      is_active: true,
+    },
+    {
+      id: 'r-loan',
+      type: 'expense',
+      amount: 15000,
+      description: 'Car Loan',
+      wallet_id: 'w1',
+      frequency_type: 'monthly',
+      day_of_month: 15,
+      start_date: '2026-01-15',
+      end_date: '2027-02-28', // Active Jan & Feb 2027, ends Mar 2027
+      expense_class: 'essential',
+      is_active: true,
+    },
+    {
+      id: 'r-rent',
+      type: 'expense',
+      amount: 20000,
+      description: 'Future Rent',
+      wallet_id: 'w1',
+      frequency_type: 'monthly',
+      day_of_month: 5,
+      start_date: '2027-04-01', // Starts Apr 2027
+      expense_class: 'essential',
+      is_active: true,
+    },
+    {
+      id: 'r-netflix',
+      type: 'expense',
+      amount: 550,
+      description: 'Netflix',
+      wallet_id: 'w1',
+      frequency_type: 'monthly',
+      day_of_month: 10,
+      expense_class: 'non_essential',
+      is_active: true,
+    },
+  ];
+
+  const sinkingFunds = [
+    {
+      id: 'sf-annual',
+      name: 'Annual Car Reg',
+      target_amount: 12000,
+      saved_amount: 6000,
+      target_date: '2027-02-28', // Dec 2026..Feb 2027 = 3 months -> 2,000/mo in Dec, Jan, Feb; rolls to 2028-02 in Mar -> 1,000/mo
+      cadence: 'annual',
+      is_active: true,
+    },
+    {
+      id: 'sf-onetime',
+      name: 'Laptop Fund',
+      target_amount: 3000,
+      saved_amount: 0,
+      target_date: '2027-02-28', // Dec, Jan, Feb = 3 months -> 1,000/mo, then 0/mo from Mar onward
+      cadence: 'one_time',
+      is_active: true,
+    },
+  ];
+
+  // Noise that MUST be ignored by clean baseline forecast:
+  const allIncome = [
+    { id: 'i-windfall', wallet_id: 'w1', amount: 50000, income_date: '2026-12-10', budget_allocation: 'wants' },
+    { id: 'i-ef', wallet_id: 'w1', amount: 2000, income_date: '2026-12-05', budget_allocation: 'emergency' },
+  ];
+  const allExpenses = [
+    { id: 'e-adhoc', wallet_id: 'w1', amount: 9000, expense_date: '2026-12-15', categories: { name: 'Grocery' } },
+    { id: 'e-ef-spend', wallet_id: 'w1', amount: 1000, expense_date: '2026-12-16', use_emergency_fund: true },
+  ];
+  const bucketTransfers = [
+    { id: 'bt-1', transfer_date: '2026-12-12', from_bucket: 'wants', to_bucket: 'grocery', amount: 1500 },
+  ];
+
+  // 1. Next Month (Jan 2027) starting from currentMonth Dec 2026
+  // Initial settled EF = 10,000 + 2,000 - 1,000 = 11,000
+  // Intervening month Dec 2026 advances sf-annual: 6,000 + 2,000 = 8,000; sf-onetime: 0 + 1,000 = 1,000
+  // Jan 2027:
+  // - recurringIncome = 60,000
+  // - essentialCommitments = 15,000 (Loan only; Rent starts Apr)
+  // - sinkingFundMonthly = 2,000 (sf-annual: 4000/2) + 1,000 (sf-onetime: 2000/2) = 3,000
+  // - groceryBudget = 8,000, utilitiesBudget = 2,000
+  // - leftToAllocate = 60,000 - 15,000 - 3,000 - 8,000 - 2,000 = 32,000
+  // - emergencyAllocation (20%) = 6,400 -> projectedEfBalance = 11,000 + 6,400 = 17,400
+  // - nonEssentialRecurring = 550
+  // - wantsAllowance = 32,000 - 6,400 - 550 = 25,050
+  const nextMonthForecast = computeBudgetForecast({
+    startYear: 2027,
+    startMonth: 1,
+    monthsCount: 1,
+    currentYear: 2026,
+    currentMonth: 12,
+    recurring,
+    budgetSettings: {
+      emergency_mode: 'percent',
+      emergency_value: 20,
+      emergency_current_balance: 10000,
+      grocery_budget: 8000,
+      utilities_budget: 2000,
+    },
+    sinkingFunds,
+    allIncome,
+    allExpenses,
+    bucketTransfers,
+  });
+
+  assert.equal(nextMonthForecast.months.length, 1);
+  const jan = nextMonthForecast.months[0];
+  assert.equal(jan.label, 'Jan 2027');
+  assertNear(jan.recurringIncome, 60000);
+  assertNear(jan.essentialCommitments, 15000);
+  assertNear(jan.sinkingFundMonthly, 3000);
+  assertNear(jan.groceryBudget, 8000);
+  assertNear(jan.utilitiesBudget, 2000);
+  assertNear(jan.leftToAllocate, 32000);
+  assertNear(jan.emergencyAllocation, 6400);
+  assertNear(jan.nonEssentialRecurring, 550);
+  assertNear(jan.wantsAllowance, 25050);
+  assertNear(jan.wantsPerDay, 25050 / 31);
+  assertNear(jan.wantsPerWeek, 25050 / (31 / 7));
+  assertNear(jan.projectedEfBalance, 17400);
+  assert.equal(jan.isDeficit, false);
+
+  // 2. 6-month forecast (Jan..Jun 2027) verifies loan ending, annual sinking rollover, one-time stop, Rent starting, & cumulative EF
+  const sixMo = computeBudgetForecast({
+    startYear: 2027,
+    startMonth: 1,
+    monthsCount: 6,
+    currentYear: 2026,
+    currentMonth: 12,
+    recurring,
+    budgetSettings: {
+      emergency_mode: 'percent',
+      emergency_value: 20,
+      emergency_current_balance: 10000,
+      grocery_budget: 8000,
+      utilities_budget: 2000,
+    },
+    sinkingFunds,
+    allIncome,
+    allExpenses,
+    bucketTransfers,
+  });
+
+  const [mJan, mFeb, mMar, mApr] = sixMo.months;
+  assert.equal(mFeb.label, 'Feb 2027');
+  assertNear(mFeb.essentialCommitments, 15000);
+  assertNear(mFeb.sinkingFundMonthly, 3000);
+  assertNear(mFeb.projectedEfBalance, 17400 + 6400); // 23,800
+
+  // Mar 2027: Loan ended (0), Rent not started (0), sf-annual rolls to 2028-02 (12,000 / 12 = 1,000/mo), sf-onetime stops (0/mo)
+  // leftToAllocate = 60,000 - 0 - 1,000 - 8,000 - 2,000 = 49,000; EF = 9,800; Wants = 49,000 - 9,800 - 550 = 38,650
+  assert.equal(mMar.label, 'Mar 2027');
+  assertNear(mMar.essentialCommitments, 0);
+  assertNear(mMar.sinkingFundMonthly, 1000);
+  assertNear(mMar.leftToAllocate, 49000);
+  assertNear(mMar.emergencyAllocation, 9800);
+  assertNear(mMar.wantsAllowance, 38650);
+  assertNear(mMar.projectedEfBalance, 23800 + 9800);
+
+  // Apr 2027: Future Rent starts (20,000)! sf-annual still 1,000 (11,000 / 11 = 1,000)
+  // leftToAllocate = 60,000 - 20,000 - 1,000 - 8,000 - 2,000 = 29,000; EF = 5,800; Wants = 29,000 - 5,800 - 550 = 22,650
+  assert.equal(mApr.label, 'Apr 2027');
+  assertNear(mApr.essentialCommitments, 20000);
+  assertNear(mApr.sinkingFundMonthly, 1000);
+  assertNear(mApr.leftToAllocate, 29000);
+  assertNear(mApr.emergencyAllocation, 5800);
+  assertNear(mApr.wantsAllowance, 22650);
+  assert.equal(sixMo.lowestWantsMonth.label, 'Apr 2027');
+  assert.equal(sixMo.deficitMonthCount, 0);
+  assertNear(sixMo.endingProjectedEfBalance, sixMo.months[5].projectedEfBalance);
+
+  // 3. Deficit month detection when commitments exceed income
+  const deficitForecast = computeBudgetForecast({
+    startYear: 2027,
+    startMonth: 1,
+    monthsCount: 1,
+    currentYear: 2027,
+    currentMonth: 1,
+    recurring: [
+      { id: 'r-i', type: 'income', amount: 10000, wallet_id: 'w1', frequency_type: 'monthly', day_of_month: 1, is_active: true },
+      { id: 'r-e', type: 'expense', amount: 12000, wallet_id: 'w1', frequency_type: 'monthly', day_of_month: 5, expense_class: 'essential', is_active: true },
+    ],
+    budgetSettings: { emergency_mode: 'percent', emergency_value: 20, grocery_budget: 3000, utilities_budget: 0 },
+  });
+  assert.equal(deficitForecast.deficitMonthCount, 1);
+  assert.equal(deficitForecast.months[0].isDeficit, true);
+  assertNear(deficitForecast.months[0].emergencyAllocation, 0);
+  assertNear(deficitForecast.months[0].wantsAllowance, -5000);
 });
