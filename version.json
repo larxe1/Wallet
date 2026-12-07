@@ -1,6 +1,6 @@
 {
-  "version": "1.5.0",
-  "build": 10,
-  "releasedAt": "2026-12-06T09:30:00Z",
-  "releaseNotes": "Added credit card billing cycle tracking with statement cut-off coverage, due date overrides, and paid status; a guided Month-End Closeout Wizard; a true Installment Tracker with progress bars, plan editing, and early payoff cleanup; All-Time Global Search with date, category, and payment method filters plus CSV export; category rename/merge and payment method delete guards; full JSON backup export and file integrity verification; and Android offline transaction queuing with local bill and statement due reminders."
+  "version": "1.6.0",
+  "build": 11,
+  "releasedAt": "2026-12-07T14:40:00Z",
+  "releaseNotes": "Added Clean Baseline Budget Forecast (Next Month, 3, 6, and 12 months) inside Budget Plan; Spend from Sinking Fund on expenses; optional start dates, past-target stop, cycle rollover, and Pause/Resume controls for sinking funds; optional end dates and future start-date filtering for recurring rules; atomic sinking fund delete cleanup and daily background recurring auto-post; and full AI Finance Export updates."
 }
