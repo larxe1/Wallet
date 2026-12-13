@@ -740,19 +740,27 @@ object FinanceMath {
         return parsed.year == year && parsed.monthValue == month.coerceIn(1, 12)
     }
 
-    private fun isLastPostedAtOrAfterMonth(lastPostedDateStr: String?, year: Int, month: Int): Boolean {
-        val lp = parseLocalDate(lastPostedDateStr) ?: return false
-        return (lp.year * 12 + lp.monthValue) >= (year * 12 + month.coerceIn(1, 12))
+    private fun matchesFlexibleDateInMonth(
+        recurringOccurrenceDate: String?,
+        fallbackDate: String,
+        year: Int,
+        month: Int,
+        monthStart: String,
+        monthEnd: String
+    ): Boolean {
+        if (!recurringOccurrenceDate.isNullOrBlank()) {
+            return isYmdInMonth(recurringOccurrenceDate, year, month)
+        }
+        val d = fallbackDate.take(10)
+        return d >= monthStart && d <= monthEnd
     }
 
     private fun filterRemainingRecurringOccurrences(
         occurrences: List<LocalDate>,
-        lastPostedDateStr: String?,
         explicitOccurrenceDates: List<String>,
         fallbackPostedDates: List<String>
     ): List<LocalDate> {
         if (occurrences.isEmpty()) return emptyList()
-        val lastPostedYmd = parseLocalDate(lastPostedDateStr)?.format(ISO_DATE)
         val remainingExplicit = explicitOccurrenceDates.map { it.take(10) }.toMutableList()
         val remainingFallback = fallbackPostedDates.map { it.take(10) }.toMutableList()
 
@@ -762,13 +770,6 @@ object FinanceMath {
             val explicitIdx = remainingExplicit.indexOf(occYmd)
             if (explicitIdx >= 0) {
                 remainingExplicit.removeAt(explicitIdx)
-                continue
-            }
-            if (lastPostedYmd != null && occYmd <= lastPostedYmd) {
-                val sameDayIdx = remainingFallback.indexOf(occYmd)
-                if (sameDayIdx >= 0) {
-                    remainingFallback.removeAt(sameDayIdx)
-                }
                 continue
             }
             afterDirectFilter.add(occ)
@@ -819,39 +820,44 @@ object FinanceMath {
                     if (!isRecurringStartedForMonth(rule, year, safeMonth) ||
                         isRecurringEndedForMonth(rule, year, safeMonth)
                     ) return@forEach
-                    val settledByLastPosted = isLastPostedAtOrAfterMonth(rule.lastPostedDate, year, safeMonth)
                     if (isIncome) {
                         val matched = postedIncome.filter { inc ->
-                            matchesRecurringIncomeRow(inc, rule) && (
-                                isYmdInMonth(inc.recurringOccurrenceDate, year, safeMonth) ||
-                                    (inc.recurringOccurrenceDate.isNullOrBlank() &&
-                                        inc.incomeDate.take(10) >= monthStart &&
-                                        inc.incomeDate.take(10) <= monthEnd)
+                            matchesRecurringIncomeRow(inc, rule) &&
+                                matchesFlexibleDateInMonth(
+                                    recurringOccurrenceDate = inc.recurringOccurrenceDate,
+                                    fallbackDate = inc.incomeDate,
+                                    year = year,
+                                    month = safeMonth,
+                                    monthStart = monthStart,
+                                    monthEnd = monthEnd
                                 )
                         }
                         flexibleItems.add(
                             FlexiblePendingItem(
                                 rule = rule,
                                 postedThisMonth = matched.sumOf { it.amount },
-                                isSettledThisMonth = matched.isNotEmpty() || settledByLastPosted
+                                isSettledThisMonth = matched.isNotEmpty()
                             )
                         )
                     } else {
                         val matched = postedExpenses.filter { exp ->
                             !exp.useEmergencyFund &&
                                 !isSinkingFundExpense(exp) &&
-                                (exp.recurringId == rule.id || exp.variableBillId == rule.id) && (
-                                isYmdInMonth(exp.recurringOccurrenceDate, year, safeMonth) ||
-                                    (exp.recurringOccurrenceDate.isNullOrBlank() &&
-                                        exp.expenseDate.take(10) >= monthStart &&
-                                        exp.expenseDate.take(10) <= monthEnd)
+                                (exp.recurringId == rule.id || exp.variableBillId == rule.id) &&
+                                matchesFlexibleDateInMonth(
+                                    recurringOccurrenceDate = exp.recurringOccurrenceDate,
+                                    fallbackDate = exp.expenseDate,
+                                    year = year,
+                                    month = safeMonth,
+                                    monthStart = monthStart,
+                                    monthEnd = monthEnd
                                 )
                         }
                         flexibleItems.add(
                             FlexiblePendingItem(
                                 rule = rule,
                                 postedThisMonth = matched.sumOf { it.amount },
-                                isSettledThisMonth = matched.isNotEmpty() || settledByLastPosted
+                                isSettledThisMonth = matched.isNotEmpty()
                             )
                         )
                     }
@@ -870,7 +876,6 @@ object FinanceMath {
                         .map { it.incomeDate.take(10) }
                     filterRemainingRecurringOccurrences(
                         occurrences = occurrences,
-                        lastPostedDateStr = rule.lastPostedDate,
                         explicitOccurrenceDates = explicitOccDates,
                         fallbackPostedDates = fallbackDates
                     )
@@ -892,7 +897,6 @@ object FinanceMath {
                         .map { it.expenseDate.take(10) }
                     filterRemainingRecurringOccurrences(
                         occurrences = occurrences,
-                        lastPostedDateStr = rule.lastPostedDate,
                         explicitOccurrenceDates = explicitOccDates,
                         fallbackPostedDates = fallbackDates
                     )
@@ -1567,12 +1571,17 @@ object FinanceMath {
                 if (!isRecurringStartedForMonth(rule, year, safeMonth) ||
                     isRecurringEndedForMonth(rule, year, safeMonth)
                 ) continue
-                val posted = scopedIncome.any { matchesRecurringIncomeRow(it, rule) } ||
-                    scopedAllIncome.any {
-                        matchesRecurringIncomeRow(it, rule) &&
-                            isYmdInMonth(it.recurringOccurrenceDate, year, safeMonth)
-                    } ||
-                    isLastPostedAtOrAfterMonth(rule.lastPostedDate, year, safeMonth)
+                val posted = scopedAllIncome.any { inc ->
+                    matchesRecurringIncomeRow(inc, rule) &&
+                        matchesFlexibleDateInMonth(
+                            recurringOccurrenceDate = inc.recurringOccurrenceDate,
+                            fallbackDate = inc.incomeDate,
+                            year = year,
+                            month = safeMonth,
+                            monthStart = monthStart,
+                            monthEnd = monthEnd
+                        )
+                }
                 if (!posted) {
                     unpostedRecurringIncomeCents += ruleCents
                     incomeBreakdown.add(BudgetBreakdownItem(label = label, amount = fromCents(ruleCents), kind = "expected"))
@@ -1597,7 +1606,6 @@ object FinanceMath {
                     .map { it.incomeDate.take(10) }
                 val unpostedCount = filterRemainingRecurringOccurrences(
                     occurrences = occurrences,
-                    lastPostedDateStr = rule.lastPostedDate,
                     explicitOccurrenceDates = explicitOccDates,
                     fallbackPostedDates = fallbackDates
                 ).size
@@ -1708,14 +1716,19 @@ object FinanceMath {
                 ) {
                     0
                 } else if (
-                    scopedExpenses.any { !it.useEmergencyFund && !isSinkingFundExpense(it) && it.recurringId == rule.id } ||
                     scopedAllExpenses.any {
                         !it.useEmergencyFund &&
                             !isSinkingFundExpense(it) &&
-                            (it.recurringId == rule.id || it.variableBillId == rule.id) &&
-                            isYmdInMonth(it.recurringOccurrenceDate, year, safeMonth)
-                    } ||
-                    isLastPostedAtOrAfterMonth(rule.lastPostedDate, year, safeMonth)
+                            it.recurringId == rule.id &&
+                            matchesFlexibleDateInMonth(
+                                recurringOccurrenceDate = it.recurringOccurrenceDate,
+                                fallbackDate = it.expenseDate,
+                                year = year,
+                                month = safeMonth,
+                                monthStart = monthStart,
+                                monthEnd = monthEnd
+                            )
+                    }
                 ) {
                     0
                 } else {
@@ -1743,7 +1756,6 @@ object FinanceMath {
                         .map { it.expenseDate.take(10) }
                     filterRemainingRecurringOccurrences(
                         occurrences = occs,
-                        lastPostedDateStr = rule.lastPostedDate,
                         explicitOccurrenceDates = explicitOccDates,
                         fallbackPostedDates = fallbackDates
                     ).size
@@ -2918,12 +2930,17 @@ object FinanceMath {
                     if (isRecurringStartedForMonth(rule, year, safeMonth) &&
                         !isRecurringEndedForMonth(rule, year, safeMonth)
                     ) {
-                        val posted = monthIncome.any { matchesRecurringIncomeRow(it, rule) } ||
-                            income.any {
-                                matchesRecurringIncomeRow(it, rule) &&
-                                    isYmdInMonth(it.recurringOccurrenceDate, year, safeMonth)
-                            } ||
-                            isLastPostedAtOrAfterMonth(rule.lastPostedDate, year, safeMonth)
+                        val posted = income.any {
+                            matchesRecurringIncomeRow(it, rule) &&
+                                matchesFlexibleDateInMonth(
+                                    recurringOccurrenceDate = it.recurringOccurrenceDate,
+                                    fallbackDate = it.incomeDate,
+                                    year = year,
+                                    month = safeMonth,
+                                    monthStart = monthStart,
+                                    monthEnd = monthEnd
+                                )
+                        }
                         if (!posted) unpostedInflowCents += ruleCents
                     }
                 } else {
@@ -2937,7 +2954,6 @@ object FinanceMath {
                             .map { it.incomeDate.take(10) }
                         val unpostedCount = filterRemainingRecurringOccurrences(
                             occurrences = occurrences,
-                            lastPostedDateStr = rule.lastPostedDate,
                             explicitOccurrenceDates = explicitOccDates,
                             fallbackPostedDates = fallbackDates
                         ).size
@@ -2962,16 +2978,19 @@ object FinanceMath {
                     if (isRecurringStartedForMonth(rule, year, safeMonth) &&
                         !isRecurringEndedForMonth(rule, year, safeMonth)
                     ) {
-                        val posted = monthExpenses.any {
-                            !it.useEmergencyFund && !isSinkingFundExpense(it) && matchesRecurringExpenseRow(it, rule)
-                        } ||
-                            expenses.any {
-                                !it.useEmergencyFund &&
-                                    !isSinkingFundExpense(it) &&
-                                    matchesRecurringExpenseRow(it, rule) &&
-                                    isYmdInMonth(it.recurringOccurrenceDate, year, safeMonth)
-                            } ||
-                            isLastPostedAtOrAfterMonth(rule.lastPostedDate, year, safeMonth)
+                        val posted = expenses.any {
+                            !it.useEmergencyFund &&
+                                !isSinkingFundExpense(it) &&
+                                matchesRecurringExpenseRow(it, rule) &&
+                                matchesFlexibleDateInMonth(
+                                    recurringOccurrenceDate = it.recurringOccurrenceDate,
+                                    fallbackDate = it.expenseDate,
+                                    year = year,
+                                    month = safeMonth,
+                                    monthStart = monthStart,
+                                    monthEnd = monthEnd
+                                )
+                        }
                         if (!posted) unpostedOutflowCents += ruleCents
                     }
                 } else {
@@ -2992,7 +3011,6 @@ object FinanceMath {
                             .map { it.expenseDate.take(10) }
                         val unpostedCount = filterRemainingRecurringOccurrences(
                             occurrences = occurrences,
-                            lastPostedDateStr = rule.lastPostedDate,
                             explicitOccurrenceDates = explicitOccDates,
                             fallbackPostedDates = fallbackDates
                         ).size
@@ -3866,14 +3884,18 @@ object FinanceMath {
                 if (!isRecurringStartedForMonth(rule, today.year, today.monthValue) ||
                     isRecurringEndedForMonth(rule, today.year, today.monthValue)
                 ) continue
-                val alreadyLogged = currentMonthExpenses.any { exp ->
-                    !exp.useEmergencyFund && !isSinkingFundExpense(exp) &&
-                        (exp.recurringId == rule.id || exp.variableBillId == rule.id)
-                } || expensePool.any { exp ->
+                val alreadyLogged = expensePool.any { exp ->
                     !exp.useEmergencyFund && !isSinkingFundExpense(exp) &&
                         (exp.recurringId == rule.id || exp.variableBillId == rule.id) &&
-                        isYmdInMonth(exp.recurringOccurrenceDate, today.year, today.monthValue)
-                } || isLastPostedAtOrAfterMonth(rule.lastPostedDate, today.year, today.monthValue)
+                        matchesFlexibleDateInMonth(
+                            recurringOccurrenceDate = exp.recurringOccurrenceDate,
+                            fallbackDate = exp.expenseDate,
+                            year = today.year,
+                            month = today.monthValue,
+                            monthStart = monthStart,
+                            monthEnd = monthEnd
+                        )
+                }
                 if (alreadyLogged) continue
                 val nearEndOfMonth = daysLeftInMonth <= max(5, safeLeadDays)
                 if (!includeFlexible && !nearEndOfMonth) continue
@@ -3919,7 +3941,6 @@ object FinanceMath {
 
                 val remaining = filterRemainingRecurringOccurrences(
                     occurrences = occurrences,
-                    lastPostedDateStr = rule.lastPostedDate,
                     explicitOccurrenceDates = explicitOccDates,
                     fallbackPostedDates = fallbackDates
                 )

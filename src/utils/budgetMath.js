@@ -510,13 +510,12 @@ function suppressPostedOccurrences(occurrences, postedDates) {
 
 /**
  * Resolves remaining unposted occurrences for a scheduled recurring rule in (monthStart..monthEnd),
- * suppressing:
- * 1) occurrences explicitly matched by `recurring_occurrence_date` (even if paid in a different month),
- * 2) legacy posted rows without `recurring_occurrence_date` within (monthStart..monthEnd), and
- * 3) any occurrence `<= rule.last_posted_date`.
+ * suppressing ONLY occurrences backed by an actual transaction row:
+ * 1) occurrences explicitly matched by `recurring_occurrence_date` (even if paid in a different month), and
+ * 2) legacy posted rows without `recurring_occurrence_date` within (monthStart..monthEnd).
  */
 function getRemainingRecurringOccurrences(
-  rule,
+  _rule,
   occurrences,
   allRows,
   monthStart,
@@ -525,9 +524,6 @@ function getRemainingRecurringOccurrences(
   matchFn,
 ) {
   if (!occurrences.length) return [];
-  const lastPostedStr = rule?.last_posted_date
-    ? String(rule.last_posted_date).slice(0, 10)
-    : null;
   const matchedOccDates = new Set();
   const legacyPostedDates = [];
 
@@ -546,15 +542,23 @@ function getRemainingRecurringOccurrences(
   }
 
   const afterExplicit = occurrences.filter((occ) => !matchedOccDates.has(occ));
-  const afterLegacy = suppressPostedOccurrences(afterExplicit, legacyPostedDates);
-  if (!lastPostedStr) return afterLegacy;
-  return afterLegacy.filter((occ) => occ > lastPostedStr);
+  return suppressPostedOccurrences(afterExplicit, legacyPostedDates);
+}
+
+function matchesFlexibleRowInMonth(row, dateField, monthStart, monthEnd) {
+  const occ = row?.recurring_occurrence_date ?? row?.recurringOccurrenceDate ?? null;
+  if (occ) {
+    const occStr = String(occ).slice(0, 10);
+    return occStr >= monthStart && occStr <= monthEnd;
+  }
+  const d = String(row?.[dateField] || '').slice(0, 10);
+  return d >= monthStart && d <= monthEnd;
 }
 
 /**
  * Projects active recurring rules onto a target calendar month (1-based month 1..12).
- * - Suppresses projected occurrences when covered by `last_posted_date >= occ`, matched by
- *   `recurring_occurrence_date === occ`, or matched by a legacy posted row in that (year, month).
+ * - Suppresses projected occurrences when matched by an actual transaction row
+ *   (`recurring_occurrence_date === occ`, or legacy posted row in that `(year, month)`).
  * - Returns flexible_monthly rules separately in flexibleItems for the "Anytime This Month" strip.
  */
 export function projectRecurringForMonth(
@@ -571,14 +575,6 @@ export function projectRecurringForMonth(
 
   const allExp = postedExpenses || [];
   const allInc = postedIncome || [];
-  const monthExp = allExp.filter((e) => {
-    const d = String(e.expense_date || '').slice(0, 10);
-    return d >= monthStart && d <= monthEnd;
-  });
-  const monthInc = allInc.filter((i) => {
-    const d = String(i.income_date || '').slice(0, 10);
-    return d >= monthStart && d <= monthEnd;
-  });
 
   const projectedExpenses = [];
   const projectedIncome = [];
@@ -588,7 +584,6 @@ export function projectRecurringForMonth(
     if (rule.is_active === false) continue;
     const freq = String(rule.frequency_type || 'monthly').toLowerCase();
     const isIncome = String(rule.type || 'expense').toLowerCase() === 'income';
-    const lastPostedStr = rule.last_posted_date ? String(rule.last_posted_date).slice(0, 10) : null;
 
     if (freq === 'flexible_monthly') {
       if (
@@ -598,45 +593,29 @@ export function projectRecurringForMonth(
         continue;
       }
       if (isIncome) {
-        const matched = allInc.filter((i) => {
-          if (!matchesRecurringIncomeRow(i, rule)) return false;
-          const occ = i.recurring_occurrence_date ?? i.recurringOccurrenceDate ?? null;
-          if (occ) {
-            const occStr = String(occ).slice(0, 10);
-            return occStr >= monthStart && occStr <= monthEnd;
-          }
-          const d = String(i.income_date || '').slice(0, 10);
-          return d >= monthStart && d <= monthEnd;
-        });
-        const settledByLastPosted = Boolean(lastPostedStr && lastPostedStr >= monthStart);
+        const matched = allInc.filter(
+          (i) =>
+            matchesRecurringIncomeRow(i, rule) &&
+            matchesFlexibleRowInMonth(i, 'income_date', monthStart, monthEnd),
+        );
         flexibleItems.push({
           rule,
           postedThisMonth: matched.reduce((s, r) => s + (Number(r.amount) || 0), 0),
-          isSettledThisMonth: matched.length > 0 || settledByLastPosted,
+          isSettledThisMonth: matched.length > 0,
           isFlexible: true,
         });
       } else {
-        const matched = allExp.filter((e) => {
-          if (
-            isEmergencyFundExpense(e) ||
-            isSinkingFundExpense(e) ||
-            !(e.recurring_id === rule.id || e.variable_bill_id === rule.id)
-          ) {
-            return false;
-          }
-          const occ = e.recurring_occurrence_date ?? e.recurringOccurrenceDate ?? null;
-          if (occ) {
-            const occStr = String(occ).slice(0, 10);
-            return occStr >= monthStart && occStr <= monthEnd;
-          }
-          const d = String(e.expense_date || '').slice(0, 10);
-          return d >= monthStart && d <= monthEnd;
-        });
-        const settledByLastPosted = Boolean(lastPostedStr && lastPostedStr >= monthStart);
+        const matched = allExp.filter(
+          (e) =>
+            !isEmergencyFundExpense(e) &&
+            !isSinkingFundExpense(e) &&
+            (e.recurring_id === rule.id || e.variable_bill_id === rule.id) &&
+            matchesFlexibleRowInMonth(e, 'expense_date', monthStart, monthEnd),
+        );
         flexibleItems.push({
           rule,
           postedThisMonth: matched.reduce((s, r) => s + (Number(r.amount) || 0), 0),
-          isSettledThisMonth: matched.length > 0 || settledByLastPosted,
+          isSettledThisMonth: matched.length > 0,
           isFlexible: true,
         });
       }
@@ -1304,7 +1283,11 @@ export function computeBudgetPlan({
       ) {
         continue;
       }
-      const posted = scopedIncome.some((i) => matchesRecurringIncomeRow(i, rule));
+      const posted = scopedAllIncome.some(
+        (i) =>
+          matchesRecurringIncomeRow(i, rule) &&
+          matchesFlexibleRowInMonth(i, 'income_date', monthStart, monthEnd),
+      );
       if (!posted) {
         unpostedRecurringIncomeCents += amountCents;
         incomeBreakdown.push({
@@ -1477,8 +1460,12 @@ export function computeBudgetPlan({
       ) {
         continue;
       }
-      const posted = scopedExpenses.some(
-        (e) => !isEmergencyFundExpense(e) && !isSinkingFundExpense(e) && e.recurring_id === rule.id,
+      const posted = scopedAllExpenses.some(
+        (e) =>
+          !isEmergencyFundExpense(e) &&
+          !isSinkingFundExpense(e) &&
+          e.recurring_id === rule.id &&
+          matchesFlexibleRowInMonth(e, 'expense_date', monthStart, monthEnd),
       );
       unpostedCount = posted ? 0 : 1;
     } else {
@@ -2318,7 +2305,11 @@ function computeUnpostedRecurringForMonth(
             ? 1
             : 0;
         if (scheduledOccurrences <= 0) continue;
-        const postedMatches = monthIncome.filter((i) => matchesRecurringIncomeRow(i, rule)).length;
+        const postedMatches = (income || []).filter(
+          (i) =>
+            matchesRecurringIncomeRow(i, rule) &&
+            matchesFlexibleRowInMonth(i, 'income_date', monthStart, monthEnd),
+        ).length;
         const unpostedCount = Math.max(0, scheduledOccurrences - postedMatches);
         unpostedRecurringInflowCents += unpostedCount * ruleAmountCents;
       } else {
@@ -2354,11 +2345,12 @@ function computeUnpostedRecurringForMonth(
             ? 1
             : 0;
         if (scheduledOccurrences <= 0) continue;
-        const postedMatches = monthExpenses.filter(
+        const postedMatches = (expenses || []).filter(
           (e) =>
             !isEmergencyFundExpense(e) &&
             !isSinkingFundExpense(e) &&
-            matchesRecurringExpenseRow(e, rule),
+            matchesRecurringExpenseRow(e, rule) &&
+            matchesFlexibleRowInMonth(e, 'expense_date', monthStart, monthEnd),
         ).length;
         const unpostedCount = Math.max(0, scheduledOccurrences - postedMatches);
         unpostedRecurringOutflowCents += unpostedCount * ruleAmountCents;
@@ -3161,11 +3153,12 @@ export function computeUpcomingBillReminders({
       ) {
         continue;
       }
-      const alreadyLogged = currentMonthExpenses.some(
+      const alreadyLogged = expensePool.some(
         (e) =>
           !isEmergencyFundExpense(e) &&
           !isSinkingFundExpense(e) &&
-          (e.recurring_id === rule.id || e.variable_bill_id === rule.id),
+          (e.recurring_id === rule.id || e.variable_bill_id === rule.id) &&
+          matchesFlexibleRowInMonth(e, 'expense_date', monthStart, monthEnd),
       );
       if (alreadyLogged) continue;
 

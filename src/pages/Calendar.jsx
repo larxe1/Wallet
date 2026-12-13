@@ -62,11 +62,18 @@ const Calendar = () => {
   const [flexAmount, setFlexAmount] = useState('');
   const [flexDate, setFlexDate] = useState(todayLocalYmd());
 
-  const { expenses, fetchExpenses, addExpense, addMultipleExpenses, deleteExpense } = useExpenses(
+  const {
+    expenses,
+    fetchExpenses,
+    fetchAllExpenses,
+    addExpense,
+    addMultipleExpenses,
+    deleteExpense,
+  } = useExpenses(selectedMonth, selectedYear);
+  const { income, fetchIncome, fetchAllIncome, addIncome, deleteIncome } = useIncome(
     selectedMonth,
     selectedYear,
   );
-  const { income, fetchIncome, addIncome, deleteIncome } = useIncome(selectedMonth, selectedYear);
   const { recurring, updateRecurring, markRecurringPaid } = useRecurring();
   const { wallets } = useWallets();
   const { budgetSettings, sinkingFunds } = useBudgetPlan(selectedMonth, selectedYear);
@@ -74,7 +81,22 @@ const Calendar = () => {
   const { paymentMethods } = usePaymentMethods();
   const { showToast, confirm } = useFeedback();
 
+  const [suppressionExpenses, setSuppressionExpenses] = useState(null);
+  const [suppressionIncome, setSuppressionIncome] = useState(null);
+
   const utilitiesBudgetActive = Number(budgetSettings?.utilities_budget) > 0;
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([fetchAllExpenses(), fetchAllIncome()]).then(([expRes, incRes]) => {
+      if (!active) return;
+      if (Array.isArray(expRes?.data)) setSuppressionExpenses(expRes.data);
+      if (Array.isArray(incRes?.data)) setSuppressionIncome(incRes.data);
+    });
+    return () => {
+      active = false;
+    };
+  }, [fetchAllExpenses, fetchAllIncome, expenses, income]);
 
   useEffect(() => {
     const handleKeyDown = (e) => {
@@ -100,10 +122,10 @@ const Calendar = () => {
         recurring,
         selectedYear,
         selectedMonth + 1,
-        expenses,
-        income,
+        suppressionExpenses ?? expenses,
+        suppressionIncome ?? income,
       ),
-    [recurring, selectedYear, selectedMonth, expenses, income],
+    [recurring, selectedYear, selectedMonth, suppressionExpenses, suppressionIncome, expenses, income],
   );
 
   const variableBills = useMemo(

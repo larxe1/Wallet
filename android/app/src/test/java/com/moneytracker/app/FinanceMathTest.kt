@@ -3992,5 +3992,60 @@ class FinanceMathTest {
         )
         assertFalse(reminders.any { it.ruleId == "rec-rent" })
         assertTrue(reminders.any { it.ruleId == "rec-bi" && it.dueDateYmd == "2027-02-15" })
+
+        // 6. Regression: stale lastPostedDate with NO posted transaction row must NOT hide Padala or Rent from Budget or Calendar!
+        val padalaRule = RecurringTransaction(
+            id = "rec-padala-dec",
+            type = "income",
+            amount = 60000.0,
+            description = "Padala",
+            walletId = "w1",
+            frequencyType = "monthly",
+            dayOfMonth = 1,
+            isActive = true,
+            lastPostedDate = "2026-12-01"
+        )
+        val decRentRule = RecurringTransaction(
+            id = "rec-rent-dec",
+            type = "expense",
+            amount = 19000.0,
+            description = "Rent",
+            walletId = "w1",
+            frequencyType = "monthly",
+            dayOfMonth = 2,
+            expenseClass = FinanceMath.EXPENSE_CLASS_ESSENTIAL,
+            isActive = true,
+            lastPostedDate = "2026-12-02"
+        )
+        val decNoRowsPlan = FinanceMath.computeBudgetPlan(
+            year = 2026,
+            month = 12,
+            monthExpenses = emptyList(),
+            monthIncome = listOf(
+                Income(id = "i-ytb", walletId = "w1", amount = 252.0, incomeDate = "2026-12-07", budgetAllocation = "budget")
+            ),
+            recurring = listOf(padalaRule, decRentRule),
+            budgetSettings = BudgetSettings(emergencyMode = "fixed", emergencyValue = 0.0, groceryBudget = 6500.0, utilitiesBudget = 5000.0),
+            today = LocalDate.of(2026, 12, 13),
+            allIncome = listOf(
+                Income(id = "i-ytb", walletId = "w1", amount = 252.0, incomeDate = "2026-12-07", budgetAllocation = "budget")
+            ),
+            allExpenses = emptyList()
+        )
+        assertEquals(60252.0, decNoRowsPlan.plannedIncome, 1e-6)
+        assertEquals(19000.0, decNoRowsPlan.essentialRecurringUnposted, 1e-6)
+        assertEquals(19000.0, decNoRowsPlan.committedEssentials, 1e-6)
+
+        val decNoRowsProj = FinanceMath.projectCalendarMonth(
+            recurring = listOf(padalaRule, decRentRule),
+            year = 2026,
+            month = 12,
+            postedExpenses = emptyList(),
+            postedIncome = emptyList()
+        )
+        assertEquals(1, decNoRowsProj.projectedIncome.size)
+        assertEquals(60000.0, decNoRowsProj.projectedIncome[0].amount, 1e-6)
+        assertEquals(1, decNoRowsProj.projectedExpenses.size)
+        assertEquals(19000.0, decNoRowsProj.projectedExpenses[0].amount, 1e-6)
     }
 }

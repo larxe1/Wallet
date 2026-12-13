@@ -3871,11 +3871,21 @@ test('v2.8: early recurring pay (same-month, cross-month Dec 29 -> Jan 2, 30-day
 
   const decReminders = computeUpcomingBillReminders({
     recurring: [sameMonthRule],
-    expenses: [sameMonthExpense],
+    monthExpenses: [sameMonthExpense],
     todayYmd: '2026-12-10',
     leadDays: 7,
   });
   assert.equal(decReminders.length, 0);
+
+  // Stale last_posted_date with NO posted expense row must still produce a reminder
+  const staleReminders = computeUpcomingBillReminders({
+    recurring: [sameMonthRule],
+    monthExpenses: [],
+    allExpenses: [],
+    todayYmd: '2026-12-10',
+    leadDays: 7,
+  });
+  assert.equal(staleReminders.length, 1);
 
   // 2. Cross-month early pay: monthly bill due Jan 2 paid early on Dec 29
   const crossMonthRule = {
@@ -3905,8 +3915,14 @@ test('v2.8: early recurring pay (same-month, cross-month Dec 29 -> Jan 2, 30-day
   assert.equal(computeNextRecurringDate(crossMonthRule, '2026-12-29'), '2027-02-02');
   assert.equal(computeNextScheduledAfter(crossMonthRule, '2027-01-02'), '2027-02-02');
 
-  // Jan 2027 projection must NOT double-project Jan 2 (even if only Jan expenses [] are passed)
-  const janCrossProj = projectRecurringForMonth([crossMonthRule], 2027, 1, [], []);
+  // Jan 2027 projection suppresses Jan 2 when the early-paid Dec 29 transaction row is passed (matched by recurring_occurrence_date)
+  const janCrossProj = projectRecurringForMonth(
+    [crossMonthRule],
+    2027,
+    1,
+    [crossMonthExpense],
+    [],
+  );
   assert.equal(janCrossProj.projectedExpenses.length, 0);
   // Also suppressed by recurring_occurrence_date even if last_posted_date were unset
   const janCrossProjByOcc = projectRecurringForMonth(
@@ -3950,14 +3966,70 @@ test('v2.8: early recurring pay (same-month, cross-month Dec 29 -> Jan 2, 30-day
     is_active: true,
     last_posted_date: '2027-01-02',
   };
+  const intervalEarlyExpense = {
+    id: 'e-int-early',
+    wallet_id: 'w1',
+    amount: 2500,
+    description: 'Gym 30-Day Pass',
+    expense_date: '2026-12-29',
+    is_recurring: true,
+    recurring_id: 'r-int-30',
+    recurring_occurrence_date: '2027-01-02',
+    expense_class: 'non_essential',
+  };
   assert.equal(computeNextRecurringDate(intervalRule, '2026-12-29'), '2027-02-01');
   assert.equal(computeNextScheduledAfter(intervalRule, '2027-01-02'), '2027-02-01');
 
-  const janIntProj = projectRecurringForMonth([intervalRule], 2027, 1, [], []);
+  const janIntProj = projectRecurringForMonth([intervalRule], 2027, 1, [intervalEarlyExpense], []);
   assert.equal(janIntProj.projectedExpenses.length, 0);
-  const febIntProj = projectRecurringForMonth([intervalRule], 2027, 2, [], []);
+  const febIntProj = projectRecurringForMonth([intervalRule], 2027, 2, [intervalEarlyExpense], []);
   assert.equal(febIntProj.projectedExpenses.length, 1);
   assert.equal(febIntProj.projectedExpenses[0].expense_date, '2027-02-01');
+
+  // 4. Regression: stale last_posted_date with NO posted transaction row must NOT hide Padala or Rent from Budget or Calendar!
+  const padalaRule = {
+    id: 'r-padala-dec',
+    type: 'income',
+    amount: 60000,
+    description: 'Padala',
+    wallet_id: 'w1',
+    frequency_type: 'monthly',
+    day_of_month: 1,
+    is_active: true,
+    last_posted_date: '2026-12-01',
+  };
+  const rentRule = {
+    id: 'r-rent-dec',
+    type: 'expense',
+    amount: 19000,
+    description: 'Rent',
+    wallet_id: 'w1',
+    frequency_type: 'monthly',
+    day_of_month: 2,
+    expense_class: 'essential',
+    is_active: true,
+    last_posted_date: '2026-12-02',
+  };
+  const decNoRowsPlan = computeBudgetPlan({
+    year: 2026,
+    month: 12,
+    monthExpenses: [],
+    allExpenses: [],
+    monthIncome: [{ id: 'i-ytb', wallet_id: 'w1', amount: 252, income_date: '2026-12-07', budget_allocation: 'budget' }],
+    allIncome: [{ id: 'i-ytb', wallet_id: 'w1', amount: 252, income_date: '2026-12-07', budget_allocation: 'budget' }],
+    recurring: [padalaRule, rentRule],
+    budgetSettings: { emergency_mode: 'fixed', emergency_value: 0, grocery_budget: 6500, utilities_budget: 5000 },
+    todayYmd: '2026-12-13',
+  });
+  assertNear(decNoRowsPlan.plannedIncome, 60252);
+  assertNear(decNoRowsPlan.essentialRecurringUnposted, 19000);
+  assertNear(decNoRowsPlan.committedEssentials, 19000);
+
+  const decNoRowsProj = projectRecurringForMonth([padalaRule, rentRule], 2026, 12, [], []);
+  assert.equal(decNoRowsProj.projectedIncome.length, 1);
+  assert.equal(decNoRowsProj.projectedIncome[0].amount, 60000);
+  assert.equal(decNoRowsProj.projectedExpenses.length, 1);
+  assert.equal(decNoRowsProj.projectedExpenses[0].amount, 19000);
 
   // 4. Semi-annual, flexible_monthly early pay, and end_date cap on computeNextScheduledAfter
   const annualRule = {

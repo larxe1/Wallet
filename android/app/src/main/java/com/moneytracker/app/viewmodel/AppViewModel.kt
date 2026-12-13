@@ -1756,6 +1756,8 @@ data class CalendarUiState(
     val selectedDate: String? = null,
     val rawExpenses: List<Expense> = emptyList(),
     val rawIncome: List<Income> = emptyList(),
+    val suppressionExpenses: List<Expense> = emptyList(),
+    val suppressionIncome: List<Income> = emptyList(),
     val recurring: List<RecurringTransaction> = emptyList(),
     val allExpenses: List<Expense> = emptyList(),
     val allIncome: List<Income> = emptyList(),
@@ -1819,23 +1821,37 @@ class CalendarViewModel(private val repository: MoneyRepository) : ViewModel() {
                         runCatching { repository.getSmartCategoryData() }
                             .getOrElse { repository.getCachedSmartCategoryData() }
                     }
-                    Tuple8(
-                        expDef.await(),
-                        incDef.await(),
-                        recDef.await(),
-                        walDef.await(),
-                        catDef.await(),
-                        pmDef.await(),
-                        sfDef.await(),
-                        smartDef.await()
+                    val allExpIncDef = async {
+                        coroutineScope {
+                            val allExp = async { runCatching { repository.getAllExpenses() }.getOrElse { emptyList() } }
+                            val allInc = async { runCatching { repository.getAllIncome() }.getOrElse { emptyList() } }
+                            allExp.await() to allInc.await()
+                        }
+                    }
+                    Triple(
+                        Tuple8(
+                            expDef.await(),
+                            incDef.await(),
+                            recDef.await(),
+                            walDef.await(),
+                            catDef.await(),
+                            pmDef.await(),
+                            sfDef.await(),
+                            smartDef.await()
+                        ),
+                        allExpIncDef.await().first,
+                        allExpIncDef.await().second
                     )
                 }
-            }.onSuccess { (expenses, income, recurring, wallets, categories, pms, sinkingFunds, smartData) ->
+            }.onSuccess { (tuple8, allExp, allInc) ->
+                val (expenses, income, recurring, wallets, categories, pms, sinkingFunds, smartData) = tuple8
                 _uiState.update { current ->
                     recomputeCalendar(
                         current.copy(
                             rawExpenses = expenses,
                             rawIncome = income,
+                            suppressionExpenses = allExp,
+                            suppressionIncome = allInc,
                             recurring = recurring,
                             wallets = wallets,
                             categories = categories,
@@ -2048,8 +2064,8 @@ class CalendarViewModel(private val repository: MoneyRepository) : ViewModel() {
             recurring = state.recurring,
             year = state.selectedYear,
             month = state.selectedMonth,
-            postedExpenses = state.rawExpenses,
-            postedIncome = state.rawIncome
+            postedExpenses = state.suppressionExpenses.ifEmpty { state.rawExpenses },
+            postedIncome = state.suppressionIncome.ifEmpty { state.rawIncome }
         )
 
         val allExp = state.rawExpenses + projection.projectedExpenses
