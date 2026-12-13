@@ -1,6 +1,6 @@
 {
-  "version": "1.6.0",
-  "build": 11,
-  "releasedAt": "2026-12-07T14:40:00Z",
-  "releaseNotes": "Added Clean Baseline Budget Forecast (Next Month, 3, 6, and 12 months) inside Budget Plan; Spend from Sinking Fund on expenses; optional start dates, past-target stop, cycle rollover, and Pause/Resume controls for sinking funds; optional end dates and future start-date filtering for recurring rules; atomic sinking fund delete cleanup and daily background recurring auto-post; and full AI Finance Export updates."
+  "version": "1.7.0",
+  "build": 12,
+  "releasedAt": "2026-12-13T22:55:00Z",
+  "releaseNotes": "Added Owed-to-Me Debt Tracker across Web, Android, and the Android home-screen widget with Don't track vs Count as Income payback routing and partial repayments; added early Mark Paid for recurring rules and calendar projections without shifting 30-day or monthly deadline anchors; added Smart Categories with synced personal keyword memory, live typing suggestions, and an Auto-sort categories toggle; and fixed recurring budget and calendar suppression when last_posted_date has no matching transaction row."
 }
