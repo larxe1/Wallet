@@ -10,6 +10,7 @@ import {
   Sparkles,
   CalendarClock,
   Clock,
+  CheckCircle2,
 } from 'lucide-react';
 import { useRecurring } from '../hooks/useRecurring';
 import { useWallets } from '../hooks/useWallets';
@@ -26,6 +27,7 @@ import {
   todayLocalYmd,
 } from '../utils/budgetMath';
 import RecurringForm from '../components/RecurringForm';
+import MarkRecurringPaidModal from '../components/MarkRecurringPaidModal';
 import CategoryIcon from '../components/CategoryIcon';
 import './Recurring.css';
 
@@ -101,6 +103,7 @@ const Recurring = () => {
     updateRecurring,
     deleteRecurring,
     toggleRecurringStatus,
+    markRecurringPaid,
   } = useRecurring();
   const { wallets } = useWallets();
   const { categories } = useCategories();
@@ -109,6 +112,7 @@ const Recurring = () => {
 
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingItem, setEditingItem] = useState(null);
+  const [markingTarget, setMarkingTarget] = useState(null);
 
   const handleEdit = (item) => {
     setEditingItem(item);
@@ -354,6 +358,12 @@ const Recurring = () => {
                         : 'Never'}
                     </span>
                   </div>
+                  {isActive && nextDueYmd && (
+                    <div className="rec-schedule-sub">
+                      <CalendarClock size={13} aria-hidden="true" />
+                      <span>Next due: {formatDate(nextDueYmd, 'MMM d, yyyy')}</span>
+                    </div>
+                  )}
                 </div>
 
                 <div className="rec-card-footer">
@@ -378,6 +388,19 @@ const Recurring = () => {
                   </div>
 
                   <div className="rec-card-actions">
+                    {isActive && nextDueYmd && (
+                      <button
+                        type="button"
+                        className="rec-action-btn rec-action-btn--pay"
+                        onClick={() =>
+                          setMarkingTarget({ rule: item, occurrenceDate: nextDueYmd })
+                        }
+                        aria-label={`Mark ${item.description || 'recurring rule'} paid early`}
+                      >
+                        <CheckCircle2 size={14} aria-hidden="true" />
+                        <span>Mark Paid</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="rec-action-btn rec-action-btn--edit"
@@ -425,6 +448,28 @@ const Recurring = () => {
             );
             handleCloseForm();
           }
+        }}
+      />
+      <MarkRecurringPaidModal
+        isOpen={Boolean(markingTarget)}
+        rule={markingTarget?.rule || null}
+        occurrenceDate={markingTarget?.occurrenceDate || null}
+        paymentMethods={paymentMethods}
+        onClose={() => setMarkingTarget(null)}
+        onConfirm={async (payload) => {
+          if (!markingTarget?.rule) return { error: 'No recurring rule selected.' };
+          const res = await markRecurringPaid(markingTarget.rule, payload);
+          if (res?.error) {
+            showToast(res.error, 'error');
+            return res;
+          }
+          const isInc = String(markingTarget.rule.type || 'expense').toLowerCase() === 'income';
+          showToast(
+            isInc ? 'Recurring income recorded' : 'Recurring bill marked paid',
+            'success',
+          );
+          setMarkingTarget(null);
+          return res;
         }}
       />
     </div>

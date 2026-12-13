@@ -3846,4 +3846,151 @@ class FinanceMathTest {
         // In July (ymInt >= startYmInt), rollover deducts 4000 from 5000 -> saved = 1000, rolled target = 2026-09 (3 months Jul..Sep), remaining 3000 / 3 = 1000
         assertEquals(1000.0, forecast.months[2].sinkingFundMonthly, 1e-6)
     }
+
+    @Test
+    fun earlyRecurringPay_advancesNextDueSuppressesProjectionAndPreventsBudgetDoubleCount() {
+        val rentRule = RecurringTransaction(
+            id = "rec-rent",
+            type = "expense",
+            amount = 12000.0,
+            description = "Rent",
+            walletId = "w1",
+            frequencyType = "monthly",
+            dayOfMonth = 5,
+            startDate = "2027-01-01",
+            lastPostedDate = "2027-02-05",
+            expenseClass = "essential"
+        )
+        val salaryRule = RecurringTransaction(
+            id = "rec-sal",
+            type = "income",
+            amount = 40000.0,
+            description = "Salary",
+            walletId = "w1",
+            frequencyType = "monthly",
+            dayOfMonth = 5,
+            startDate = "2027-01-01",
+            lastPostedDate = "2027-02-05"
+        )
+        val biweeklyRule = RecurringTransaction(
+            id = "rec-bi",
+            type = "expense",
+            amount = 2000.0,
+            description = "Allowance",
+            walletId = "w1",
+            frequencyType = "interval",
+            startDate = "2027-02-01",
+            intervalDays = 14,
+            lastPostedDate = "2027-02-01",
+            expenseClass = "non_essential"
+        )
+
+        // 1. computeNextRecurringDate advances strictly past lastPostedDate (even when paid ahead!)
+        val jan28 = LocalDate.of(2027, 1, 28)
+        assertEquals(LocalDate.of(2027, 3, 5), FinanceMath.computeNextRecurringDate(rentRule, jan28))
+        assertEquals(LocalDate.of(2027, 2, 15), FinanceMath.computeNextRecurringDate(biweeklyRule, LocalDate.of(2027, 2, 1)))
+
+        // 2. computeNextScheduledAfter across monthly, EOM clamping, interval, semi-annual, and endDate
+        assertEquals("2027-03-05", FinanceMath.computeNextScheduledAfter(rentRule, "2027-02-05"))
+        val eomRule = RecurringTransaction(
+            id = "rec-eom",
+            type = "expense",
+            amount = 1000.0,
+            walletId = "w1",
+            frequencyType = "monthly",
+            dayOfMonth = 31,
+            endOfMonth = true
+        )
+        assertEquals("2027-02-28", FinanceMath.computeNextScheduledAfter(eomRule, "2027-01-31"))
+        assertEquals("2027-02-15", FinanceMath.computeNextScheduledAfter(biweeklyRule, "2027-02-01"))
+        val cappedRule = rentRule.copy(endDate = "2027-02-28")
+        assertNull(FinanceMath.computeNextScheduledAfter(cappedRule, "2027-02-05"))
+
+        // 3. projectRecurringForMonth suppresses early-paid Feb 5 via lastPostedDate AND keeps Feb 15 biweekly
+        val earlyPaidExpInJan = Expense(
+            id = "e-early-rent",
+            walletId = "w1",
+            amount = 12000.0,
+            description = "Rent",
+            expenseDate = "2027-01-28",
+            isRecurring = true,
+            recurringId = "rec-rent",
+            recurringOccurrenceDate = "2027-02-05",
+            expenseClass = "essential"
+        )
+        val earlyPaidIncInJan = Income(
+            id = "i-early-sal",
+            walletId = "w1",
+            amount = 40000.0,
+            description = "Salary",
+            incomeDate = "2027-01-28",
+            recurringId = "rec-sal",
+            recurringOccurrenceDate = "2027-02-05",
+            budgetAllocation = "budget"
+        )
+        val legacyBiweeklyFirst = Expense(
+            id = "e-bi-1",
+            walletId = "w1",
+            amount = 2000.0,
+            description = "Allowance",
+            expenseDate = "2027-02-01",
+            isRecurring = true,
+            recurringId = "rec-bi",
+            recurringOccurrenceDate = null
+        )
+
+        val (febProjExp, febProjInc) = FinanceMath.projectRecurringForMonth(
+            recurring = listOf(rentRule, salaryRule, biweeklyRule),
+            year = 2027,
+            month = 2,
+            postedExpenses = listOf(earlyPaidExpInJan, legacyBiweeklyFirst),
+            postedIncome = listOf(earlyPaidIncInJan)
+        )
+        assertEquals(1, febProjExp.size)
+        assertEquals("rec-bi", febProjExp[0].recurringId)
+        assertEquals("2027-02-15", febProjExp[0].expenseDate)
+        assertEquals(0, febProjInc.size)
+
+        // Also test suppression purely via recurringOccurrenceDate when lastPostedDate is null/old
+        val unbumpedRule = rentRule.copy(lastPostedDate = null)
+        val (febProjByOcc, _) = FinanceMath.projectRecurringForMonth(
+            recurring = listOf(unbumpedRule),
+            year = 2027,
+            month = 2,
+            postedExpenses = listOf(earlyPaidExpInJan),
+            postedIncome = emptyList()
+        )
+        assertEquals(0, febProjByOcc.size)
+
+        // 4. computeBudgetPlan does not double-count early-paid recurring occurrences in Feb
+        val febPlan = FinanceMath.computeBudgetPlan(
+            year = 2027,
+            month = 2,
+            monthExpenses = listOf(legacyBiweeklyFirst),
+            monthIncome = emptyList(),
+            recurring = listOf(rentRule, salaryRule, biweeklyRule),
+            budgetSettings = BudgetSettings(emergencyMode = "percent", emergencyValue = 20.0, groceryBudget = 0.0),
+            today = LocalDate.of(2027, 2, 2),
+            allIncome = listOf(earlyPaidIncInJan),
+            allExpenses = listOf(earlyPaidExpInJan, legacyBiweeklyFirst)
+        )
+        assertEquals(0.0, febPlan.unpostedRecurringIncome, 1e-6)
+        assertEquals(0.0, febPlan.essentialRecurringUnposted, 1e-6)
+        assertEquals(0.0, febPlan.committedEssentials, 1e-6)
+        // Only the remaining Feb 15 biweekly occurrence (2000) is committed + Feb 1 posted (2000) = 4000
+        assertEquals(2000.0, febPlan.nonEssentialRecurringCommitted, 1e-6)
+        assertEquals(2000.0, febPlan.postedNonEssentialExpenses, 1e-6)
+
+        // 5. computeUpcomingBillReminders suppresses already early-paid recurring bills
+        val reminders = FinanceMath.computeUpcomingBillReminders(
+            recurring = listOf(rentRule, biweeklyRule),
+            paymentMethods = emptyList(),
+            monthExpenses = listOf(legacyBiweeklyFirst),
+            allExpenses = listOf(earlyPaidExpInJan, legacyBiweeklyFirst),
+            today = LocalDate.of(2027, 2, 4),
+            leadDays = 14
+        )
+        assertFalse(reminders.any { it.ruleId == "rec-rent" })
+        assertTrue(reminders.any { it.ruleId == "rec-bi" && it.dueDateYmd == "2027-02-15" })
+    }
 }

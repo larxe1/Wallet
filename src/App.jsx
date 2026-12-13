@@ -11,6 +11,7 @@ import Expenses from './pages/Expenses';
 import Income from './pages/Income';
 import Calendar from './pages/Calendar';
 import Recurring from './pages/Recurring';
+import Debts from './pages/Debts';
 import Settings from './pages/Settings';
 import ErrorBoundary from './components/ErrorBoundary';
 
@@ -92,6 +93,7 @@ function App() {
                 <Route path="/income" element={<Income />} />
                 <Route path="/calendar" element={<Calendar />} />
                 <Route path="/recurring" element={<Recurring />} />
+                <Route path="/debts" element={<Debts />} />
                 <Route path="/settings" element={<Settings />} />
               </Route>
               <Route path="*" element={<Navigate to="/dashboard" replace />} />

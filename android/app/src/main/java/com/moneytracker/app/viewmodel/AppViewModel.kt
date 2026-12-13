@@ -16,9 +16,13 @@ import com.moneytracker.app.data.model.BudgetPlanSummary
 import com.moneytracker.app.data.model.BudgetSettings
 import com.moneytracker.app.data.model.CashOnHandSummary
 import com.moneytracker.app.data.model.Category
+import com.moneytracker.app.data.model.CategoryKeywordStat
+import com.moneytracker.app.data.model.CategoryUsageSummary
 import com.moneytracker.app.data.model.CreditCardStatement
 import com.moneytracker.app.data.model.DashboardSummary
 import com.moneytracker.app.data.model.DashboardTimeframe
+import com.moneytracker.app.data.model.Debt
+import com.moneytracker.app.data.model.DebtPayment
 import com.moneytracker.app.data.model.EntityUsageCount
 import com.moneytracker.app.data.model.Expense
 import com.moneytracker.app.data.model.FlexiblePendingItem
@@ -45,6 +49,7 @@ import com.moneytracker.app.data.repository.DashboardBundle
 import com.moneytracker.app.data.repository.MoneyRepository
 import com.moneytracker.app.domain.AiFinanceExport
 import com.moneytracker.app.domain.FinanceMath
+import com.moneytracker.app.domain.SmartCategoryEngine
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -87,6 +92,7 @@ class AppContainer(context: Context) {
                 modelClass.isAssignableFrom(CalendarViewModel::class.java) -> CalendarViewModel(repository) as T
                 modelClass.isAssignableFrom(RecurringViewModel::class.java) -> RecurringViewModel(repository) as T
                 modelClass.isAssignableFrom(SettingsViewModel::class.java) -> SettingsViewModel(repository) as T
+                modelClass.isAssignableFrom(DebtsViewModel::class.java) -> DebtsViewModel(repository) as T
                 modelClass.isAssignableFrom(QuickLogViewModel::class.java) -> QuickLogViewModel(repository) as T
                 else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
             }
@@ -222,6 +228,11 @@ data class DashboardUiState(
     val currentCardStatements: List<CreditCardStatement> = emptyList(),
     val installmentPlans: InstallmentPlanSummary = InstallmentPlanSummary(),
     val monthCloseoutSummary: MonthCloseoutSummary? = null,
+    val activeDebtsTotalOwed: Double = 0.0,
+    val activeDebtsCount: Int = 0,
+    val keywordStats: List<CategoryKeywordStat> = emptyList(),
+    val usageSummaries: List<CategoryUsageSummary> = emptyList(),
+    val autoSortCategories: Boolean = true,
     val pendingOfflineCount: Int = 0,
     val isLoading: Boolean = false,
     val error: String? = null,
@@ -242,11 +253,15 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
     init {
         val (safeYear, safeMonth) = initialClampedYearMonth()
         val persistedExcluded = repository.sessionStore.getExcludedCategoryIds()
+        val cachedSmart = repository.getCachedSmartCategoryData()
         _uiState.update {
             it.copy(
                 selectedYear = safeYear,
                 selectedMonth = safeMonth,
                 excludedCategoryIds = persistedExcluded,
+                keywordStats = cachedSmart.keywordStats,
+                usageSummaries = cachedSmart.usageSummaries,
+                autoSortCategories = cachedSmart.autoSortCategories,
                 pendingOfflineCount = repository.pendingOfflineCountFlow.value
             )
         }
@@ -271,13 +286,22 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, error = null) }
             runCatching {
-                repository.fetchDashboardBundle(
-                    year = state.selectedYear,
-                    month = state.selectedMonth,
-                    timeframe = state.timeframe,
-                    excludedCategoryIds = state.excludedCategoryIds
-                )
-            }.onSuccess { bundle ->
+                coroutineScope {
+                    val bundleDef = async {
+                        repository.fetchDashboardBundle(
+                            year = state.selectedYear,
+                            month = state.selectedMonth,
+                            timeframe = state.timeframe,
+                            excludedCategoryIds = state.excludedCategoryIds
+                        )
+                    }
+                    val smartDef = async {
+                        runCatching { repository.getSmartCategoryData() }
+                            .getOrElse { repository.getCachedSmartCategoryData() }
+                    }
+                    bundleDef.await() to smartDef.await()
+                }
+            }.onSuccess { (bundle, smartData) ->
                 cachedExpenses = bundle.monthExpenses
                 cachedIncome = bundle.monthIncome
                 cachedRecurring = bundle.recurring
@@ -369,6 +393,9 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
                     allExpenses = bundle.allExpenses,
                     today = now
                 )
+                val activeDebts = bundle.debts.filter { it.status != "paid" }
+                val activeDebtsCount = activeDebts.size
+                val activeDebtsTotalOwed = activeDebts.sumOf { it.remainingAmount }
 
                 _uiState.update {
                     it.copy(
@@ -395,6 +422,11 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
                         currentCardStatements = currentCards,
                         installmentPlans = installmentPlans,
                         monthCloseoutSummary = monthCloseout,
+                        activeDebtsTotalOwed = activeDebtsTotalOwed,
+                        activeDebtsCount = activeDebtsCount,
+                        keywordStats = smartData.keywordStats,
+                        usageSummaries = smartData.usageSummaries,
+                        autoSortCategories = bundle.budgetSettings.autoSortCategories,
                         isLoading = false,
                         error = null
                     )
@@ -474,7 +506,8 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
                     emergencyTarget = emergencyTarget,
                     defaultSpilloverWantsPct = defaultSpilloverWantsPct,
                     groceryBudget = groceryBudget,
-                    utilitiesBudget = utilitiesBudget
+                    utilitiesBudget = utilitiesBudget,
+                    autoSortCategories = _uiState.value.budgetSettings.autoSortCategories
                 )
             }.onSuccess {
                 _uiState.update { it.copy(message = "Budget settings saved") }
@@ -723,6 +756,44 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
         }
     }
 
+    fun markRecurringPaid(
+        rule: RecurringTransaction,
+        paidDate: String = LocalDate.now().format(FinanceMath.ISO_DATE),
+        amount: Double = rule.amount,
+        paymentMethodId: String? = rule.paymentMethodId,
+        occurrenceDate: String? = null,
+        budgetAllocation: String = FinanceMath.INCOME_ALLOC_BUDGET,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            runCatching {
+                repository.markRecurringPaid(
+                    rule = rule,
+                    paidDate = paidDate,
+                    amount = amount,
+                    paymentMethodId = paymentMethodId,
+                    occurrenceDate = occurrenceDate,
+                    budgetAllocation = budgetAllocation
+                )
+            }.onSuccess { inserted ->
+                val label = rule.description?.takeIf { it.isNotBlank() } ?: rule.categories?.name ?: "recurring item"
+                _uiState.update {
+                    it.copy(
+                        message = if (inserted) {
+                            "Marked $label paid"
+                        } else {
+                            "This occurrence was already recorded"
+                        }
+                    )
+                }
+                onComplete(true)
+            }.onFailure { err ->
+                _uiState.update { it.copy(error = err.message ?: "Failed to mark recurring paid") }
+                onComplete(false)
+            }
+        }
+    }
+
     fun quickAddExpense(
         walletId: String,
         categoryId: String?,
@@ -753,8 +824,12 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
                     sinkingFundId = sinkingFundId
                 )
             }.onSuccess { result ->
+                runCatching { repository.recordCategoryKeywordUsage(description, categoryId) }
+                val updatedSmart = repository.getCachedSmartCategoryData()
                 _uiState.update {
                     it.copy(
+                        keywordStats = updatedSmart.keywordStats,
+                        usageSummaries = updatedSmart.usageSummaries,
                         message = when {
                             result.queuedOffline -> "Saved offline — will sync automatically"
                             installmentMonths > 1 -> "Added $installmentMonths-month installment plan"
@@ -1066,6 +1141,9 @@ data class ExpensesUiState(
     val paymentMethods: List<PaymentMethod> = emptyList(),
     val variableBillRules: List<RecurringTransaction> = emptyList(),
     val sinkingFunds: List<SinkingFund> = emptyList(),
+    val keywordStats: List<CategoryKeywordStat> = emptyList(),
+    val usageSummaries: List<CategoryUsageSummary> = emptyList(),
+    val autoSortCategories: Boolean = true,
     val totalAmount: Double = 0.0,
     val averageAmount: Double = 0.0,
     val isLoading: Boolean = false,
@@ -1086,10 +1164,14 @@ class ExpensesViewModel(private val repository: MoneyRepository) : ViewModel() {
 
     init {
         val (safeYear, safeMonth) = initialClampedYearMonth()
+        val cachedSmart = repository.getCachedSmartCategoryData()
         _uiState.update {
             it.copy(
                 selectedYear = safeYear,
                 selectedMonth = safeMonth,
+                keywordStats = cachedSmart.keywordStats,
+                usageSummaries = cachedSmart.usageSummaries,
+                autoSortCategories = cachedSmart.autoSortCategories,
                 pendingOfflineCount = repository.pendingOfflineCountFlow.value
             )
         }
@@ -1122,9 +1204,22 @@ class ExpensesViewModel(private val repository: MoneyRepository) : ViewModel() {
                     val pmDef = async { repository.getPaymentMethods() }
                     val recDef = async { runCatching { repository.getRecurring() }.getOrDefault(emptyList()) }
                     val sfDef = async { runCatching { repository.getSinkingFundsSafe().first }.getOrDefault(emptyList()) }
-                    Tuple7(allExpDef.await(), allIncDef.await(), walDef.await(), catDef.await(), pmDef.await(), recDef.await(), sfDef.await())
+                    val smartDef = async {
+                        runCatching { repository.getSmartCategoryData() }
+                            .getOrElse { repository.getCachedSmartCategoryData() }
+                    }
+                    Tuple8(
+                        allExpDef.await(),
+                        allIncDef.await(),
+                        walDef.await(),
+                        catDef.await(),
+                        pmDef.await(),
+                        recDef.await(),
+                        sfDef.await(),
+                        smartDef.await()
+                    )
                 }
-            }.onSuccess { (allExpenses, allIncome, wallets, categories, pms, recurring, sinkingFunds) ->
+            }.onSuccess { (allExpenses, allIncome, wallets, categories, pms, recurring, sinkingFunds, smartData) ->
                 val ym = YearMonth.of(state.selectedYear, state.selectedMonth.coerceIn(1, 12))
                 val monthStart = ym.atDay(1).format(FinanceMath.ISO_DATE)
                 val monthEnd = ym.atEndOfMonth().format(FinanceMath.ISO_DATE)
@@ -1148,6 +1243,9 @@ class ExpensesViewModel(private val repository: MoneyRepository) : ViewModel() {
                             paymentMethods = pms,
                             variableBillRules = variableBills,
                             sinkingFunds = sinkingFunds,
+                            keywordStats = smartData.keywordStats,
+                            usageSummaries = smartData.usageSummaries,
+                            autoSortCategories = smartData.autoSortCategories,
                             isLoading = false,
                             error = null
                         )
@@ -1233,8 +1331,12 @@ class ExpensesViewModel(private val repository: MoneyRepository) : ViewModel() {
                     sinkingFundId = sinkingFundId
                 )
             }.onSuccess { result ->
+                runCatching { repository.recordCategoryKeywordUsage(description, categoryId) }
+                val updatedSmart = repository.getCachedSmartCategoryData()
                 _uiState.update {
                     it.copy(
+                        keywordStats = updatedSmart.keywordStats,
+                        usageSummaries = updatedSmart.usageSummaries,
                         isLoading = false,
                         message = when {
                             result.queuedOffline -> "Saved offline — will sync automatically"
@@ -1665,6 +1767,9 @@ data class CalendarUiState(
     val categories: List<Category> = emptyList(),
     val paymentMethods: List<PaymentMethod> = emptyList(),
     val sinkingFunds: List<SinkingFund> = emptyList(),
+    val keywordStats: List<CategoryKeywordStat> = emptyList(),
+    val usageSummaries: List<CategoryUsageSummary> = emptyList(),
+    val autoSortCategories: Boolean = true,
     val isLoading: Boolean = false,
     val error: String? = null,
     val message: String? = null
@@ -1677,7 +1782,16 @@ class CalendarViewModel(private val repository: MoneyRepository) : ViewModel() {
 
     init {
         val (safeYear, safeMonth) = initialClampedYearMonth()
-        _uiState.update { it.copy(selectedYear = safeYear, selectedMonth = safeMonth) }
+        val cachedSmart = repository.getCachedSmartCategoryData()
+        _uiState.update {
+            it.copy(
+                selectedYear = safeYear,
+                selectedMonth = safeMonth,
+                keywordStats = cachedSmart.keywordStats,
+                usageSummaries = cachedSmart.usageSummaries,
+                autoSortCategories = cachedSmart.autoSortCategories
+            )
+        }
 
         viewModelScope.launch {
             repository.dataVersion.collect {
@@ -1701,17 +1815,22 @@ class CalendarViewModel(private val repository: MoneyRepository) : ViewModel() {
                     val catDef = async { repository.getCategories() }
                     val pmDef = async { repository.getPaymentMethods() }
                     val sfDef = async { repository.getSinkingFundsSafe().first }
-                    Tuple7(
+                    val smartDef = async {
+                        runCatching { repository.getSmartCategoryData() }
+                            .getOrElse { repository.getCachedSmartCategoryData() }
+                    }
+                    Tuple8(
                         expDef.await(),
                         incDef.await(),
                         recDef.await(),
                         walDef.await(),
                         catDef.await(),
                         pmDef.await(),
-                        sfDef.await()
+                        sfDef.await(),
+                        smartDef.await()
                     )
                 }
-            }.onSuccess { (expenses, income, recurring, wallets, categories, pms, sinkingFunds) ->
+            }.onSuccess { (expenses, income, recurring, wallets, categories, pms, sinkingFunds, smartData) ->
                 _uiState.update { current ->
                     recomputeCalendar(
                         current.copy(
@@ -1722,6 +1841,9 @@ class CalendarViewModel(private val repository: MoneyRepository) : ViewModel() {
                             categories = categories,
                             paymentMethods = pms,
                             sinkingFunds = sinkingFunds,
+                            keywordStats = smartData.keywordStats,
+                            usageSummaries = smartData.usageSummaries,
+                            autoSortCategories = smartData.autoSortCategories,
                             isLoading = false,
                             error = null
                         )
@@ -1769,6 +1891,44 @@ class CalendarViewModel(private val repository: MoneyRepository) : ViewModel() {
         }
     }
 
+    fun markRecurringPaid(
+        rule: RecurringTransaction,
+        paidDate: String = LocalDate.now().format(FinanceMath.ISO_DATE),
+        amount: Double = rule.amount,
+        paymentMethodId: String? = rule.paymentMethodId,
+        occurrenceDate: String? = null,
+        budgetAllocation: String = FinanceMath.INCOME_ALLOC_BUDGET,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            runCatching {
+                repository.markRecurringPaid(
+                    rule = rule,
+                    paidDate = paidDate,
+                    amount = amount,
+                    paymentMethodId = paymentMethodId,
+                    occurrenceDate = occurrenceDate,
+                    budgetAllocation = budgetAllocation
+                )
+            }.onSuccess { inserted ->
+                val label = rule.description?.takeIf { it.isNotBlank() } ?: rule.categories?.name ?: "recurring item"
+                _uiState.update {
+                    it.copy(
+                        message = if (inserted) {
+                            "Marked $label paid"
+                        } else {
+                            "This occurrence was already recorded"
+                        }
+                    )
+                }
+                onComplete(true)
+            }.onFailure { err ->
+                _uiState.update { it.copy(error = err.message ?: "Failed to mark recurring paid") }
+                onComplete(false)
+            }
+        }
+    }
+
     fun addExpense(
         walletId: String,
         categoryId: String?,
@@ -1799,8 +1959,12 @@ class CalendarViewModel(private val repository: MoneyRepository) : ViewModel() {
                     sinkingFundId = sinkingFundId
                 )
             }.onSuccess { result ->
+                runCatching { repository.recordCategoryKeywordUsage(description, categoryId) }
+                val updatedSmart = repository.getCachedSmartCategoryData()
                 _uiState.update {
                     it.copy(
+                        keywordStats = updatedSmart.keywordStats,
+                        usageSummaries = updatedSmart.usageSummaries,
                         message = if (result.queuedOffline) {
                             "Saved offline — will sync automatically"
                         } else {
@@ -2079,6 +2243,44 @@ class RecurringViewModel(private val repository: MoneyRepository) : ViewModel() 
         }
     }
 
+    fun markRecurringPaid(
+        rule: RecurringTransaction,
+        paidDate: String = LocalDate.now().format(FinanceMath.ISO_DATE),
+        amount: Double = rule.amount,
+        paymentMethodId: String? = rule.paymentMethodId,
+        occurrenceDate: String? = null,
+        budgetAllocation: String = FinanceMath.INCOME_ALLOC_BUDGET,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            runCatching {
+                repository.markRecurringPaid(
+                    rule = rule,
+                    paidDate = paidDate,
+                    amount = amount,
+                    paymentMethodId = paymentMethodId,
+                    occurrenceDate = occurrenceDate,
+                    budgetAllocation = budgetAllocation
+                )
+            }.onSuccess { inserted ->
+                val label = rule.description?.takeIf { it.isNotBlank() } ?: rule.categories?.name ?: "recurring rule"
+                _uiState.update {
+                    it.copy(
+                        message = if (inserted) {
+                            "Marked $label paid"
+                        } else {
+                            "This occurrence was already recorded"
+                        }
+                    )
+                }
+                onComplete(true)
+            }.onFailure { err ->
+                _uiState.update { it.copy(error = err.message ?: "Failed to mark recurring paid") }
+                onComplete(false)
+            }
+        }
+    }
+
     fun deleteRecurring(id: String) {
         viewModelScope.launch {
             runCatching { repository.deleteRecurring(id) }
@@ -2110,6 +2312,8 @@ data class SettingsUiState(
     val aiExportRecordCount: Int = 0,
     val pendingOfflineCount: Int = 0,
     val billReminderSettings: BillReminderSettings = BillReminderSettings(),
+    val budgetSettings: BudgetSettings = BudgetSettings(),
+    val autoSortCategories: Boolean = true,
     val isExporting: Boolean = false,
     val isSyncingOffline: Boolean = false,
     val isLoading: Boolean = false,
@@ -2124,7 +2328,8 @@ class SettingsViewModel(private val repository: MoneyRepository) : ViewModel() {
         SettingsUiState(
             userEmail = repository.sessionStore.getSession()?.user?.email,
             pendingOfflineCount = repository.pendingOfflineCountFlow.value,
-            billReminderSettings = repository.billReminderSettingsFlow.value
+            billReminderSettings = repository.billReminderSettingsFlow.value,
+            autoSortCategories = repository.getCachedSmartCategoryData().autoSortCategories
         )
     )
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
@@ -2361,6 +2566,8 @@ class SettingsViewModel(private val repository: MoneyRepository) : ViewModel() {
                     it.copy(
                         categories = bundle.categories,
                         paymentMethods = bundle.paymentMethods,
+                        budgetSettings = bundle.budgetSettings,
+                        autoSortCategories = bundle.budgetSettings.autoSortCategories,
                         aiExportPeriodLabel = periodLabel,
                         aiExportMarkdown = markdown,
                         aiExportSectionCount = counts.first,
@@ -2699,6 +2906,239 @@ class SettingsViewModel(private val repository: MoneyRepository) : ViewModel() {
         }
     }
 
+    fun saveAutoSortCategories(enabled: Boolean) {
+        val currentSettings = _uiState.value.budgetSettings
+        _uiState.update {
+            it.copy(
+                autoSortCategories = enabled,
+                budgetSettings = currentSettings.copy(autoSortCategories = enabled)
+            )
+        }
+        viewModelScope.launch {
+            runCatching {
+                val base = cachedExportBundle?.budgetSettings ?: currentSettings
+                repository.saveBudgetSettings(
+                    emergencyMode = base.emergencyMode,
+                    emergencyValue = base.emergencyValue,
+                    emergencyCurrentBalance = base.emergencyCurrentBalance,
+                    emergencyTarget = base.emergencyTarget,
+                    defaultSpilloverWantsPct = base.defaultSpilloverWantsPct,
+                    groceryBudget = base.groceryBudget,
+                    utilitiesBudget = base.utilitiesBudget,
+                    autoSortCategories = enabled
+                )
+            }.onSuccess { saved ->
+                _uiState.update {
+                    it.copy(
+                        budgetSettings = saved,
+                        autoSortCategories = saved.autoSortCategories,
+                        message = if (saved.autoSortCategories) "Auto-sort categories enabled" else "Auto-sort categories disabled"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        autoSortCategories = currentSettings.autoSortCategories,
+                        budgetSettings = currentSettings,
+                        error = err.message ?: "Failed to save category preference"
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearMessage() {
+        _uiState.update { it.copy(message = null, error = null) }
+    }
+}
+
+// =====================================================================
+// 7b. DebtsViewModel
+// =====================================================================
+
+data class DebtsUiState(
+    val debts: List<Debt> = emptyList(),
+    val paymentsByDebt: Map<String, List<DebtPayment>> = emptyMap(),
+    val wallets: List<Wallet> = emptyList(),
+    val sinkingFunds: List<SinkingFund> = emptyList(),
+    val schemaMissing: Boolean = false,
+    val isLoading: Boolean = false,
+    val error: String? = null,
+    val message: String? = null
+)
+
+class DebtsViewModel(private val repository: MoneyRepository) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(DebtsUiState())
+    val uiState: StateFlow<DebtsUiState> = _uiState.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            repository.dataVersion.collect {
+                if (repository.sessionStore.getSession() != null) {
+                    refresh()
+                }
+            }
+        }
+    }
+
+    fun refresh() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, error = null) }
+            runCatching {
+                coroutineScope {
+                    val debtsDef = async { repository.getDebtsSafe() }
+                    val paymentsDef = async { repository.getDebtPaymentsSafe() }
+                    val walDef = async { repository.getWallets() }
+                    val sfDef = async { runCatching { repository.getSinkingFundsSafe().first }.getOrDefault(emptyList()) }
+                    Tuple4(debtsDef.await(), paymentsDef.await(), walDef.await(), sfDef.await())
+                }
+            }.onSuccess { (debtsRes, paymentsRes, wallets, sinkingFunds) ->
+                val (debts, debtsMissing) = debtsRes
+                val (payments, paymentsMissing) = paymentsRes
+                val groupedPayments = payments
+                    .sortedWith(
+                        compareByDescending<DebtPayment> { it.paidDate }
+                            .thenByDescending { it.createdAt.orEmpty() }
+                    )
+                    .groupBy { it.debtId }
+                _uiState.update {
+                    it.copy(
+                        debts = debts,
+                        paymentsByDebt = groupedPayments,
+                        wallets = wallets,
+                        sinkingFunds = sinkingFunds,
+                        schemaMissing = debtsMissing || paymentsMissing,
+                        isLoading = false,
+                        error = null
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isLoading = false, error = err.message ?: "Failed to load debts") }
+            }
+        }
+    }
+
+    fun addDebt(
+        borrowerName: String,
+        amount: Double,
+        description: String? = null,
+        lentDate: String = LocalDate.now().format(FinanceMath.ISO_DATE),
+        dueDate: String? = null,
+        defaultTrackAsIncome: Boolean = false,
+        defaultIncomeAllocation: String = FinanceMath.INCOME_ALLOC_EXCLUDE,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, error = null) }
+            runCatching {
+                repository.addDebt(
+                    borrowerName = borrowerName,
+                    amount = amount,
+                    description = description,
+                    lentDate = lentDate,
+                    dueDate = dueDate,
+                    defaultTrackAsIncome = defaultTrackAsIncome,
+                    defaultIncomeAllocation = defaultIncomeAllocation
+                )
+            }.onSuccess {
+                _uiState.update { it.copy(isLoading = false, message = "IOU added") }
+                onComplete(true)
+            }.onFailure { err ->
+                _uiState.update { it.copy(isLoading = false, error = err.message ?: "Failed to add IOU") }
+                onComplete(false)
+            }
+        }
+    }
+
+    fun updateDebt(
+        id: String,
+        borrowerName: String,
+        amount: Double,
+        description: String? = null,
+        lentDate: String,
+        dueDate: String? = null,
+        defaultTrackAsIncome: Boolean = false,
+        defaultIncomeAllocation: String = FinanceMath.INCOME_ALLOC_EXCLUDE,
+        paidAmount: Double? = null,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, error = null) }
+            runCatching {
+                repository.updateDebt(
+                    id = id,
+                    borrowerName = borrowerName,
+                    amount = amount,
+                    description = description,
+                    lentDate = lentDate,
+                    dueDate = dueDate,
+                    defaultTrackAsIncome = defaultTrackAsIncome,
+                    defaultIncomeAllocation = defaultIncomeAllocation,
+                    paidAmount = paidAmount
+                )
+            }.onSuccess {
+                _uiState.update { it.copy(isLoading = false, message = "IOU updated") }
+                onComplete(true)
+            }.onFailure { err ->
+                _uiState.update { it.copy(isLoading = false, error = err.message ?: "Failed to update IOU") }
+                onComplete(false)
+            }
+        }
+    }
+
+    fun deleteDebt(id: String) {
+        viewModelScope.launch {
+            runCatching { repository.deleteDebt(id) }
+                .onSuccess { _uiState.update { it.copy(message = "IOU deleted") } }
+                .onFailure { err -> _uiState.update { it.copy(error = err.message ?: "Failed to delete IOU") } }
+        }
+    }
+
+    fun recordDebtPayment(
+        debt: Debt,
+        amount: Double,
+        paidDate: String = LocalDate.now().format(FinanceMath.ISO_DATE),
+        trackAsIncome: Boolean = debt.defaultTrackAsIncome,
+        incomeAllocation: String? = debt.defaultIncomeAllocation,
+        walletId: String? = null,
+        sinkingFundId: String? = null,
+        allocationSplits: IncomeAllocationSplits? = null,
+        note: String? = null,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, error = null) }
+            runCatching {
+                repository.recordDebtPayment(
+                    debt = debt,
+                    amount = amount,
+                    paidDate = paidDate,
+                    trackAsIncome = trackAsIncome,
+                    incomeAllocation = incomeAllocation,
+                    walletId = walletId,
+                    sinkingFundId = sinkingFundId,
+                    allocationSplits = allocationSplits,
+                    note = note
+                )
+            }.onSuccess {
+                _uiState.update { it.copy(isLoading = false, message = "Payment recorded") }
+                onComplete(true)
+            }.onFailure { err ->
+                _uiState.update { it.copy(isLoading = false, error = err.message ?: "Failed to record payment") }
+                onComplete(false)
+            }
+        }
+    }
+
+    fun deleteDebtPayment(payment: DebtPayment) {
+        viewModelScope.launch {
+            runCatching { repository.deleteDebtPayment(payment) }
+                .onSuccess { _uiState.update { it.copy(message = "Payment removed") } }
+                .onFailure { err -> _uiState.update { it.copy(error = err.message ?: "Failed to remove payment") } }
+        }
+    }
+
     fun clearMessage() {
         _uiState.update { it.copy(message = null, error = null) }
     }
@@ -2709,7 +3149,7 @@ class SettingsViewModel(private val repository: MoneyRepository) : ViewModel() {
 // =====================================================================
 
 data class QuickLogUiState(
-    val type: String = "expense", // "expense" | "income"
+    val type: String = "expense", // "expense" | "income" | "debt"
     val expression: String = "",
     val evaluatedAmount: Double? = null,
     val description: String = "",
@@ -2723,6 +3163,18 @@ data class QuickLogUiState(
     val sinkingFundId: String = "",
     val isInstallment: Boolean = false,
     val installmentMonths: Int = 3,
+    val borrowerName: String = "",
+    val dueDateStr: String = "",
+    val trackAsIncome: Boolean = false,
+    val debtIncomeAllocation: String = FinanceMath.INCOME_ALLOC_EXCLUDE,
+    val debtSinkingFundId: String = "",
+    val keywordStats: List<CategoryKeywordStat> = emptyList(),
+    val usageSummaries: List<CategoryUsageSummary> = emptyList(),
+    val autoSortCategories: Boolean = true,
+    val orderedCategories: List<Category> = emptyList(),
+    val suggestedCategoryId: String? = null,
+    val suggestionReason: String? = null,
+    val categoryManuallyPicked: Boolean = false,
     val wallets: List<Wallet> = emptyList(),
     val categories: List<Category> = emptyList(),
     val paymentMethods: List<PaymentMethod> = emptyList(),
@@ -2742,14 +3194,60 @@ class QuickLogViewModel(private val repository: MoneyRepository) : ViewModel() {
     )
     val uiState: StateFlow<QuickLogUiState> = _uiState.asStateFlow()
 
+    private fun normalizeType(raw: String): String = when {
+        raw.equals("income", ignoreCase = true) -> "income"
+        raw.equals("debt", ignoreCase = true) -> "debt"
+        else -> "expense"
+    }
+
+    private fun applySmartRanking(state: QuickLogUiState): QuickLogUiState {
+        if (state.categories.isEmpty()) {
+            return state.copy(
+                orderedCategories = emptyList(),
+                suggestedCategoryId = null,
+                suggestionReason = null
+            )
+        }
+        val ranked = SmartCategoryEngine.rankCategories(
+            categories = state.categories,
+            description = state.description,
+            usageSummaries = state.usageSummaries,
+            keywordStats = state.keywordStats,
+            autoSortEnabled = state.autoSortCategories
+        )
+        val nextCatId = when {
+            state.type == "expense" && !state.categoryManuallyPicked && ranked.suggestedCategoryId != null ->
+                ranked.suggestedCategoryId
+            state.selectedCategoryId.isBlank() || state.categories.none { it.id == state.selectedCategoryId } ->
+                ranked.orderedCategories.firstOrNull()?.id.orEmpty()
+            else -> state.selectedCategoryId
+        }
+        return state.copy(
+            orderedCategories = ranked.orderedCategories,
+            suggestedCategoryId = ranked.suggestedCategoryId,
+            suggestionReason = ranked.reason,
+            selectedCategoryId = nextCatId
+        )
+    }
+
     fun initialize(initialType: String = "expense") {
-        val normalizedType = if (initialType.equals("income", ignoreCase = true)) "income" else "expense"
+        val normalizedType = normalizeType(initialType)
         val isSignedIn = repository.sessionStore.getSession() != null
+        val cachedSmart = repository.getCachedSmartCategoryData()
         _uiState.update {
             it.copy(
                 type = normalizedType,
                 isAuthenticated = isSignedIn,
                 dateStr = LocalDate.now().format(FinanceMath.ISO_DATE),
+                borrowerName = "",
+                dueDateStr = "",
+                trackAsIncome = false,
+                debtIncomeAllocation = FinanceMath.INCOME_ALLOC_EXCLUDE,
+                debtSinkingFundId = "",
+                categoryManuallyPicked = false,
+                keywordStats = cachedSmart.keywordStats,
+                usageSummaries = cachedSmart.usageSummaries,
+                autoSortCategories = cachedSmart.autoSortCategories,
                 savedSuccess = false,
                 queuedOffline = false,
                 error = null
@@ -2765,24 +3263,33 @@ class QuickLogViewModel(private val repository: MoneyRepository) : ViewModel() {
                     val catDef = async { repository.getCategories() }
                     val pmDef = async { repository.getPaymentMethods() }
                     val sfDef = async { repository.getSinkingFundsSafe().first }
-                    Tuple4(walDef.await(), catDef.await(), pmDef.await(), sfDef.await())
+                    val smartDef = async {
+                        runCatching { repository.getSmartCategoryData() }
+                            .getOrElse { repository.getCachedSmartCategoryData() }
+                    }
+                    Tuple5(walDef.await(), catDef.await(), pmDef.await(), sfDef.await(), smartDef.await())
                 }
-            }.onSuccess { (wallets, categories, pms, sinkingFunds) ->
+            }.onSuccess { (wallets, categories, pms, sinkingFunds, smartData) ->
                 val chosenWallet = wallets.minByOrNull { it.sortOrder }?.id.orEmpty()
-                val firstCat = categories.firstOrNull()
                 val activeFunds = sinkingFunds.filter { it.isActive }
-                _uiState.update {
-                    it.copy(
-                        wallets = wallets,
-                        categories = categories,
-                        paymentMethods = pms,
-                        sinkingFunds = activeFunds,
-                        sinkingFundId = it.sinkingFundId.ifBlank { activeFunds.firstOrNull()?.id.orEmpty() },
-                        selectedWalletId = chosenWallet,
-                        selectedCategoryId = firstCat?.id.orEmpty(),
-                        selectedPaymentMethodId = pms.firstOrNull()?.id.orEmpty(),
-                        expenseClass = FinanceMath.EXPENSE_CLASS_NON_ESSENTIAL,
-                        isLoading = false
+                _uiState.update { current ->
+                    val defaultFund = activeFunds.firstOrNull()?.id.orEmpty()
+                    applySmartRanking(
+                        current.copy(
+                            wallets = wallets,
+                            categories = categories,
+                            paymentMethods = pms,
+                            sinkingFunds = activeFunds,
+                            sinkingFundId = current.sinkingFundId.ifBlank { defaultFund },
+                            debtSinkingFundId = current.debtSinkingFundId.ifBlank { defaultFund },
+                            selectedWalletId = chosenWallet,
+                            selectedPaymentMethodId = pms.firstOrNull()?.id.orEmpty(),
+                            expenseClass = FinanceMath.EXPENSE_CLASS_NON_ESSENTIAL,
+                            keywordStats = smartData.keywordStats,
+                            usageSummaries = smartData.usageSummaries,
+                            autoSortCategories = smartData.autoSortCategories,
+                            isLoading = false
+                        )
                     )
                 }
             }.onFailure { err ->
@@ -2792,8 +3299,8 @@ class QuickLogViewModel(private val repository: MoneyRepository) : ViewModel() {
     }
 
     fun setType(type: String) {
-        val normalized = if (type.equals("income", ignoreCase = true)) "income" else "expense"
-        _uiState.update { it.copy(type = normalized, error = null) }
+        val normalized = normalizeType(type)
+        _uiState.update { applySmartRanking(it.copy(type = normalized, error = null)) }
     }
 
     fun setExpression(expr: String) {
@@ -2830,7 +3337,7 @@ class QuickLogViewModel(private val repository: MoneyRepository) : ViewModel() {
     }
 
     fun setDescription(desc: String) {
-        _uiState.update { it.copy(description = desc) }
+        _uiState.update { applySmartRanking(it.copy(description = desc)) }
     }
 
     fun setDate(dateStr: String) {
@@ -2841,9 +3348,48 @@ class QuickLogViewModel(private val repository: MoneyRepository) : ViewModel() {
         _uiState.update { state ->
             state.copy(
                 selectedCategoryId = categoryId,
+                categoryManuallyPicked = true,
                 expenseClass = FinanceMath.EXPENSE_CLASS_NON_ESSENTIAL
             )
         }
+    }
+
+    fun setBorrowerName(name: String) {
+        _uiState.update { it.copy(borrowerName = name, error = null) }
+    }
+
+    fun setDueDate(dueDate: String) {
+        _uiState.update { it.copy(dueDateStr = dueDate, error = null) }
+    }
+
+    fun setTrackAsIncome(enabled: Boolean) {
+        _uiState.update { state ->
+            val nextAlloc = if (enabled && state.debtIncomeAllocation == FinanceMath.INCOME_ALLOC_EXCLUDE) {
+                FinanceMath.INCOME_ALLOC_WANTS
+            } else if (!enabled) {
+                FinanceMath.INCOME_ALLOC_EXCLUDE
+            } else {
+                state.debtIncomeAllocation
+            }
+            state.copy(trackAsIncome = enabled, debtIncomeAllocation = nextAlloc, error = null)
+        }
+    }
+
+    fun setDebtIncomeAllocation(alloc: String) {
+        val normalized = alloc.trim().lowercase().takeIf { it in FinanceMath.INCOME_ALLOCATIONS }
+            ?: FinanceMath.INCOME_ALLOC_EXCLUDE
+        _uiState.update { state ->
+            val resolvedFund = if (normalized == FinanceMath.INCOME_ALLOC_SINKING) {
+                state.debtSinkingFundId.ifBlank { state.sinkingFunds.firstOrNull()?.id.orEmpty() }
+            } else {
+                state.debtSinkingFundId
+            }
+            state.copy(debtIncomeAllocation = normalized, debtSinkingFundId = resolvedFund, error = null)
+        }
+    }
+
+    fun setDebtSinkingFundId(id: String) {
+        _uiState.update { it.copy(debtSinkingFundId = id, error = null) }
     }
 
     fun setExpenseClass(expenseClass: String) {
@@ -2889,8 +3435,57 @@ class QuickLogViewModel(private val repository: MoneyRepository) : ViewModel() {
         }
     }
 
+    fun saveDebt(onSaved: () -> Unit = {}) {
+        val state = _uiState.value
+        val amount = state.evaluatedAmount ?: FinanceMath.evaluateCalcExpression(state.expression)
+        if (amount == null || amount <= 0.0) {
+            _uiState.update { it.copy(error = "Enter a valid amount greater than 0") }
+            return
+        }
+        val borrower = state.borrowerName.trim()
+        if (borrower.isEmpty()) {
+            _uiState.update { it.copy(error = "Enter who owes you") }
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSaving = true, queuedOffline = false, error = null) }
+            runCatching {
+                repository.addDebt(
+                    borrowerName = borrower,
+                    amount = amount,
+                    description = state.description,
+                    lentDate = state.dateStr,
+                    dueDate = state.dueDateStr.takeIf { it.isNotBlank() },
+                    defaultTrackAsIncome = state.trackAsIncome,
+                    defaultIncomeAllocation = if (state.trackAsIncome) {
+                        state.debtIncomeAllocation
+                    } else {
+                        FinanceMath.INCOME_ALLOC_EXCLUDE
+                    }
+                )
+            }.onSuccess {
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        savedSuccess = true,
+                        queuedOffline = false,
+                        error = null
+                    )
+                }
+                onSaved()
+            }.onFailure { err ->
+                _uiState.update { it.copy(isSaving = false, error = err.message ?: "Failed to save IOU") }
+            }
+        }
+    }
+
     fun submit(onSaved: () -> Unit = {}) {
         val state = _uiState.value
+        if (state.type == "debt") {
+            saveDebt(onSaved)
+            return
+        }
         val amount = state.evaluatedAmount ?: FinanceMath.evaluateCalcExpression(state.expression)
         if (amount == null || amount <= 0.0) {
             _uiState.update { it.copy(error = "Enter a valid amount greater than 0") }
@@ -2933,7 +3528,7 @@ class QuickLogViewModel(private val repository: MoneyRepository) : ViewModel() {
                         allocationSplits = splits
                     ).queuedOffline
                 } else {
-                    repository.addExpense(
+                    val queued = repository.addExpense(
                         walletId = state.selectedWalletId,
                         categoryId = state.selectedCategoryId.takeIf { it.isNotBlank() },
                         paymentMethodId = state.selectedPaymentMethodId.takeIf { it.isNotBlank() },
@@ -2944,6 +3539,13 @@ class QuickLogViewModel(private val repository: MoneyRepository) : ViewModel() {
                         expenseClass = FinanceMath.EXPENSE_CLASS_NON_ESSENTIAL,
                         useEmergencyFund = state.useEmergencyFund
                     ).queuedOffline
+                    runCatching {
+                        repository.recordCategoryKeywordUsage(
+                            state.description,
+                            state.selectedCategoryId.takeIf { it.isNotBlank() }
+                        )
+                    }
+                    queued
                 }
             }.onSuccess { wasQueuedOffline ->
                 _uiState.update {
@@ -2966,3 +3568,4 @@ private data class Tuple4<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 private data class Tuple5<A, B, C, D, E>(val a: A, val b: B, val c: C, val d: D, val e: E)
 private data class Tuple6<A, B, C, D, E, F>(val a: A, val b: B, val c: C, val d: D, val e: E, val f: F)
 private data class Tuple7<A, B, C, D, E, F, G>(val a: A, val b: B, val c: C, val d: D, val e: E, val f: F, val g: G)
+private data class Tuple8<A, B, C, D, E, F, G, H>(val a: A, val b: B, val c: C, val d: D, val e: E, val f: F, val g: G, val h: H)

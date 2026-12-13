@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material.icons.rounded.Handshake
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lock
@@ -141,6 +142,7 @@ fun DashboardScreen(
     viewModel: DashboardViewModel,
     onNavigateToRecurring: () -> Unit,
     onNavigateToExpenses: () -> Unit,
+    onNavigateToDebts: () -> Unit = {},
     onSnackbar: (String) -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -723,6 +725,86 @@ fun DashboardScreen(
                 }
             }
 
+            // Debts Shortcut Card (Owed to Me)
+            item(key = "debts_shortcut") {
+                ObsidianSurfaceCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(role = Role.Button, onClick = onNavigateToDebts),
+                    cornerRadius = 16.dp,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(ObsidianColors.Warning.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Handshake,
+                                    contentDescription = null,
+                                    tint = ObsidianColors.Warning,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "Owed to Me (Debts)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = ObsidianColors.TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (state.activeDebtsCount > 0) {
+                                        "${state.activeDebtsCount} open IOU${if (state.activeDebtsCount == 1) "" else "s"}"
+                                    } else {
+                                        "No active IOUs"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ObsidianColors.TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = FinanceMath.formatPhpCurrency(
+                                    amount = state.activeDebtsTotalOwed,
+                                    compact = state.activeDebtsTotalOwed >= 1_000_000.0,
+                                    masked = state.isPrivacyMode
+                                ),
+                                style = MonoStyle.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold),
+                                color = if (state.activeDebtsCount > 0) ObsidianColors.Warning else ObsidianColors.EmeraldBright,
+                                maxLines = 1
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = "Open Debts",
+                                tint = ObsidianColors.TextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
             // Recent Transactions Card (up to 5 items)
             item(key = "recent_tx") {
                 ObsidianSurfaceCard(
@@ -953,6 +1035,9 @@ fun DashboardScreen(
             variableBillRules = budgetPlan?.variableBills?.map { it.rule }.orEmpty(),
             sinkingFunds = state.sinkingFunds,
             utilitiesBudgetActive = budgetPlan?.utilitiesBudgetActive == true,
+            keywordStats = state.keywordStats,
+            usageSummaries = state.usageSummaries,
+            autoSortCategories = state.autoSortCategories,
             defaultDate = null,
             onDismiss = { quickAddType = null },
             onSave = { walletId, categoryId, paymentMethodId, amount, description, expenseDate, installmentMonths, expenseClass, variableBillId, useEmergencyFund, sinkingFundId ->

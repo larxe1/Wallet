@@ -34,6 +34,10 @@ function normalizeBudgetSettings(raw, userId) {
   merged.utilities_budget = Number.isFinite(rawUtilities)
     ? Math.max(0, rawUtilities)
     : DEFAULT_BUDGET_SETTINGS.utilities_budget;
+  merged.auto_sort_categories =
+    raw?.auto_sort_categories !== undefined && raw?.auto_sort_categories !== null
+      ? Boolean(raw.auto_sort_categories)
+      : DEFAULT_BUDGET_SETTINGS.auto_sort_categories;
   return merged;
 }
 
@@ -202,6 +206,13 @@ export const useBudgetPlan = (month, year) => {
         ? Math.max(0, rawUtilities)
         : DEFAULT_BUDGET_SETTINGS.utilities_budget;
 
+      const autoSortCategories =
+        updates.auto_sort_categories !== undefined && updates.auto_sort_categories !== null
+          ? Boolean(updates.auto_sort_categories)
+          : Boolean(
+              budgetSettings.auto_sort_categories ?? DEFAULT_BUDGET_SETTINGS.auto_sort_categories,
+            );
+
       const payload = {
         user_id: user.id,
         emergency_mode: updates.emergency_mode ?? budgetSettings.emergency_mode ?? 'percent',
@@ -215,6 +226,7 @@ export const useBudgetPlan = (month, year) => {
         ),
         grocery_budget: groceryBudget,
         utilities_budget: utilitiesBudget,
+        auto_sort_categories: autoSortCategories,
         updated_at: new Date().toISOString(),
       };
 
@@ -225,41 +237,70 @@ export const useBudgetPlan = (month, year) => {
         .single();
 
       if (err && isSchemaMissingError(err)) {
-        const { utilities_budget: _ub, ...v23Payload } = payload;
-        const retryV23 = await supabase
+        const { auto_sort_categories: _asc, ...v27Payload } = payload;
+        const retryV27 = await supabase
           .from('budget_settings')
-          .upsert([v23Payload], { onConflict: 'user_id' })
+          .upsert([v27Payload], { onConflict: 'user_id' })
           .select('*')
           .single();
-        if (!retryV23.error) {
+        if (!retryV27.error) {
           const normalized = normalizeBudgetSettings(
-            { ...retryV23.data, utilities_budget: utilitiesBudget },
+            { ...retryV27.data, auto_sort_categories: autoSortCategories },
             user.id,
           );
           setBudgetSettings(normalized);
           return { data: normalized, error: null };
         }
 
-        if (isSchemaMissingError(retryV23.error)) {
-          const { grocery_budget: _gb, ...legacyPayload } = v23Payload;
-          const retryLegacy = await supabase
+        if (isSchemaMissingError(retryV27.error)) {
+          const { utilities_budget: _ub, ...v23Payload } = v27Payload;
+          const retryV23 = await supabase
             .from('budget_settings')
-            .upsert([legacyPayload], { onConflict: 'user_id' })
+            .upsert([v23Payload], { onConflict: 'user_id' })
             .select('*')
             .single();
-          if (!retryLegacy.error) {
+          if (!retryV23.error) {
             const normalized = normalizeBudgetSettings(
-              { ...retryLegacy.data, grocery_budget: groceryBudget, utilities_budget: utilitiesBudget },
+              {
+                ...retryV23.data,
+                utilities_budget: utilitiesBudget,
+                auto_sort_categories: autoSortCategories,
+              },
               user.id,
             );
             setBudgetSettings(normalized);
             return { data: normalized, error: null };
           }
-          saved = retryLegacy.data;
-          err = retryLegacy.error;
+
+          if (isSchemaMissingError(retryV23.error)) {
+            const { grocery_budget: _gb, ...legacyPayload } = v23Payload;
+            const retryLegacy = await supabase
+              .from('budget_settings')
+              .upsert([legacyPayload], { onConflict: 'user_id' })
+              .select('*')
+              .single();
+            if (!retryLegacy.error) {
+              const normalized = normalizeBudgetSettings(
+                {
+                  ...retryLegacy.data,
+                  grocery_budget: groceryBudget,
+                  utilities_budget: utilitiesBudget,
+                  auto_sort_categories: autoSortCategories,
+                },
+                user.id,
+              );
+              setBudgetSettings(normalized);
+              return { data: normalized, error: null };
+            }
+            saved = retryLegacy.data;
+            err = retryLegacy.error;
+          } else {
+            saved = retryV23.data;
+            err = retryV23.error;
+          }
         } else {
-          saved = retryV23.data;
-          err = retryV23.error;
+          saved = retryV27.data;
+          err = retryV27.error;
         }
       }
 

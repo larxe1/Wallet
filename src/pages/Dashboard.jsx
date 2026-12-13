@@ -197,7 +197,7 @@ const Dashboard = () => {
     computePlan,
   } = useBudgetPlan(selectedMonth, selectedYear);
   const { wallets } = useWallets();
-  const { categories } = useCategories();
+  const { categories, keywordStats, usageMap, recordKeywordUsage } = useCategories();
   const { paymentMethods, updatePaymentMethod } = usePaymentMethods();
   const { showToast, confirm } = useFeedback();
 
@@ -631,6 +631,9 @@ const Dashboard = () => {
         if (res?.error) {
           showToast(res.error, 'error');
           return;
+        }
+        if (expenseData.description && expenseData.category_id) {
+          recordKeywordUsage(expenseData.description, expenseData.category_id);
         }
         showToast(
           `Added ${installment_months}-month installment plan`,
@@ -1638,6 +1641,9 @@ const Dashboard = () => {
         utilitiesBudgetActive={Boolean(
           budgetPlan?.utilitiesBudgetActive || Number(budgetSettings?.utilities_budget) > 0,
         )}
+        keywordStats={keywordStats}
+        usageMap={usageMap}
+        autoSortEnabled={budgetSettings?.auto_sort_categories !== false}
       />
 
       <IncomeForm

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useId, useMemo } from 'react';
+import React, { useState, useEffect, useId, useMemo, useRef } from 'react';
 import { format, subDays } from 'date-fns';
 import { motion, AnimatePresence } from 'motion/react';
 import { X, Calculator, Layers, ShieldCheck, Sparkles, AlertTriangle, Gauge, PiggyBank } from 'lucide-react';
@@ -11,7 +11,9 @@ import {
   resolveExpenseClass,
   resolveRecurringExpenseClass,
 } from '../utils/budgetMath';
+import { rankCategories } from '../utils/smartCategories';
 import InlineCalculator from './InlineCalculator';
+import CategoryIcon from './CategoryIcon';
 import './ExpenseForm.css';
 
 const ExpenseForm = ({
@@ -26,6 +28,9 @@ const ExpenseForm = ({
   sinkingFunds = [],
   defaultDate,
   utilitiesBudgetActive = false,
+  keywordStats = [],
+  usageMap = null,
+  autoSortEnabled = true,
 }) => {
   const uid = useId();
   const titleId = `expense-modal-title-${uid}`;
@@ -46,6 +51,7 @@ const ExpenseForm = ({
   const [walletId, setWalletId] = useState('');
   const [walletError, setWalletError] = useState('');
   const [categoryId, setCategoryId] = useState('');
+  const [categoryManuallyPicked, setCategoryManuallyPicked] = useState(false);
   const [paymentMethodId, setPaymentMethodId] = useState('');
   const [date, setDate] = useState(format(new Date(), 'yyyy-MM-dd'));
   const [expenseClass, setExpenseClass] = useState('non_essential');
@@ -57,6 +63,36 @@ const ExpenseForm = ({
   const [isInstallment, setIsInstallment] = useState(false);
   const [installmentMonths, setInstallmentMonths] = useState(2);
   const [showCalc, setShowCalc] = useState(false);
+
+  const smartConfigRef = useRef({ usageMap, keywordStats, autoSortEnabled });
+  smartConfigRef.current = { usageMap, keywordStats, autoSortEnabled };
+
+  const categoryRanking = useMemo(
+    () =>
+      rankCategories({
+        categories,
+        description,
+        usageMap,
+        keywordStats,
+        autoSortEnabled,
+      }),
+    [categories, description, usageMap, keywordStats, autoSortEnabled],
+  );
+
+  const orderedCategories =
+    categoryRanking.orderedCategories.length > 0 ? categoryRanking.orderedCategories : categories;
+
+  const quickPickCategories = useMemo(
+    () => orderedCategories.slice(0, 6),
+    [orderedCategories],
+  );
+
+  const isAutoSuggested = Boolean(
+    !expense &&
+      !categoryManuallyPicked &&
+      categoryRanking.suggestedCategoryId &&
+      categoryId === categoryRanking.suggestedCategoryId,
+  );
 
   const activeSinkingFunds = useMemo(
     () => (sinkingFunds || []).filter((f) => f && f.is_active !== false),
@@ -200,10 +236,19 @@ const ExpenseForm = ({
       const existingBillId = efFlag || sfId ? '' : expense.variable_bill_id || '';
       setVariableBillId(existingBillId);
       setVariableBillManuallySet(Boolean(existingBillId));
+      setCategoryManuallyPicked(true);
       setIsInstallment(false);
       setInstallmentMonths(2);
     } else {
-      const firstCat = categories.length > 0 ? categories[0] : null;
+      const initialRanked = rankCategories({
+        categories,
+        description: '',
+        usageMap: smartConfigRef.current.usageMap,
+        keywordStats: smartConfigRef.current.keywordStats,
+        autoSortEnabled: smartConfigRef.current.autoSortEnabled,
+      });
+      const firstCat =
+        initialRanked.orderedCategories[0] || (categories.length > 0 ? categories[0] : null);
       const initialCatId = firstCat?.id || '';
       const initialMatches = initialCatId
         ? activeVariableBills.filter(
@@ -214,6 +259,7 @@ const ExpenseForm = ({
       setDescription('');
       setWalletId(getPrimaryWalletId(wallets) || '');
       setCategoryId(initialCatId);
+      setCategoryManuallyPicked(false);
       setPaymentMethodId(paymentMethods.length > 0 ? paymentMethods[0].id : '');
       setDate(
         defaultDate
@@ -243,6 +289,34 @@ const ExpenseForm = ({
   ]);
 
   useEffect(() => {
+    if (!isOpen || expense || categoryManuallyPicked) return;
+    const nextId =
+      categoryRanking.suggestedCategoryId ||
+      orderedCategories[0]?.id ||
+      '';
+    if (nextId && nextId !== categoryId) {
+      setCategoryId(nextId);
+      if (!variableBillManuallySet && !useEmergencyFund && !useSinkingFund) {
+        const matches = activeVariableBills.filter(
+          (b) => (b.category_id ?? b.categoryId) === nextId,
+        );
+        setVariableBillId(matches.length === 1 ? matches[0].id : '');
+      }
+    }
+  }, [
+    isOpen,
+    expense,
+    categoryManuallyPicked,
+    categoryRanking.suggestedCategoryId,
+    orderedCategories,
+    categoryId,
+    variableBillManuallySet,
+    useEmergencyFund,
+    useSinkingFund,
+    activeVariableBills,
+  ]);
+
+  useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') {
@@ -253,7 +327,10 @@ const ExpenseForm = ({
     return () => document.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
 
-  const handleCategoryChange = (nextCatId) => {
+  const handleCategoryChange = (nextCatId, manual = true) => {
+    if (manual) {
+      setCategoryManuallyPicked(true);
+    }
     setCategoryId(nextCatId);
     if (!expense && !variableBillManuallySet && !useEmergencyFund && !useSinkingFund) {
       const matches = activeVariableBills.filter(
@@ -276,6 +353,7 @@ const ExpenseForm = ({
       const matched = activeVariableBills.find((b) => b.id === nextBillId);
       const billCatId = matched?.category_id ?? matched?.categoryId;
       if (billCatId) {
+        setCategoryManuallyPicked(true);
         setCategoryId(billCatId);
       }
     }
@@ -450,17 +528,66 @@ const ExpenseForm = ({
               </div>
 
               <div className="ww-field">
-                <label htmlFor={categoryFieldId}>Category</label>
+                <div className="ww-field-label-row">
+                  <label htmlFor={categoryFieldId}>Category</label>
+                  {isAutoSuggested && (
+                    <span
+                      className="ww-cat-auto-badge"
+                      title={
+                        categoryRanking.reason === 'memory'
+                          ? 'Matched from your past expenses'
+                          : 'Suggested from merchant keywords'
+                      }
+                    >
+                      <Sparkles size={11} aria-hidden="true" />
+                      <span>Auto</span>
+                    </span>
+                  )}
+                </div>
+
+                {quickPickCategories.length > 0 && (
+                  <div
+                    className="ww-cat-chips"
+                    role="group"
+                    aria-label="Quick-pick categories"
+                  >
+                    {quickPickCategories.map((c) => {
+                      const isActive = categoryId === c.id;
+                      const isSuggested =
+                        !expense && categoryRanking.suggestedCategoryId === c.id;
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          className={`ww-cat-chip ${isActive ? 'active' : ''}`}
+                          aria-pressed={isActive}
+                          onClick={() => handleCategoryChange(c.id, true)}
+                        >
+                          <CategoryIcon
+                            categoryName={c.name}
+                            storedIcon={c.icon}
+                            size={13}
+                          />
+                          <span>{c.name}</span>
+                          {isSuggested && (
+                            <span className="ww-cat-chip-auto">Auto</span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
                 <select
                   id={categoryFieldId}
                   value={categoryId}
-                  onChange={(e) => handleCategoryChange(e.target.value)}
+                  onChange={(e) => handleCategoryChange(e.target.value, true)}
                   required
                 >
                   <option value="" disabled>
                     Select Category
                   </option>
-                  {categories.map((c) => (
+                  {orderedCategories.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.name}
                     </option>

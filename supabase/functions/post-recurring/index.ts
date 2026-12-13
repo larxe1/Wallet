@@ -42,6 +42,13 @@ function isUniqueViolationError(err: { code?: string; message?: string } | null 
   return String(err.code || '') === '23505'
 }
 
+function isColumnMissingError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false
+  const code = String(err.code || '').toUpperCase()
+  const msg = String(err.message || '').toLowerCase()
+  return code === '42703' || code === 'PGRST204' || msg.includes('recurring_occurrence_date')
+}
+
 function computeDueDatesForRule(
   rule: Record<string, unknown>,
   today: { year: number; month: number; day: number; ymd: string },
@@ -164,27 +171,40 @@ Deno.serve(async (_req) => {
       if (freq === 'monthly' || freq === 'semi_annual' || freq === 'annual') {
         const dueDate = dueDates[0]
         const lastPosted = parseYmd(rule.last_posted_date)
-        const alreadyMarkedThisMonth =
-          lastPosted !== null &&
-          lastPosted.year === today.year &&
-          lastPosted.month === today.month
+        const lastPostedStr = lastPosted
+          ? formatYmd(lastPosted.year, lastPosted.month, lastPosted.day)
+          : null
 
-        if (alreadyMarkedThisMonth) {
+        if (lastPostedStr !== null && lastPostedStr >= dueDate) {
           skippedCount++
           continue
         }
 
-        // Strict deduplication by recurring_id in the target month
+        // Strict deduplication by recurring_occurrence_date OR legacy recurring_id in target month
         const table = isIncome ? 'income' : 'expenses'
         const dateCol = isIncome ? 'income_date' : 'expense_date'
-        const { data: existingRows, error: dedupErr } = await supabase
+        let { data: existingRows, error: dedupErr } = await supabase
           .from(table)
           .select('id')
           .eq('user_id', rule.user_id)
           .eq('recurring_id', rule.id)
-          .gte(dateCol, monthStart)
-          .lte(dateCol, monthEnd)
+          .or(
+            `recurring_occurrence_date.eq.${dueDate},and(recurring_occurrence_date.is.null,${dateCol}.gte.${monthStart},${dateCol}.lte.${monthEnd})`,
+          )
           .limit(1)
+
+        if (dedupErr && isColumnMissingError(dedupErr)) {
+          const legacyRes = await supabase
+            .from(table)
+            .select('id')
+            .eq('user_id', rule.user_id)
+            .eq('recurring_id', rule.id)
+            .gte(dateCol, monthStart)
+            .lte(dateCol, monthEnd)
+            .limit(1)
+          existingRows = legacyRes.data
+          dedupErr = legacyRes.error
+        }
 
         if (dedupErr) {
           console.error(`Error checking duplicates for recurring_id ${rule.id}:`, dedupErr)
@@ -193,23 +213,23 @@ Deno.serve(async (_req) => {
         }
 
         if (existingRows && existingRows.length > 0) {
-          skippedCount++
-          continue
-        }
-
-        const insertError = await insertRecurringRow(supabase, rule, dueDate, isIncome)
-        if (insertError) {
-          if (isUniqueViolationError(insertError)) {
-            skippedCount++
-            lastPostedToRecord = dueDate
-          } else {
-            console.error(`Error inserting ${table} for recurring_id ${rule.id}:`, insertError)
-            errorCount++
-            continue
-          }
-        } else {
           lastPostedToRecord = dueDate
-          postedCount++
+          skippedCount++
+        } else {
+          const insertError = await insertRecurringRow(supabase, rule, dueDate, isIncome)
+          if (insertError) {
+            if (isUniqueViolationError(insertError)) {
+              skippedCount++
+              lastPostedToRecord = dueDate
+            } else {
+              console.error(`Error inserting ${table} for recurring_id ${rule.id}:`, insertError)
+              errorCount++
+              continue
+            }
+          } else {
+            lastPostedToRecord = dueDate
+            postedCount++
+          }
         }
       } else if (freq === 'interval') {
         const table = isIncome ? 'income' : 'expenses'
@@ -217,13 +237,26 @@ Deno.serve(async (_req) => {
         const minDue = dueDates[0]
         const maxDue = dueDates[dueDates.length - 1]
 
-        const { data: existingRows, error: dedupErr } = await supabase
+        let { data: existingRows, error: dedupErr } = await supabase
           .from(table)
-          .select(dateCol)
+          .select(`${dateCol}, recurring_occurrence_date`)
           .eq('user_id', rule.user_id)
           .eq('recurring_id', rule.id)
-          .gte(dateCol, minDue)
-          .lte(dateCol, maxDue)
+          .or(
+            `and(recurring_occurrence_date.gte.${minDue},recurring_occurrence_date.lte.${maxDue}),and(recurring_occurrence_date.is.null,${dateCol}.gte.${minDue},${dateCol}.lte.${maxDue})`,
+          )
+
+        if (dedupErr && isColumnMissingError(dedupErr)) {
+          const legacyRes = await supabase
+            .from(table)
+            .select(dateCol)
+            .eq('user_id', rule.user_id)
+            .eq('recurring_id', rule.id)
+            .gte(dateCol, minDue)
+            .lte(dateCol, maxDue)
+          existingRows = legacyRes.data
+          dedupErr = legacyRes.error
+        }
 
         if (dedupErr) {
           console.error(`Error checking interval duplicates for recurring_id ${rule.id}:`, dedupErr)
@@ -232,7 +265,9 @@ Deno.serve(async (_req) => {
         }
 
         const existingDateSet = new Set(
-          (existingRows || []).map((r: Record<string, unknown>) => String(r[dateCol] || '').slice(0, 10)),
+          (existingRows || []).map((r: Record<string, unknown>) =>
+            String(r.recurring_occurrence_date || r[dateCol] || '').slice(0, 10),
+          ),
         )
 
         for (const dueDate of dueDates) {
@@ -261,14 +296,19 @@ Deno.serve(async (_req) => {
       }
 
       if (lastPostedToRecord) {
-        const { error: updateError } = await supabase
-          .from('recurring_transactions')
-          .update({ last_posted_date: lastPostedToRecord })
-          .eq('id', rule.id)
+        const existingLastPosted = rule.last_posted_date
+          ? String(rule.last_posted_date).slice(0, 10)
+          : null
+        if (!existingLastPosted || lastPostedToRecord > existingLastPosted) {
+          const { error: updateError } = await supabase
+            .from('recurring_transactions')
+            .update({ last_posted_date: lastPostedToRecord })
+            .eq('id', rule.id)
 
-        if (updateError) {
-          console.error(`Error updating last_posted_date for recurring_id ${rule.id}:`, updateError)
-          errorCount++
+          if (updateError) {
+            console.error(`Error updating last_posted_date for recurring_id ${rule.id}:`, updateError)
+            errorCount++
+          }
         }
       }
     }
@@ -304,19 +344,26 @@ async function insertRecurringRow(
   isIncome: boolean,
 ) {
   if (isIncome) {
-    const { error } = await supabase.from('income').insert({
+    const payload = {
       user_id: rule.user_id,
       wallet_id: rule.wallet_id,
       amount: rule.amount,
       description: rule.description || 'Recurring Income',
       income_date: postDateStr,
       recurring_id: rule.id,
+      recurring_occurrence_date: postDateStr,
       budget_allocation: 'budget',
-    })
+    }
+    const { error } = await supabase.from('income').insert(payload)
+    if (error && isColumnMissingError(error)) {
+      const { recurring_occurrence_date: _omitOcc, ...legacyPayload } = payload
+      const retry = await supabase.from('income').insert(legacyPayload)
+      return retry.error
+    }
     return error
   }
 
-  const { error } = await supabase.from('expenses').insert({
+  const payload = {
     user_id: rule.user_id,
     wallet_id: rule.wallet_id,
     category_id: rule.category_id,
@@ -326,7 +373,14 @@ async function insertRecurringRow(
     expense_date: postDateStr,
     is_recurring: true,
     recurring_id: rule.id,
+    recurring_occurrence_date: postDateStr,
     expense_class: rule.expense_class || 'essential',
-  })
+  }
+  const { error } = await supabase.from('expenses').insert(payload)
+  if (error && isColumnMissingError(error)) {
+    const { recurring_occurrence_date: _omitOcc, ...legacyPayload } = payload
+    const retry = await supabase.from('expenses').insert(legacyPayload)
+    return retry.error
+  }
   return error
 }

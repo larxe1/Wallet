@@ -10,7 +10,14 @@ import com.moneytracker.app.data.model.BudgetSettings
 import com.moneytracker.app.data.model.BudgetSettingsUpsert
 import com.moneytracker.app.data.model.Category
 import com.moneytracker.app.data.model.CategoryInsert
+import com.moneytracker.app.data.model.CategoryKeywordStat
 import com.moneytracker.app.data.model.CategoryUpdate
+import com.moneytracker.app.data.model.CategoryUsageSummary
+import com.moneytracker.app.data.model.Debt
+import com.moneytracker.app.data.model.DebtInsert
+import com.moneytracker.app.data.model.DebtPayment
+import com.moneytracker.app.data.model.DebtPaymentInsert
+import com.moneytracker.app.data.model.DebtUpdate
 import com.moneytracker.app.data.model.EntityUsageCount
 import com.moneytracker.app.data.model.Expense
 import com.moneytracker.app.data.model.ExpenseInsert
@@ -211,6 +218,12 @@ class SupabaseClient(
     )
 
     @Serializable
+    private data class RecordCategoryKeywordUsageRpcPayload(
+        @SerialName("p_description") val description: String,
+        @SerialName("p_category_id") val categoryId: String
+    )
+
+    @Serializable
     private data class IdOnlyRow(
         val id: String
     )
@@ -397,6 +410,19 @@ class SupabaseClient(
         @SerialName("start_date") val startDate: String? = null,
         @SerialName("interval_days") val intervalDays: Int? = null,
         @SerialName("is_active") val isActive: Boolean = true
+    )
+
+    @Serializable
+    private data class V27BudgetSettingsUpsert(
+        @SerialName("user_id") val userId: String,
+        @SerialName("emergency_mode") val emergencyMode: String = "percent",
+        @SerialName("emergency_value") val emergencyValue: Double = 20.0,
+        @SerialName("emergency_current_balance") val emergencyCurrentBalance: Double = 0.0,
+        @SerialName("emergency_target") val emergencyTarget: Double = 0.0,
+        @SerialName("default_spillover_wants_pct") val defaultSpilloverWantsPct: Double = 50.0,
+        @SerialName("grocery_budget") val groceryBudget: Double = 8000.0,
+        @SerialName("utilities_budget") val utilitiesBudget: Double = 0.0,
+        @SerialName("updated_at") val updatedAt: String? = null
     )
 
     @Serializable
@@ -960,6 +986,28 @@ class SupabaseClient(
                 extractErrorCode(text)
             )
             if (isSchemaMissingException(err)) {
+                if (payloads.any { !it.recurringOccurrenceDate.isNullOrBlank() }) {
+                    val withoutOccPayloads = payloads.map { it.copy(recurringOccurrenceDate = null) }
+                    val (noOccResp, noOccText) = executeAuthenticated { session ->
+                        httpClient.post("$baseUrl/rest/v1/expenses") {
+                            applySupabaseAuth(session, prefer = "return=representation")
+                            parameter("select", EXPENSE_SELECT)
+                            contentType(ContentType.Application.Json)
+                            setBody(json.encodeToString(withoutOccPayloads))
+                        }
+                    }
+                    if (noOccResp.status.isSuccess()) {
+                        return json.decodeFromString(noOccText)
+                    }
+                    val noOccErr = SupabaseException(
+                        extractErrorMessage(noOccText, "Failed to add expense"),
+                        noOccResp.status.value,
+                        extractErrorCode(noOccText)
+                    )
+                    if (!isSchemaMissingException(noOccErr)) {
+                        throw noOccErr
+                    }
+                }
                 if (payloads.any { !it.sinkingFundId.isNullOrBlank() } && text.lowercase().contains("sinking_fund_id")) {
                     throw SupabaseException(V27_MIGRATION_REQUIRED_ERROR, err.statusCode, err.errorCode)
                 }
@@ -1355,8 +1403,32 @@ class SupabaseClient(
                 resp.status.value,
                 extractErrorCode(text)
             )
+            if (isSchemaMissingException(err) && !payload.recurringOccurrenceDate.isNullOrBlank()) {
+                val withoutOcc = payload.copy(recurringOccurrenceDate = null)
+                val (noOccResp, noOccText) = executeAuthenticated { session ->
+                    httpClient.post("$baseUrl/rest/v1/income") {
+                        applySupabaseAuth(session, prefer = "return=representation")
+                        parameter("select", INCOME_SELECT)
+                        contentType(ContentType.Application.Json)
+                        setBody(json.encodeToString(listOf(withoutOcc)))
+                    }
+                }
+                if (noOccResp.status.isSuccess()) {
+                    val list: List<Income> = json.decodeFromString(noOccText)
+                    return list.firstOrNull()
+                        ?: throw SupabaseException("Income insert returned empty response")
+                }
+                val noOccErr = SupabaseException(
+                    extractErrorMessage(noOccText, "Failed to add income"),
+                    noOccResp.status.value,
+                    extractErrorCode(noOccText)
+                )
+                if (!isSchemaMissingException(noOccErr) && !isIncomeAllocationConstraintException(noOccErr)) {
+                    throw noOccErr
+                }
+            }
             if (isSchemaMissingException(err) && payload.clientRequestId != null) {
-                val withoutClientId = payload.copy(clientRequestId = null)
+                val withoutClientId = payload.copy(clientRequestId = null, recurringOccurrenceDate = null)
                 val (v24Resp, v24Text) = executeAuthenticated { session ->
                     httpClient.post("$baseUrl/rest/v1/income") {
                         applySupabaseAuth(session, prefer = "return=representation")
@@ -1888,11 +1960,36 @@ class SupabaseClient(
                 extractErrorCode(text)
             )
             val isMissingOptionalCol = isSchemaMissingException(err) && (
-                text.lowercase().contains("utilities_budget") ||
+                text.lowercase().contains("auto_sort_categories") ||
+                    text.lowercase().contains("utilities_budget") ||
                     text.lowercase().contains("grocery_budget") ||
                     err.errorCode?.uppercase() in setOf("PGRST204", "42703")
                 )
             if (isMissingOptionalCol) {
+                val v27 = V27BudgetSettingsUpsert(
+                    userId = payload.userId,
+                    emergencyMode = payload.emergencyMode,
+                    emergencyValue = payload.emergencyValue,
+                    emergencyCurrentBalance = payload.emergencyCurrentBalance,
+                    emergencyTarget = payload.emergencyTarget,
+                    defaultSpilloverWantsPct = payload.defaultSpilloverWantsPct,
+                    groceryBudget = payload.groceryBudget,
+                    utilitiesBudget = payload.utilitiesBudget,
+                    updatedAt = payload.updatedAt
+                )
+                val (v27Resp, v27Text) = executeAuthenticated { session ->
+                    httpClient.post("$baseUrl/rest/v1/budget_settings") {
+                        applySupabaseAuth(session, prefer = "resolution=merge-duplicates,return=representation")
+                        parameter("on_conflict", "user_id")
+                        contentType(ContentType.Application.Json)
+                        setBody(json.encodeToString(listOf(v27)))
+                    }
+                }
+                if (v27Resp.status.isSuccess()) {
+                    val v27List: List<BudgetSettings> = json.decodeFromString(v27Text)
+                    return v27List.firstOrNull()
+                        ?: throw SupabaseException("Budget settings save returned empty response")
+                }
                 val v23 = V23BudgetSettingsUpsert(
                     userId = payload.userId,
                     emergencyMode = payload.emergencyMode,
@@ -2384,6 +2481,232 @@ class SupabaseClient(
         }
     }
 
+    // --- Debt Tracker (v2.8) ---
+
+    suspend fun getDebts(userId: String): List<Debt> {
+        return fetchAllPages(fallbackError = "Failed to load debts") { session, from, to ->
+            httpClient.get("$baseUrl/rest/v1/debts") {
+                applySupabaseAuth(session)
+                header("Range-Unit", "items")
+                header(HttpHeaders.Range, "$from-$to")
+                parameter("select", "*")
+                parameter("user_id", "eq.$userId")
+                parameter("order", "status.asc,lent_date.desc,created_at.desc,id.asc")
+            }
+        }
+    }
+
+    suspend fun insertDebt(payload: DebtInsert): Debt {
+        val (resp, text) = executeAuthenticated { session ->
+            httpClient.post("$baseUrl/rest/v1/debts") {
+                applySupabaseAuth(session, prefer = "return=representation")
+                contentType(ContentType.Application.Json)
+                setBody(json.encodeToString(listOf(payload)))
+            }
+        }
+        if (!resp.status.isSuccess()) {
+            val err = SupabaseException(
+                extractErrorMessage(text, "Failed to save debt"),
+                resp.status.value,
+                extractErrorCode(text)
+            )
+            if (isSchemaMissingException(err)) {
+                throw SupabaseException(V28_MIGRATION_REQUIRED_ERROR, err.statusCode, err.errorCode)
+            }
+            throw err
+        }
+        val list: List<Debt> = json.decodeFromString(text)
+        return list.firstOrNull() ?: throw SupabaseException("Debt insert returned empty response")
+    }
+
+    suspend fun updateDebt(
+        id: String,
+        userId: String,
+        payload: DebtUpdate,
+        clearDueDate: Boolean = false,
+        clearSettledAt: Boolean = false
+    ): Debt {
+        val baseJson = json.encodeToString(payload)
+        val bodyStr = if (!clearDueDate && !clearSettledAt) {
+            baseJson
+        } else {
+            val baseObj = json.decodeFromString<JsonObject>(baseJson)
+            buildJsonObject {
+                for ((k, v) in baseObj) put(k, v)
+                if (clearDueDate) put("due_date", JsonNull)
+                if (clearSettledAt) put("settled_at", JsonNull)
+            }.toString()
+        }
+        val (resp, text) = executeAuthenticated { session ->
+            httpClient.patch("$baseUrl/rest/v1/debts") {
+                applySupabaseAuth(session, prefer = "return=representation")
+                parameter("id", "eq.$id")
+                parameter("user_id", "eq.$userId")
+                contentType(ContentType.Application.Json)
+                setBody(bodyStr)
+            }
+        }
+        if (!resp.status.isSuccess()) {
+            val err = SupabaseException(
+                extractErrorMessage(text, "Failed to update debt"),
+                resp.status.value,
+                extractErrorCode(text)
+            )
+            if (isSchemaMissingException(err)) {
+                throw SupabaseException(V28_MIGRATION_REQUIRED_ERROR, err.statusCode, err.errorCode)
+            }
+            throw err
+        }
+        val list: List<Debt> = json.decodeFromString(text)
+        return list.firstOrNull() ?: throw SupabaseException("Debt update returned empty response")
+    }
+
+    suspend fun deleteDebt(id: String, userId: String) {
+        val (resp, text) = executeAuthenticated { session ->
+            httpClient.delete("$baseUrl/rest/v1/debts") {
+                applySupabaseAuth(session)
+                parameter("id", "eq.$id")
+                parameter("user_id", "eq.$userId")
+            }
+        }
+        if (!resp.status.isSuccess()) {
+            val err = SupabaseException(
+                extractErrorMessage(text, "Failed to delete debt"),
+                resp.status.value,
+                extractErrorCode(text)
+            )
+            if (isSchemaMissingException(err)) {
+                throw SupabaseException(V28_MIGRATION_REQUIRED_ERROR, err.statusCode, err.errorCode)
+            }
+            throw err
+        }
+    }
+
+    suspend fun getDebtPayments(userId: String, debtId: String? = null): List<DebtPayment> {
+        return fetchAllPages(fallbackError = "Failed to load debt payments") { session, from, to ->
+            httpClient.get("$baseUrl/rest/v1/debt_payments") {
+                applySupabaseAuth(session)
+                header("Range-Unit", "items")
+                header(HttpHeaders.Range, "$from-$to")
+                parameter("select", "*")
+                parameter("user_id", "eq.$userId")
+                if (!debtId.isNullOrBlank()) {
+                    parameter("debt_id", "eq.$debtId")
+                }
+                parameter("order", "paid_date.desc,created_at.desc,id.asc")
+            }
+        }
+    }
+
+    suspend fun insertDebtPayment(payload: DebtPaymentInsert): DebtPayment {
+        val (resp, text) = executeAuthenticated { session ->
+            httpClient.post("$baseUrl/rest/v1/debt_payments") {
+                applySupabaseAuth(session, prefer = "return=representation")
+                contentType(ContentType.Application.Json)
+                setBody(json.encodeToString(listOf(payload)))
+            }
+        }
+        if (!resp.status.isSuccess()) {
+            val err = SupabaseException(
+                extractErrorMessage(text, "Failed to record debt payment"),
+                resp.status.value,
+                extractErrorCode(text)
+            )
+            if (isSchemaMissingException(err)) {
+                throw SupabaseException(V28_MIGRATION_REQUIRED_ERROR, err.statusCode, err.errorCode)
+            }
+            throw err
+        }
+        val list: List<DebtPayment> = json.decodeFromString(text)
+        return list.firstOrNull() ?: throw SupabaseException("Debt payment insert returned empty response")
+    }
+
+    suspend fun deleteDebtPayment(id: String, userId: String) {
+        val (resp, text) = executeAuthenticated { session ->
+            httpClient.delete("$baseUrl/rest/v1/debt_payments") {
+                applySupabaseAuth(session)
+                parameter("id", "eq.$id")
+                parameter("user_id", "eq.$userId")
+            }
+        }
+        if (!resp.status.isSuccess()) {
+            val err = SupabaseException(
+                extractErrorMessage(text, "Failed to delete debt payment"),
+                resp.status.value,
+                extractErrorCode(text)
+            )
+            if (isSchemaMissingException(err)) {
+                throw SupabaseException(V28_MIGRATION_REQUIRED_ERROR, err.statusCode, err.errorCode)
+            }
+            throw err
+        }
+    }
+
+    // --- Smart Categories (v2.8) ---
+
+    suspend fun getCategoryKeywordStats(userId: String): List<CategoryKeywordStat> {
+        return fetchAllPages(fallbackError = "Failed to load category keyword stats") { session, from, to ->
+            httpClient.get("$baseUrl/rest/v1/category_keyword_stats") {
+                applySupabaseAuth(session)
+                header("Range-Unit", "items")
+                header(HttpHeaders.Range, "$from-$to")
+                parameter("select", "*")
+                parameter("user_id", "eq.$userId")
+                parameter("order", "hit_count.desc,last_used_at.desc")
+            }
+        }
+    }
+
+    suspend fun getCategoryUsageSummary(): List<CategoryUsageSummary> {
+        val (resp, text) = executeAuthenticated { session ->
+            httpClient.post("$baseUrl/rest/v1/rpc/get_category_usage_summary") {
+                applySupabaseAuth(session)
+                contentType(ContentType.Application.Json)
+                setBody("{}")
+            }
+        }
+        if (!resp.status.isSuccess()) {
+            val err = SupabaseException(
+                extractErrorMessage(text, "Failed to load category usage summary"),
+                resp.status.value,
+                extractErrorCode(text)
+            )
+            if (isMissingRpcException(err)) {
+                throw SupabaseException(V28_MIGRATION_REQUIRED_ERROR, err.statusCode, err.errorCode)
+            }
+            throw err
+        }
+        return json.decodeFromString(text)
+    }
+
+    suspend fun recordCategoryKeywordUsage(description: String, categoryId: String) {
+        val (resp, text) = executeAuthenticated { session ->
+            httpClient.post("$baseUrl/rest/v1/rpc/record_category_keyword_usage") {
+                applySupabaseAuth(session)
+                contentType(ContentType.Application.Json)
+                setBody(
+                    json.encodeToString(
+                        RecordCategoryKeywordUsageRpcPayload(
+                            description = description,
+                            categoryId = categoryId
+                        )
+                    )
+                )
+            }
+        }
+        if (!resp.status.isSuccess()) {
+            val err = SupabaseException(
+                extractErrorMessage(text, "Failed to record category keyword usage"),
+                resp.status.value,
+                extractErrorCode(text)
+            )
+            if (isMissingRpcException(err)) {
+                throw SupabaseException(V28_MIGRATION_REQUIRED_ERROR, err.statusCode, err.errorCode)
+            }
+            throw err
+        }
+    }
+
     companion object {
         const val OWNER_EMAIL = "ec.mataac@gmail.com"
         const val MIGRATION_REQUIRED_ERROR =
@@ -2398,6 +2721,8 @@ class SupabaseClient(
             "Run supabase/migrations/20261206_v2_5_billing_installments_safety.sql in Supabase SQL Editor first."
         const val V27_MIGRATION_REQUIRED_ERROR =
             "Run supabase/migrations/20261207_v2_7_forecast_sinking_spend_and_end_date.sql in Supabase SQL Editor first."
+        const val V28_MIGRATION_REQUIRED_ERROR =
+            "Run supabase/migrations/20261213_v2_8_debts_early_pay_smart_categories.sql in Supabase SQL Editor first."
 
         private const val DEFAULT_PAGE_SIZE = 1000
 

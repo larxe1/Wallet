@@ -34,25 +34,35 @@ export const useAutoPost = () => {
         const monthStart = formatYmd(today.year, today.month, 1);
         const monthEnd = formatYmd(today.year, today.month, maxDay);
 
-        // Fetch active recurring rules + existing current-month rows for strict recurring_id deduplication
+        // Fetch active recurring rules + existing rows for strict recurring_id & recurring_occurrence_date deduplication
+        const fetchExistingRows = async (table, dateCol) => {
+          const v28Res = await supabase
+            .from(table)
+            .select(`id, recurring_id, ${dateCol}, recurring_occurrence_date`)
+            .eq('user_id', user.id)
+            .not('recurring_id', 'is', null)
+            .or(
+              `and(${dateCol}.gte.${monthStart},${dateCol}.lte.${monthEnd}),and(recurring_occurrence_date.gte.${monthStart},recurring_occurrence_date.lte.${monthEnd})`,
+            );
+          if (!v28Res.error) return v28Res;
+          if (!isSchemaMissingError(v28Res.error)) return v28Res;
+
+          return supabase
+            .from(table)
+            .select(`id, recurring_id, ${dateCol}`)
+            .eq('user_id', user.id)
+            .gte(dateCol, monthStart)
+            .lte(dateCol, monthEnd);
+        };
+
         const [recRes, expRes, incRes] = await Promise.all([
           supabase
             .from('recurring_transactions')
             .select('*, categories(name, icon)')
             .eq('user_id', user.id)
             .eq('is_active', true),
-          supabase
-            .from('expenses')
-            .select('id, recurring_id, expense_date')
-            .eq('user_id', user.id)
-            .gte('expense_date', monthStart)
-            .lte('expense_date', monthEnd),
-          supabase
-            .from('income')
-            .select('id, recurring_id, income_date')
-            .eq('user_id', user.id)
-            .gte('income_date', monthStart)
-            .lte('income_date', monthEnd),
+          fetchExistingRows('expenses', 'expense_date'),
+          fetchExistingRows('income', 'income_date'),
         ]);
 
         if (recRes.error || !recRes.data) return;
@@ -64,20 +74,34 @@ export const useAutoPost = () => {
         }
         const existingExpenseRows = expRes.data || [];
 
-        const postedExpenseMonths = new Set(
-          existingExpenseRows.filter((e) => e.recurring_id).map((e) => e.recurring_id),
-        );
-        const postedExpenseDates = new Set(
+        const postedExpenseLegacyMonths = new Set(
           existingExpenseRows
-            .filter((e) => e.recurring_id)
+            .filter((e) => e.recurring_id && !e.recurring_occurrence_date)
+            .map((e) => e.recurring_id),
+        );
+        const postedExpenseOccDates = new Set(
+          existingExpenseRows
+            .filter((e) => e.recurring_id && e.recurring_occurrence_date)
+            .map((e) => `${e.recurring_id}|${String(e.recurring_occurrence_date).slice(0, 10)}`),
+        );
+        const postedExpenseLegacyDates = new Set(
+          existingExpenseRows
+            .filter((e) => e.recurring_id && !e.recurring_occurrence_date)
             .map((e) => `${e.recurring_id}|${String(e.expense_date || '').slice(0, 10)}`),
         );
-        const postedIncomeMonths = new Set(
-          existingIncomeRows.filter((i) => i.recurring_id).map((i) => i.recurring_id),
-        );
-        const postedIncomeDates = new Set(
+        const postedIncomeLegacyMonths = new Set(
           existingIncomeRows
-            .filter((i) => i.recurring_id)
+            .filter((i) => i.recurring_id && !i.recurring_occurrence_date)
+            .map((i) => i.recurring_id),
+        );
+        const postedIncomeOccDates = new Set(
+          existingIncomeRows
+            .filter((i) => i.recurring_id && i.recurring_occurrence_date)
+            .map((i) => `${i.recurring_id}|${String(i.recurring_occurrence_date).slice(0, 10)}`),
+        );
+        const postedIncomeLegacyDates = new Set(
+          existingIncomeRows
+            .filter((i) => i.recurring_id && !i.recurring_occurrence_date)
             .map((i) => `${i.recurring_id}|${String(i.income_date || '').slice(0, 10)}`),
         );
 
@@ -91,23 +115,34 @@ export const useAutoPost = () => {
               wallet_id: item.wallet_id,
               income_date: postDateStr,
               recurring_id: item.id,
+              recurring_occurrence_date: postDateStr,
               budget_allocation: 'budget',
             };
-            const { error } = await supabase.from('income').insert([payload]);
+            let { error } = await supabase.from('income').insert([payload]);
             if (error && isUniqueViolationError(error)) {
               return { skippedDuplicate: true };
             }
             if (error && isSchemaMissingError(error)) {
-              const {
-                recurring_id: _omittedRec,
-                budget_allocation: _omittedAlloc,
-                ...legacyPayload
-              } = payload;
-              const { error: retryErr } = await supabase.from('income').insert([legacyPayload]);
-              if (retryErr && isUniqueViolationError(retryErr)) {
+              const { recurring_occurrence_date: _omitOcc, ...withoutOcc } = payload;
+              const retryNoOcc = await supabase.from('income').insert([withoutOcc]);
+              error = retryNoOcc.error;
+              if (error && isUniqueViolationError(error)) {
                 return { skippedDuplicate: true };
               }
-              if (retryErr) throw retryErr;
+              if (error && isSchemaMissingError(error)) {
+                const {
+                  recurring_id: _omittedRec,
+                  budget_allocation: _omittedAlloc,
+                  ...legacyPayload
+                } = withoutOcc;
+                const { error: retryErr } = await supabase.from('income').insert([legacyPayload]);
+                if (retryErr && isUniqueViolationError(retryErr)) {
+                  return { skippedDuplicate: true };
+                }
+                if (retryErr) throw retryErr;
+              } else if (error) {
+                throw error;
+              }
             } else if (error) {
               throw error;
             }
@@ -122,19 +157,30 @@ export const useAutoPost = () => {
               expense_date: postDateStr,
               is_recurring: true,
               recurring_id: item.id,
+              recurring_occurrence_date: postDateStr,
               expense_class: resolveRecurringExpenseClass(item),
             };
-            const { error } = await supabase.from('expenses').insert([payload]);
+            let { error } = await supabase.from('expenses').insert([payload]);
             if (error && isUniqueViolationError(error)) {
               return { skippedDuplicate: true };
             }
             if (error && isSchemaMissingError(error)) {
-              const { expense_class: _omitted, ...legacyPayload } = payload;
-              const { error: retryErr } = await supabase.from('expenses').insert([legacyPayload]);
-              if (retryErr && isUniqueViolationError(retryErr)) {
+              const { recurring_occurrence_date: _omitOcc, ...withoutOcc } = payload;
+              const retryNoOcc = await supabase.from('expenses').insert([withoutOcc]);
+              error = retryNoOcc.error;
+              if (error && isUniqueViolationError(error)) {
                 return { skippedDuplicate: true };
               }
-              if (retryErr) throw retryErr;
+              if (error && isSchemaMissingError(error)) {
+                const { expense_class: _omitted, ...legacyPayload } = withoutOcc;
+                const { error: retryErr } = await supabase.from('expenses').insert([legacyPayload]);
+                if (retryErr && isUniqueViolationError(retryErr)) {
+                  return { skippedDuplicate: true };
+                }
+                if (retryErr) throw retryErr;
+              } else if (error) {
+                throw error;
+              }
             } else if (error) {
               throw error;
             }
@@ -152,14 +198,11 @@ export const useAutoPost = () => {
           const end = parseYmd(item.end_date);
           const endStr = end ? formatYmd(end.year, end.month, end.day) : null;
           const lastPosted = parseYmd(item.last_posted_date);
-          const alreadyMarkedThisMonth =
-            lastPosted !== null &&
-            lastPosted.year === today.year &&
-            lastPosted.month === today.month;
+          const lastPostedYmd = lastPosted
+            ? formatYmd(lastPosted.year, lastPosted.month, lastPosted.day)
+            : null;
 
           if (freq === 'monthly' || freq === 'semi_annual' || freq === 'annual') {
-            if (alreadyMarkedThisMonth) continue;
-
             if (freq === 'semi_annual' || freq === 'annual') {
               const stepMonths = freq === 'semi_annual' ? 6 : 12;
               const anchor = parseYmd(item.start_date);
@@ -172,6 +215,9 @@ export const useAutoPost = () => {
             const desiredDay = Math.max(1, Number(item.day_of_month || anchorDay));
             const clampedDay = item.end_of_month ? maxDay : Math.min(desiredDay, maxDay);
             const dueYmd = formatYmd(today.year, today.month, clampedDay);
+
+            // Skip if already posted/paid early for this occurrence or a later one
+            if (lastPostedYmd && lastPostedYmd >= dueYmd) continue;
 
             if (freq === 'monthly') {
               const start = parseYmd(item.start_date);
@@ -186,10 +232,11 @@ export const useAutoPost = () => {
             // Clamp BEFORE checking dueDate <= today
             if (dueYmd > todayYmd) continue;
 
-            // Strict deduplication by recurring_id in target month
+            // Strict deduplication by recurring_occurrence_date OR legacy recurring_id in target month
+            const occKey = `${item.id}|${dueYmd}`;
             const alreadyInTable = isIncome
-              ? postedIncomeMonths.has(item.id)
-              : postedExpenseMonths.has(item.id);
+              ? postedIncomeOccDates.has(occKey) || postedIncomeLegacyMonths.has(item.id)
+              : postedExpenseOccDates.has(occKey) || postedExpenseLegacyMonths.has(item.id);
             if (alreadyInTable) {
               await supabase
                 .from('recurring_transactions')
@@ -201,9 +248,9 @@ export const useAutoPost = () => {
 
             await postTransaction(item, dueYmd);
             if (isIncome) {
-              postedIncomeMonths.add(item.id);
+              postedIncomeOccDates.add(occKey);
             } else {
-              postedExpenseMonths.add(item.id);
+              postedExpenseOccDates.add(occKey);
             }
             await supabase
               .from('recurring_transactions')
@@ -215,8 +262,8 @@ export const useAutoPost = () => {
             const intervalDays = Number(item.interval_days || 0);
             if (!start || intervalDays <= 0) continue;
 
-            let cursor = lastPosted
-              ? addDaysYmd(formatYmd(lastPosted.year, lastPosted.month, lastPosted.day), intervalDays)
+            let cursor = lastPostedYmd
+              ? addDaysYmd(lastPostedYmd, intervalDays)
               : formatYmd(start.year, start.month, start.day);
 
             let lastPostedStr = null;
@@ -225,15 +272,15 @@ export const useAutoPost = () => {
             while (cursor <= maxCursorYmd && safety < 500) {
               const dedupKey = `${item.id}|${cursor}`;
               const alreadyExists = isIncome
-                ? postedIncomeDates.has(dedupKey)
-                : postedExpenseDates.has(dedupKey);
+                ? postedIncomeOccDates.has(dedupKey) || postedIncomeLegacyDates.has(dedupKey)
+                : postedExpenseOccDates.has(dedupKey) || postedExpenseLegacyDates.has(dedupKey);
 
               if (!alreadyExists) {
                 await postTransaction(item, cursor);
                 if (isIncome) {
-                  postedIncomeDates.add(dedupKey);
+                  postedIncomeOccDates.add(dedupKey);
                 } else {
-                  postedExpenseDates.add(dedupKey);
+                  postedExpenseOccDates.add(dedupKey);
                 }
               }
               lastPostedStr = cursor;
@@ -241,7 +288,7 @@ export const useAutoPost = () => {
               safety++;
             }
 
-            if (lastPostedStr) {
+            if (lastPostedStr && (!lastPostedYmd || lastPostedStr > lastPostedYmd)) {
               await supabase
                 .from('recurring_transactions')
                 .update({ last_posted_date: lastPostedStr })

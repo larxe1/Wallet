@@ -40,6 +40,7 @@ import {
 import CalendarView from '../components/CalendarView';
 import ExpenseForm from '../components/ExpenseForm';
 import IncomeForm from '../components/IncomeForm';
+import MarkRecurringPaidModal from '../components/MarkRecurringPaidModal';
 import MonthSelector from '../components/MonthSelector';
 import CategoryIcon from '../components/CategoryIcon';
 import './Calendar.css';
@@ -56,19 +57,20 @@ const Calendar = () => {
 
   const [showExpenseForm, setShowExpenseForm] = useState(false);
   const [showIncomeForm, setShowIncomeForm] = useState(false);
+  const [markingTarget, setMarkingTarget] = useState(null);
   const [confirmFlexId, setConfirmFlexId] = useState(null);
   const [flexAmount, setFlexAmount] = useState('');
   const [flexDate, setFlexDate] = useState(todayLocalYmd());
 
-  const { expenses, addExpense, addMultipleExpenses, deleteExpense } = useExpenses(
+  const { expenses, fetchExpenses, addExpense, addMultipleExpenses, deleteExpense } = useExpenses(
     selectedMonth,
     selectedYear,
   );
-  const { income, addIncome, deleteIncome } = useIncome(selectedMonth, selectedYear);
-  const { recurring, updateRecurring } = useRecurring();
+  const { income, fetchIncome, addIncome, deleteIncome } = useIncome(selectedMonth, selectedYear);
+  const { recurring, updateRecurring, markRecurringPaid } = useRecurring();
   const { wallets } = useWallets();
   const { budgetSettings, sinkingFunds } = useBudgetPlan(selectedMonth, selectedYear);
-  const { categories } = useCategories();
+  const { categories, keywordStats, usageMap, recordKeywordUsage } = useCategories();
   const { paymentMethods } = usePaymentMethods();
   const { showToast, confirm } = useFeedback();
 
@@ -76,13 +78,21 @@ const Calendar = () => {
 
   useEffect(() => {
     const handleKeyDown = (e) => {
-      if (e.key === 'Escape' && selectedDate && !showExpenseForm && !showIncomeForm) {
+      if (e.key === 'Escape' && selectedDate && !showExpenseForm && !showIncomeForm && !markingTarget) {
         setSelectedDate(null);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [selectedDate, showExpenseForm, showIncomeForm]);
+  }, [selectedDate, showExpenseForm, showIncomeForm, markingTarget]);
+
+  const recurringById = useMemo(() => {
+    const map = new Map();
+    (recurring || []).forEach((r) => {
+      if (r?.id) map.set(r.id, r);
+    });
+    return map;
+  }, [recurring]);
 
   const { projectedExpenses, projectedIncome, flexibleItems } = useMemo(
     () =>
@@ -489,7 +499,25 @@ const Calendar = () => {
                           <span className="cal-tx-amount cal-val-income">
                             +{formatCurrency(inc.amount)}
                           </span>
-                          {!inc.isProjected && (
+                          {inc.isProjected ? (
+                            (() => {
+                              const matchedRule = recurringById.get(inc.recurring_id);
+                              return matchedRule && matchedRule.is_active !== false ? (
+                                <button
+                                  type="button"
+                                  className="cal-flex-action-btn"
+                                  onClick={() =>
+                                    setMarkingTarget({
+                                      rule: matchedRule,
+                                      occurrenceDate: String(inc.income_date || '').slice(0, 10),
+                                    })
+                                  }
+                                >
+                                  Mark Paid
+                                </button>
+                              ) : null;
+                            })()
+                          ) : (
                             <button
                               type="button"
                               className="cal-tx-delete"
@@ -601,7 +629,25 @@ const Calendar = () => {
                             <span className="cal-tx-amount cal-val-expense">
                               -{formatCurrency(exp.amount)}
                             </span>
-                            {!exp.isProjected && (
+                            {exp.isProjected ? (
+                              (() => {
+                                const matchedRule = recurringById.get(exp.recurring_id);
+                                return matchedRule && matchedRule.is_active !== false ? (
+                                  <button
+                                    type="button"
+                                    className="cal-flex-action-btn"
+                                    onClick={() =>
+                                      setMarkingTarget({
+                                        rule: matchedRule,
+                                        occurrenceDate: String(exp.expense_date || '').slice(0, 10),
+                                      })
+                                    }
+                                  >
+                                    Mark Paid
+                                  </button>
+                                ) : null;
+                              })()
+                            ) : (
                               <button
                                 type="button"
                                 className="cal-tx-delete"
@@ -655,6 +701,9 @@ const Calendar = () => {
               showToast(`Failed to add installments: ${res.error}`, 'error');
               return;
             }
+            if (expenseData.description && expenseData.category_id) {
+              recordKeywordUsage(expenseData.description, expenseData.category_id);
+            }
             showToast(`Added ${installment_months} monthly installments`, 'success');
           } else {
             const { is_installment, installment_months, ...expenseData } = data;
@@ -673,6 +722,9 @@ const Calendar = () => {
         variableBills={variableBills}
         sinkingFunds={sinkingFunds}
         utilitiesBudgetActive={utilitiesBudgetActive}
+        keywordStats={keywordStats}
+        usageMap={usageMap}
+        autoSortEnabled={budgetSettings?.auto_sort_categories !== false}
       />
 
       <IncomeForm
@@ -690,6 +742,34 @@ const Calendar = () => {
         }}
         wallets={wallets}
         sinkingFunds={sinkingFunds}
+      />
+
+      <MarkRecurringPaidModal
+        isOpen={Boolean(markingTarget)}
+        rule={markingTarget?.rule || null}
+        occurrenceDate={markingTarget?.occurrenceDate || null}
+        paymentMethods={paymentMethods}
+        onClose={() => setMarkingTarget(null)}
+        onConfirm={async (payload) => {
+          if (!markingTarget?.rule) return { error: 'No recurring rule selected.' };
+          const res = await markRecurringPaid(markingTarget.rule, payload);
+          if (res?.error) {
+            showToast(res.error, 'error');
+            return res;
+          }
+          const isInc = String(markingTarget.rule.type || 'expense').toLowerCase() === 'income';
+          await Promise.all([
+            isInc
+              ? fetchIncome({ month: selectedMonth + 1, year: selectedYear })
+              : fetchExpenses({ month: selectedMonth + 1, year: selectedYear }),
+          ]);
+          showToast(
+            isInc ? 'Recurring income recorded' : 'Recurring bill marked paid',
+            'success',
+          );
+          setMarkingTarget(null);
+          return res;
+        }}
       />
     </div>
   );

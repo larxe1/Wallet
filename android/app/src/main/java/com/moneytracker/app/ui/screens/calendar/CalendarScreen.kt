@@ -63,11 +63,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.moneytracker.app.data.model.Expense
 import com.moneytracker.app.data.model.FlexiblePendingItem
 import com.moneytracker.app.data.model.Income
+import com.moneytracker.app.data.model.RecurringTransaction
 import com.moneytracker.app.domain.FinanceMath
 import com.moneytracker.app.ui.components.CategoryIcon
 import com.moneytracker.app.ui.components.ConfirmDeleteDialog
 import com.moneytracker.app.ui.components.ExpenseFormSheet
 import com.moneytracker.app.ui.components.IncomeFormSheet
+import com.moneytracker.app.ui.components.MarkRecurringPaidSheet
 import com.moneytracker.app.ui.components.MonthSelectorPill
 import com.moneytracker.app.ui.components.ObsidianSurfaceCard
 import com.moneytracker.app.ui.theme.MonoStyle
@@ -96,6 +98,7 @@ fun CalendarScreen(
     var sheetDefaultDate by remember { mutableStateOf<String?>(null) }
     var pendingDeleteExpense by remember { mutableStateOf<Expense?>(null) }
     var pendingDeleteIncome by remember { mutableStateOf<Income?>(null) }
+    var markPaidTarget by remember { mutableStateOf<Pair<RecurringTransaction, String>?>(null) }
     var scrollNonce by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(state.message, state.error) {
@@ -141,6 +144,10 @@ fun CalendarScreen(
             }
         }
         activeMonthDates.sorted()
+    }
+
+    val recurringById = remember(state.recurring) {
+        state.recurring.associateBy { it.id }
     }
 
     val variableBillRules = remember(state.recurring) {
@@ -426,7 +433,13 @@ fun CalendarScreen(
                         showIncomeSheet = true
                     },
                     onDeleteIncome = { pendingDeleteIncome = it },
-                    onDeleteExpense = { pendingDeleteExpense = it }
+                    onDeleteExpense = { pendingDeleteExpense = it },
+                    onMarkProjectedPaid = { ruleId, occDate ->
+                        val rule = recurringById[ruleId]
+                        if (rule != null) {
+                            markPaidTarget = rule to occDate
+                        }
+                    }
                 )
             }
         }
@@ -440,6 +453,9 @@ fun CalendarScreen(
             paymentMethods = state.paymentMethods,
             variableBillRules = variableBillRules,
             sinkingFunds = state.sinkingFunds,
+            keywordStats = state.keywordStats,
+            usageSummaries = state.usageSummaries,
+            autoSortCategories = state.autoSortCategories,
             defaultDate = sheetDefaultDate ?: state.selectedDate,
             onDismiss = {
                 showExpenseSheet = false
@@ -522,6 +538,27 @@ fun CalendarScreen(
                 pendingDeleteIncome = null
             },
             onDismiss = { pendingDeleteIncome = null }
+        )
+    }
+
+    markPaidTarget?.let { (rule, occDate) ->
+        MarkRecurringPaidSheet(
+            rule = rule,
+            occurrenceDate = occDate,
+            paymentMethods = state.paymentMethods,
+            onDismiss = { markPaidTarget = null },
+            onConfirm = { paidDate, amount, pmId, occurrenceDate, budgetAlloc ->
+                viewModel.markRecurringPaid(
+                    rule = rule,
+                    paidDate = paidDate,
+                    amount = amount,
+                    paymentMethodId = pmId,
+                    occurrenceDate = occurrenceDate,
+                    budgetAllocation = budgetAlloc
+                ) { ok ->
+                    if (ok) markPaidTarget = null
+                }
+            }
         )
     }
 }
@@ -793,7 +830,8 @@ private fun DailyAgendaCard(
     onAddExpense: () -> Unit,
     onAddIncome: () -> Unit,
     onDeleteIncome: (Income) -> Unit,
-    onDeleteExpense: (Expense) -> Unit
+    onDeleteExpense: (Expense) -> Unit,
+    onMarkProjectedPaid: (recurringId: String, occurrenceDate: String) -> Unit
 ) {
     val totalIncome = remember(dayIncome) { dayIncome.sumOf { it.amount } }
     val totalExpense = remember(dayExpenses) { dayExpenses.sumOf { it.amount } }
@@ -907,6 +945,11 @@ private fun DailyAgendaCard(
                             isIncome = true,
                             isProjected = inc.isProjected,
                             amountText = "+${FinanceMath.formatPhpCurrency(inc.amount)}",
+                            onMarkPaid = if (inc.isProjected && !inc.recurringId.isNullOrBlank()) {
+                                { onMarkProjectedPaid(inc.recurringId, dateStr) }
+                            } else {
+                                null
+                            },
                             onDelete = if (inc.isProjected) null else ({ onDeleteIncome(inc) })
                         )
                     }
@@ -928,6 +971,11 @@ private fun DailyAgendaCard(
                             isIncome = false,
                             isProjected = exp.isProjected,
                             amountText = "-${FinanceMath.formatPhpCurrency(exp.amount)}",
+                            onMarkPaid = if (exp.isProjected && !exp.recurringId.isNullOrBlank()) {
+                                { onMarkProjectedPaid(exp.recurringId, dateStr) }
+                            } else {
+                                null
+                            },
                             onDelete = if (exp.isProjected) null else ({ onDeleteExpense(exp) })
                         )
                     }
@@ -966,6 +1014,7 @@ private fun AgendaTransactionRow(
     isIncome: Boolean,
     isProjected: Boolean,
     amountText: String,
+    onMarkPaid: (() -> Unit)? = null,
     onDelete: (() -> Unit)?
 ) {
     val accent = if (isIncome) ObsidianColors.EmeraldPrimary else ObsidianColors.Danger
@@ -1114,7 +1163,27 @@ private fun AgendaTransactionRow(
             maxLines = 1
         )
 
-        if (onDelete != null) {
+        if (onMarkPaid != null) {
+            Spacer(modifier = Modifier.width(6.dp))
+            OutlinedButton(
+                onClick = onMarkPaid,
+                shape = RoundedCornerShape(9.dp),
+                border = BorderStroke(1.dp, ObsidianColors.EmeraldPrimary.copy(alpha = 0.55f)),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = ObsidianColors.EmeraldPrimary.copy(alpha = 0.14f),
+                    contentColor = ObsidianColors.EmeraldBright
+                ),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                modifier = Modifier.defaultMinSize(minHeight = 36.dp)
+            ) {
+                Text(
+                    text = if (isIncome) "Mark Recv" else "Mark Paid",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    maxLines = 1
+                )
+            }
+            Spacer(modifier = Modifier.width(4.dp))
+        } else if (onDelete != null) {
             IconButton(
                 onClick = onDelete,
                 modifier = Modifier.size(44.dp)

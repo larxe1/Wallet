@@ -12,6 +12,10 @@ import {
   V2_7_MIGRATION_REQUIRED_ERROR,
 } from '../utils/budgetMath';
 import { fetchAllPages } from '../utils/supabasePagination';
+import {
+  claimKeywordUsageRecord,
+  notifyKeywordUsageRecorded,
+} from '../utils/smartCategories';
 
 const EXPENSE_SELECT = `
   *,
@@ -35,7 +39,17 @@ function normalizeExpenseRow(row) {
     installment_index: row.installment_index ?? null,
     installment_total: row.installment_total ?? null,
     client_request_id: row.client_request_id ?? null,
+    recurring_occurrence_date: row.recurring_occurrence_date ?? null,
   };
+}
+
+function hasV28ExpenseFields(payload) {
+  return Boolean(payload && 'recurring_occurrence_date' in payload);
+}
+
+function stripV28ExpenseFields(payload) {
+  const { recurring_occurrence_date: _rod, ...rest } = payload;
+  return rest;
 }
 
 function hasV27ExpenseFields(payload) {
@@ -109,6 +123,11 @@ async function runExpenseWriteWithFallback(payloadOrArray, execFn) {
 
   let current = payloadOrArray;
   let res = await execFn(current);
+
+  if (res.error && isSchemaMissingError(res.error) && items.some(hasV28ExpenseFields)) {
+    current = mapPayload(stripV28ExpenseFields);
+    res = await execFn(current);
+  }
 
   if (res.error && isSchemaMissingError(res.error) && items.some(hasV27ExpenseFields)) {
     if (items.some((p) => p.sinking_fund_id)) {
@@ -236,6 +255,20 @@ export const useExpenses = (month, year) => {
       if (err) throw err;
       const normalized = normalizeExpenseRow(newExp);
       setData((prev) => [normalized, ...prev]);
+
+      if (normalized?.description && normalized?.category_id && user?.id) {
+        if (claimKeywordUsageRecord(user.id, normalized.description, normalized.category_id)) {
+          notifyKeywordUsageRecorded(user.id, normalized.description, normalized.category_id);
+          supabase
+            .rpc('record_category_keyword_usage', {
+              p_description: normalized.description,
+              p_category_id: normalized.category_id,
+            })
+            .then(() => {})
+            .catch(() => {});
+        }
+      }
+
       return { data: normalized, error: null };
     } catch (err) {
       const msg = isSchemaMissingError(err) ? MIGRATION_REQUIRED_ERROR : err.message;

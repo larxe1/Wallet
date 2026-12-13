@@ -313,6 +313,7 @@
   gap: 12px;
   padding-top: 12px;
   border-top: 1px solid rgba(255, 255, 255, 0.07);
+  flex-wrap: wrap;
 }
 
 .rec-switch-wrap {
@@ -363,6 +364,7 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .rec-action-btn {
@@ -378,6 +380,18 @@
   color: var(--text-secondary, #9bb8a9);
   cursor: pointer;
   transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+
+.rec-action-btn--pay {
+  background: rgba(40, 201, 145, 0.14);
+  border-color: rgba(40, 201, 145, 0.32);
+  color: #35D49A;
+}
+
+.rec-action-btn--pay:hover {
+  background: rgba(40, 201, 145, 0.24);
+  border-color: rgba(40, 201, 145, 0.48);
+  color: #35D49A;
 }
 
 .rec-action-btn--edit:hover {

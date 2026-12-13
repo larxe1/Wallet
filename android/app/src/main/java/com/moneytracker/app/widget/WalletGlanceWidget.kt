@@ -56,6 +56,7 @@ private val WIDGET_ELEVATED = Color(0xFF18221F)
 private val WIDGET_BORDER = Color(0xFF25342F)
 private val WIDGET_EMERALD = Color(0xFF26B883)
 private val WIDGET_DANGER = Color(0xFFE36475)
+private val WIDGET_WARNING = Color(0xFFF0B44A)
 private val WIDGET_TEXT_PRIMARY = Color(0xFFF0F4F2)
 private val WIDGET_TEXT_SECONDARY = Color(0xFF96ABA3)
 private val WIDGET_TEXT_ON_ACCENT = Color(0xFF061912)
@@ -105,6 +106,10 @@ private fun WalletWidgetContent(snapshot: WidgetSnapshot) {
     val incomeIntent = buildQuickLogIntent(
         context = context,
         type = "income"
+    )
+    val debtIntent = buildQuickLogIntent(
+        context = context,
+        type = "debt"
     )
 
     Column(
@@ -262,13 +267,23 @@ private fun WalletWidgetContent(snapshot: WidgetSnapshot) {
                 modifier = GlanceModifier.defaultWeight()
             )
 
-            Spacer(modifier = GlanceModifier.width(8.dp))
+            Spacer(modifier = GlanceModifier.width(6.dp))
 
             WidgetQuickLogButton(
                 symbol = "↙",
                 symbolColor = WIDGET_EMERALD,
                 label = "Income",
                 intent = incomeIntent,
+                modifier = GlanceModifier.defaultWeight()
+            )
+
+            Spacer(modifier = GlanceModifier.width(6.dp))
+
+            WidgetQuickLogButton(
+                symbol = "⇄",
+                symbolColor = WIDGET_WARNING,
+                label = "Debt",
+                intent = debtIntent,
                 modifier = GlanceModifier.defaultWeight()
             )
         }
@@ -295,7 +310,7 @@ private fun WidgetQuickLogButton(
                 .background(WIDGET_ELEVATED)
                 .cornerRadius(13.dp)
                 .clickable(actionStartActivity(intent))
-                .padding(vertical = 10.dp, horizontal = 8.dp),
+                .padding(vertical = 10.dp, horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -303,17 +318,17 @@ private fun WidgetQuickLogButton(
                 text = symbol,
                 style = TextStyle(
                     color = ColorProvider(symbolColor),
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Bold
                 ),
                 maxLines = 1
             )
-            Spacer(modifier = GlanceModifier.width(5.dp))
+            Spacer(modifier = GlanceModifier.width(3.dp))
             Text(
                 text = label,
                 style = TextStyle(
                     color = ColorProvider(WIDGET_TEXT_PRIMARY),
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Medium
                 ),
                 maxLines = 1
@@ -387,11 +402,15 @@ private fun buildQuickLogIntent(
     context: Context,
     type: String
 ): Intent {
-    val normalized = if (type.equals("income", ignoreCase = true)) "income" else "expense"
-    val actionName = if (normalized == "income") {
-        "com.moneytracker.app.action.QUICK_LOG_INCOME"
-    } else {
-        "com.moneytracker.app.action.QUICK_LOG_EXPENSE"
+    val normalized = when {
+        type.equals("income", ignoreCase = true) -> "income"
+        type.equals("debt", ignoreCase = true) -> "debt"
+        else -> "expense"
+    }
+    val actionName = when (normalized) {
+        "income" -> "com.moneytracker.app.action.QUICK_LOG_INCOME"
+        "debt" -> "com.moneytracker.app.action.QUICK_LOG_DEBT"
+        else -> "com.moneytracker.app.action.QUICK_LOG_EXPENSE"
     }
     val uri = Uri.Builder()
         .scheme("moneytracker")

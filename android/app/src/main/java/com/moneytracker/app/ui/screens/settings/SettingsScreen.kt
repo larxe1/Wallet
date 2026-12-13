@@ -735,6 +735,40 @@ fun SettingsScreen(
             ObsidianSurfaceCard(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Auto-sort categories",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = ObsidianColors.TextPrimary
+                        )
+                        Text(
+                            text = "Prioritize frequent categories and auto-suggest matches as you type",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ObsidianColors.TextSecondary
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Switch(
+                        checked = state.autoSortCategories,
+                        onCheckedChange = { enabled -> viewModel.saveAutoSortCategories(enabled) },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = ObsidianColors.TextOnAccent,
+                            checkedTrackColor = ObsidianColors.EmeraldPrimary,
+                            uncheckedThumbColor = ObsidianColors.TextSecondary,
+                            uncheckedTrackColor = ObsidianColors.JadeElevated
+                        )
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+                HorizontalDivider(color = ObsidianColors.Hairline)
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     EmeraldPrimaryButton(

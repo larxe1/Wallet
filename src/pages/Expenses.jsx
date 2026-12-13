@@ -105,7 +105,7 @@ const Expenses = () => {
   } = useExpenses(selectedMonth, selectedYear);
   const { recurring } = useRecurring();
   const { wallets } = useWallets();
-  const { categories } = useCategories();
+  const { categories, keywordStats, usageMap, recordKeywordUsage } = useCategories();
   const { paymentMethods } = usePaymentMethods();
   const { budgetSettings, sinkingFunds } = useBudgetPlan(selectedMonth, selectedYear);
   const { showToast, confirm } = useFeedback();
@@ -849,6 +849,14 @@ const Expenses = () => {
               showToast(`Failed to update expense: ${res.error}`, 'error');
               return;
             }
+            if (
+              updateData.description &&
+              updateData.category_id &&
+              (updateData.category_id !== editingExpense.category_id ||
+                updateData.description !== editingExpense.description)
+            ) {
+              recordKeywordUsage(updateData.description, updateData.category_id);
+            }
             showToast('Expense updated', 'success');
           } else if (data.is_installment && data.installment_months > 1) {
             const { is_installment, installment_months, ...expenseData } = data;
@@ -874,6 +882,9 @@ const Expenses = () => {
               showToast(`Failed to create installments: ${res.error}`, 'error');
               return;
             }
+            if (expenseData.description && expenseData.category_id) {
+              recordKeywordUsage(expenseData.description, expenseData.category_id);
+            }
             showToast(`Added ${installment_months} monthly installments`, 'success');
           } else {
             const { is_installment, installment_months, ...expenseData } = data;
@@ -893,6 +904,9 @@ const Expenses = () => {
         variableBills={variableBills}
         sinkingFunds={sinkingFunds}
         utilitiesBudgetActive={utilitiesBudgetActive}
+        keywordStats={keywordStats}
+        usageMap={usageMap}
+        autoSortEnabled={budgetSettings?.auto_sort_categories !== false}
       />
     </div>
   );

@@ -18,6 +18,8 @@ const OPTIONAL_BACKUP_COLLECTIONS = [
   'sinking_funds',
   'variable_bill_months',
   'bucket_transfers',
+  'debts',
+  'debt_payments',
 ];
 
 /**
@@ -181,6 +183,8 @@ export function buildFullBackupJson({
   sinkingFunds = [],
   variableBillMonths = [],
   bucketTransfers = [],
+  debts = [],
+  debtPayments = [],
 } = {}) {
   const safeWallets = Array.isArray(wallets) ? wallets : [];
   const safeCategories = Array.isArray(categories) ? categories : [];
@@ -191,6 +195,8 @@ export function buildFullBackupJson({
   const safeSinkingFunds = Array.isArray(sinkingFunds) ? sinkingFunds : [];
   const safeVariableBillMonths = Array.isArray(variableBillMonths) ? variableBillMonths : [];
   const safeBucketTransfers = Array.isArray(bucketTransfers) ? bucketTransfers : [];
+  const safeDebts = Array.isArray(debts) ? debts : [];
+  const safeDebtPayments = Array.isArray(debtPayments) ? debtPayments : [];
 
   const payload = {
     schema_version: BACKUP_SCHEMA_VERSION,
@@ -207,6 +213,8 @@ export function buildFullBackupJson({
       sinking_funds: safeSinkingFunds.length,
       variable_bill_months: safeVariableBillMonths.length,
       bucket_transfers: safeBucketTransfers.length,
+      debts: safeDebts.length,
+      debt_payments: safeDebtPayments.length,
     },
     data: {
       wallets: safeWallets,
@@ -219,6 +227,8 @@ export function buildFullBackupJson({
       sinking_funds: safeSinkingFunds,
       variable_bill_months: safeVariableBillMonths,
       bucket_transfers: safeBucketTransfers,
+      debts: safeDebts,
+      debt_payments: safeDebtPayments,
     },
   };
 
@@ -358,6 +368,8 @@ export function validateBackupJson(rawText) {
       ? data.variable_bill_months.length
       : 0,
     bucket_transfers: Array.isArray(data.bucket_transfers) ? data.bucket_transfers.length : 0,
+    debts: Array.isArray(data.debts) ? data.debts.length : 0,
+    debt_payments: Array.isArray(data.debt_payments) ? data.debt_payments.length : 0,
   };
 
   if (parsed.counts && typeof parsed.counts === 'object' && !Array.isArray(parsed.counts)) {

@@ -3,6 +3,7 @@ import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { motion } from 'motion/react';
 import {
   CalendarDays,
+  HandCoins,
   LayoutGrid,
   LogOut,
   Receipt,
@@ -21,6 +22,7 @@ const PRIMARY_NAV_ITEMS = [
   { path: '/income', label: 'Income', icon: TrendingUp },
   { path: '/calendar', label: 'Calendar', icon: CalendarDays },
   { path: '/recurring', label: 'Recurring', icon: Repeat },
+  { path: '/debts', label: 'Debts', icon: HandCoins },
 ];
 
 const Sidebar = ({ onOpenChangelog }) => {

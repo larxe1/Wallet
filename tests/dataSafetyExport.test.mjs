@@ -223,3 +223,29 @@ test('fetchAllPages paginates across multiple pages, handles exact boundary, and
   assert.equal(errRes.data, null);
   assert.equal(errRes.error.message, 'Network timeout');
 });
+
+test('buildFullBackupJson and validateBackupJson round-trip debts and debt_payments cleanly', () => {
+  const jsonText = buildFullBackupJson({
+    exportedAt: '2026-12-13T12:00:00.000Z',
+    appVersion: '2.8.0',
+    wallets: [{ id: 'w1', name: 'My Wallet' }],
+    categories: [{ id: 'c1', name: 'Grocery' }],
+    paymentMethods: [{ id: 'pm1', label: 'Cash', type: 'cash' }],
+    expenses: [{ id: 'e1', amount: 250, expense_date: '2026-12-13' }],
+    income: [{ id: 'i1', amount: 5000, income_date: '2026-12-13' }],
+    debts: [
+      { id: 'd1', borrower_name: 'Juan', amount: 3000, paid_amount: 1000, status: 'partial' },
+    ],
+    debtPayments: [
+      { id: 'dp1', debt_id: 'd1', amount: 1000, paid_date: '2026-12-13', track_as_income: false },
+    ],
+  });
+
+  const res = validateBackupJson(jsonText);
+  assert.equal(res.valid, true);
+  assert.deepEqual(res.errors, []);
+  assert.deepEqual(res.warnings, []);
+  assert.equal(res.summary.counts.debts, 1);
+  assert.equal(res.summary.counts.debt_payments, 1);
+  assert.equal(res.summary.totalRecords, 7);
+});

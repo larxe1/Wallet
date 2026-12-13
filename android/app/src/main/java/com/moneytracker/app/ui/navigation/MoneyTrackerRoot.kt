@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.material.icons.rounded.Handshake
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Settings
@@ -68,6 +69,7 @@ import androidx.navigation.compose.rememberNavController
 import com.moneytracker.app.ui.components.MoneyTrackerLogoMark
 import com.moneytracker.app.ui.screens.calendar.CalendarScreen
 import com.moneytracker.app.ui.screens.dashboard.DashboardScreen
+import com.moneytracker.app.ui.screens.debts.DebtsScreen
 import com.moneytracker.app.ui.screens.expenses.ExpensesScreen
 import com.moneytracker.app.ui.screens.income.IncomeScreen
 import com.moneytracker.app.ui.screens.login.LoginScreen
@@ -78,6 +80,7 @@ import com.moneytracker.app.viewmodel.AppContainer
 import com.moneytracker.app.viewmodel.AuthViewModel
 import com.moneytracker.app.viewmodel.CalendarViewModel
 import com.moneytracker.app.viewmodel.DashboardViewModel
+import com.moneytracker.app.viewmodel.DebtsViewModel
 import com.moneytracker.app.viewmodel.ExpensesViewModel
 import com.moneytracker.app.viewmodel.IncomeViewModel
 import com.moneytracker.app.viewmodel.RecurringViewModel
@@ -90,6 +93,7 @@ private object Routes {
     const val INCOME = "income"
     const val CALENDAR = "calendar"
     const val RECURRING = "recurring"
+    const val DEBTS = "debts"
     const val SETTINGS = "settings"
 }
 
@@ -156,11 +160,14 @@ private fun AuthenticatedShell(
     val incomeViewModel: IncomeViewModel = viewModel(factory = container.viewModelFactory)
     val calendarViewModel: CalendarViewModel = viewModel(factory = container.viewModelFactory)
     val recurringViewModel: RecurringViewModel = viewModel(factory = container.viewModelFactory)
+    val debtsViewModel: DebtsViewModel = viewModel(factory = container.viewModelFactory)
     val settingsViewModel: SettingsViewModel = viewModel(factory = container.viewModelFactory)
 
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route ?: Routes.DASHBOARD
     val isSettingsRoute = currentRoute == Routes.SETTINGS
+    val isDebtsRoute = currentRoute == Routes.DEBTS
+    val isSubRoute = isSettingsRoute || isDebtsRoute
 
     fun navigateToTab(route: String) {
         navController.navigate(route) {
@@ -169,6 +176,14 @@ private fun AuthenticatedShell(
             }
             launchSingleTop = true
             restoreState = true
+        }
+    }
+
+    fun navigateToDebts() {
+        if (!isDebtsRoute) {
+            navController.navigate(Routes.DEBTS) {
+                launchSingleTop = true
+            }
         }
     }
 
@@ -229,6 +244,30 @@ private fun AuthenticatedShell(
                     }
                     Spacer(modifier = Modifier.weight(1f))
                     NavigationRailItem(
+                        selected = isDebtsRoute,
+                        onClick = { navigateToDebts() },
+                        icon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Handshake,
+                                contentDescription = "Debts"
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = "Debts",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        colors = NavigationRailItemDefaults.colors(
+                            selectedIconColor = ObsidianColors.EmeraldPrimary,
+                            selectedTextColor = ObsidianColors.EmeraldPrimary,
+                            indicatorColor = ObsidianColors.EmeraldPrimary.copy(alpha = 0.16f),
+                            unselectedIconColor = ObsidianColors.TextSecondary,
+                            unselectedTextColor = ObsidianColors.TextSecondary
+                        )
+                    )
+                    NavigationRailItem(
                         selected = isSettingsRoute,
                         onClick = { navigateToSettings() },
                         icon = {
@@ -266,6 +305,7 @@ private fun AuthenticatedShell(
                 topBar = {
                     val topBarTitle = when (currentRoute) {
                         Routes.SETTINGS -> "Settings"
+                        Routes.DEBTS -> "Debts"
                         Routes.EXPENSES -> "Expenses"
                         Routes.INCOME -> "Income"
                         Routes.CALENDAR -> "Calendar"
@@ -280,7 +320,7 @@ private fun AuthenticatedShell(
                             navigationIconContentColor = ObsidianColors.TextPrimary
                         ),
                         navigationIcon = {
-                            if (isSettingsRoute) {
+                            if (isSubRoute) {
                                 IconButton(
                                     onClick = { navController.popBackStack() },
                                     modifier = Modifier.size(48.dp)
@@ -294,7 +334,7 @@ private fun AuthenticatedShell(
                         },
                         title = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (!isSettingsRoute && !useNavRail && currentRoute == Routes.DASHBOARD) {
+                                if (!isSubRoute && !useNavRail && currentRoute == Routes.DASHBOARD) {
                                     MoneyTrackerLogoMark(size = 26.dp)
                                     Spacer(modifier = Modifier.width(10.dp))
                                 }
@@ -310,7 +350,17 @@ private fun AuthenticatedShell(
                             }
                         },
                         actions = {
-                            if (!isSettingsRoute && !useNavRail) {
+                            if (!isSubRoute && !useNavRail) {
+                                IconButton(
+                                    onClick = { navigateToDebts() },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Handshake,
+                                        contentDescription = "Debts",
+                                        tint = ObsidianColors.Warning
+                                    )
+                                }
                                 IconButton(
                                     onClick = { navigateToSettings() },
                                     modifier = Modifier.size(48.dp)
@@ -326,7 +376,7 @@ private fun AuthenticatedShell(
                     )
                 },
                 bottomBar = {
-                    if (!useNavRail && !isSettingsRoute) {
+                    if (!useNavRail && !isSubRoute) {
                         Surface(
                             color = ObsidianColors.JadeSurface,
                             tonalElevation = 0.dp
@@ -402,7 +452,7 @@ private fun AuthenticatedShell(
                         .fillMaxSize()
                         .padding(innerPadding)
                         .then(
-                            if (useNavRail || isSettingsRoute) Modifier.navigationBarsPadding()
+                            if (useNavRail || isSubRoute) Modifier.navigationBarsPadding()
                             else Modifier
                         )
                 ) {
@@ -411,6 +461,7 @@ private fun AuthenticatedShell(
                             viewModel = dashboardViewModel,
                             onNavigateToRecurring = { navigateToTab(Routes.RECURRING) },
                             onNavigateToExpenses = { navigateToTab(Routes.EXPENSES) },
+                            onNavigateToDebts = { navigateToDebts() },
                             onSnackbar = showSnackbar
                         )
                     }
@@ -435,6 +486,12 @@ private fun AuthenticatedShell(
                     composable(Routes.RECURRING) {
                         RecurringScreen(
                             viewModel = recurringViewModel,
+                            onSnackbar = showSnackbar
+                        )
+                    }
+                    composable(Routes.DEBTS) {
+                        DebtsScreen(
+                            viewModel = debtsViewModel,
                             onSnackbar = showSnackbar
                         )
                     }

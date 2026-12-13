@@ -743,6 +743,9 @@ fun ExpensesScreen(
             paymentMethods = uiState.paymentMethods,
             variableBillRules = uiState.variableBillRules,
             sinkingFunds = uiState.sinkingFunds,
+            keywordStats = uiState.keywordStats,
+            usageSummaries = uiState.usageSummaries,
+            autoSortCategories = uiState.autoSortCategories,
             onDismiss = {
                 isFormOpen = false
                 editingExpense = null

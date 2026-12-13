@@ -99,6 +99,7 @@ data class Expense(
     @SerialName("expense_date") val expenseDate: String,
     @SerialName("is_recurring") val isRecurring: Boolean? = null,
     @SerialName("recurring_id") val recurringId: String? = null,
+    @SerialName("recurring_occurrence_date") val recurringOccurrenceDate: String? = null,
     @SerialName("expense_class") val expenseClass: String? = null,
     @SerialName("variable_bill_id") val variableBillId: String? = null,
     @SerialName("use_emergency_fund") val useEmergencyFund: Boolean = false,
@@ -134,6 +135,7 @@ data class Income(
     val description: String? = null,
     @SerialName("income_date") val incomeDate: String,
     @SerialName("recurring_id") val recurringId: String? = null,
+    @SerialName("recurring_occurrence_date") val recurringOccurrenceDate: String? = null,
     @SerialName("budget_allocation") val budgetAllocation: String? = null,
     @SerialName("sinking_fund_id") val sinkingFundId: String? = null,
     @SerialName("allocation_splits") val allocationSplits: IncomeAllocationSplits? = null,
@@ -180,6 +182,7 @@ data class BudgetSettings(
     @SerialName("default_spillover_wants_pct") val defaultSpilloverWantsPct: Double = 50.0,
     @SerialName("grocery_budget") val groceryBudget: Double = 8000.0,
     @SerialName("utilities_budget") val utilitiesBudget: Double = 0.0,
+    @SerialName("auto_sort_categories") val autoSortCategories: Boolean = true,
     @SerialName("updated_at") val updatedAt: String? = null
 )
 
@@ -293,6 +296,7 @@ data class ExpenseInsert(
     @SerialName("expense_date") val expenseDate: String,
     @SerialName("is_recurring") val isRecurring: Boolean? = null,
     @SerialName("recurring_id") val recurringId: String? = null,
+    @SerialName("recurring_occurrence_date") val recurringOccurrenceDate: String? = null,
     @SerialName("expense_class") val expenseClass: String? = null,
     @SerialName("variable_bill_id") val variableBillId: String? = null,
     @SerialName("use_emergency_fund") val useEmergencyFund: Boolean = false,
@@ -338,6 +342,7 @@ data class IncomeInsert(
     val description: String? = null,
     @SerialName("income_date") val incomeDate: String,
     @SerialName("recurring_id") val recurringId: String? = null,
+    @SerialName("recurring_occurrence_date") val recurringOccurrenceDate: String? = null,
     @SerialName("budget_allocation") val budgetAllocation: String? = null,
     @SerialName("sinking_fund_id") val sinkingFundId: String? = null,
     @SerialName("allocation_splits") val allocationSplits: IncomeAllocationSplits? = null,
@@ -351,6 +356,7 @@ data class IncomeUpdate(
     val description: String? = null,
     @SerialName("income_date") val incomeDate: String,
     @SerialName("recurring_id") val recurringId: String? = null,
+    @SerialName("recurring_occurrence_date") val recurringOccurrenceDate: String? = null,
     @SerialName("budget_allocation") val budgetAllocation: String? = null,
     @SerialName("sinking_fund_id") val sinkingFundId: String? = null,
     @SerialName("allocation_splits") val allocationSplits: IncomeAllocationSplits? = null
@@ -407,6 +413,7 @@ data class BudgetSettingsUpsert(
     @SerialName("default_spillover_wants_pct") val defaultSpilloverWantsPct: Double = 50.0,
     @SerialName("grocery_budget") val groceryBudget: Double = 8000.0,
     @SerialName("utilities_budget") val utilitiesBudget: Double = 0.0,
+    @SerialName("auto_sort_categories") val autoSortCategories: Boolean = true,
     @SerialName("updated_at") val updatedAt: String? = null
 )
 
@@ -1032,3 +1039,113 @@ data class WidgetSnapshot(
     val displayedWalletId: String?
         get() = activeWallet?.id
 }
+
+// --- v2.8 Debt Tracker & Smart Categories ---
+
+@Serializable
+data class Debt(
+    val id: String,
+    @SerialName("user_id") val userId: String = "",
+    @SerialName("borrower_name") val borrowerName: String,
+    val amount: Double,
+    @SerialName("paid_amount") val paidAmount: Double = 0.0,
+    val description: String? = null,
+    @SerialName("lent_date") val lentDate: String,
+    @SerialName("due_date") val dueDate: String? = null,
+    val status: String = "open", // "open" | "partial" | "paid"
+    @SerialName("default_track_as_income") val defaultTrackAsIncome: Boolean = false,
+    @SerialName("default_income_allocation") val defaultIncomeAllocation: String = "exclude",
+    @SerialName("settled_at") val settledAt: String? = null,
+    @SerialName("created_at") val createdAt: String? = null,
+    @SerialName("updated_at") val updatedAt: String? = null
+) {
+    val remainingAmount: Double
+        get() = kotlin.math.max(0.0, amount - paidAmount)
+}
+
+@Serializable
+data class DebtInsert(
+    @SerialName("user_id") val userId: String,
+    @SerialName("borrower_name") val borrowerName: String,
+    val amount: Double,
+    @SerialName("paid_amount") val paidAmount: Double = 0.0,
+    val description: String? = null,
+    @SerialName("lent_date") val lentDate: String,
+    @SerialName("due_date") val dueDate: String? = null,
+    val status: String = "open",
+    @SerialName("default_track_as_income") val defaultTrackAsIncome: Boolean = false,
+    @SerialName("default_income_allocation") val defaultIncomeAllocation: String = "exclude",
+    @SerialName("settled_at") val settledAt: String? = null
+)
+
+@Serializable
+data class DebtUpdate(
+    @SerialName("borrower_name") val borrowerName: String? = null,
+    val amount: Double? = null,
+    @SerialName("paid_amount") val paidAmount: Double? = null,
+    val description: String? = null,
+    @SerialName("lent_date") val lentDate: String? = null,
+    @SerialName("due_date") val dueDate: String? = null,
+    val status: String? = null,
+    @SerialName("default_track_as_income") val defaultTrackAsIncome: Boolean? = null,
+    @SerialName("default_income_allocation") val defaultIncomeAllocation: String? = null,
+    @SerialName("settled_at") val settledAt: String? = null,
+    @SerialName("updated_at") val updatedAt: String? = null
+)
+
+@Serializable
+data class DebtPayment(
+    val id: String,
+    @SerialName("user_id") val userId: String = "",
+    @SerialName("debt_id") val debtId: String,
+    val amount: Double,
+    @SerialName("paid_date") val paidDate: String,
+    @SerialName("track_as_income") val trackAsIncome: Boolean = false,
+    @SerialName("income_allocation") val incomeAllocation: String? = null,
+    @SerialName("income_id") val incomeId: String? = null,
+    val note: String? = null,
+    @SerialName("created_at") val createdAt: String? = null
+)
+
+@Serializable
+data class DebtPaymentInsert(
+    @SerialName("user_id") val userId: String,
+    @SerialName("debt_id") val debtId: String,
+    val amount: Double,
+    @SerialName("paid_date") val paidDate: String,
+    @SerialName("track_as_income") val trackAsIncome: Boolean = false,
+    @SerialName("income_allocation") val incomeAllocation: String? = null,
+    @SerialName("income_id") val incomeId: String? = null,
+    val note: String? = null
+)
+
+@Serializable
+data class CategoryKeywordStat(
+    @SerialName("user_id") val userId: String = "",
+    val keyword: String,
+    @SerialName("keyword_type") val keywordType: String = "token", // "phrase" | "token"
+    @SerialName("category_id") val categoryId: String,
+    @SerialName("hit_count") val hitCount: Int = 1,
+    @SerialName("last_used_at") val lastUsedAt: String? = null
+)
+
+@Serializable
+data class CategoryUsageSummary(
+    @SerialName("category_id") val categoryId: String,
+    @SerialName("recent_count") val recentCount: Int = 0,
+    @SerialName("total_count") val totalCount: Int = 0
+)
+
+data class SmartCategoryResult(
+    val orderedCategories: List<Category>,
+    val suggestedCategoryId: String?,
+    val reason: String?
+)
+
+@Serializable
+data class SmartCategoryCacheData(
+    val keywordStats: List<CategoryKeywordStat> = emptyList(),
+    val usageSummaries: List<CategoryUsageSummary> = emptyList(),
+    val autoSortCategories: Boolean = true,
+    val updatedAtEpochMs: Long = 0L
+)

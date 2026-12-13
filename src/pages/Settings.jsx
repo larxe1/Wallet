@@ -28,6 +28,7 @@ import { useBudgetPlan } from '../hooks/useBudgetPlan';
 import { useExpenses } from '../hooks/useExpenses';
 import { useIncome } from '../hooks/useIncome';
 import { useRecurring } from '../hooks/useRecurring';
+import { useDebts } from '../hooks/useDebts';
 import { useFeedback } from '../context/FeedbackContext';
 import {
   computeBudgetPlan,
@@ -148,16 +149,19 @@ const Settings = () => {
   const { expenses: monthExpenses, fetchAllExpenses } = useExpenses(exportMonth, exportYear);
   const { income: monthIncome, fetchAllIncome } = useIncome(exportMonth, exportYear);
   const { recurring } = useRecurring();
+  const { debts, paymentsByDebt } = useDebts();
   const {
     budgetSettings,
     sinkingFunds,
     variableBillMonths,
     bucketTransfers,
+    saveBudgetSettings,
     computePlan,
   } = useBudgetPlan(
     exportMonth,
     exportYear,
   );
+  const [savingAutoSort, setSavingAutoSort] = useState(false);
 
   useEffect(() => {
     fetchDashboardData(exportMonth, exportYear, 'monthly');
@@ -546,6 +550,8 @@ const Settings = () => {
         sinkingFunds,
         variableBillMonths,
         bucketTransfers,
+        debts,
+        debtPayments: Object.values(paymentsByDebt || {}).flat(),
       });
       const today = todayLocalYmd();
       downloadTextFile(
@@ -675,6 +681,32 @@ const Settings = () => {
     if (type === 'credit') return <CreditCard size={13} aria-hidden="true" />;
     if (type === 'debit') return <Landmark size={13} aria-hidden="true" />;
     return <Banknote size={13} aria-hidden="true" />;
+  };
+
+  const autoSortCategoriesEnabled = budgetSettings?.auto_sort_categories !== false;
+
+  const handleToggleAutoSortCategories = async () => {
+    if (savingAutoSort) return;
+    const next = !autoSortCategoriesEnabled;
+    setSavingAutoSort(true);
+    try {
+      const res = await saveBudgetSettings({
+        ...budgetSettings,
+        auto_sort_categories: next,
+      });
+      if (res?.error) {
+        showToast(res.error, 'error');
+      } else {
+        showToast(
+          next
+            ? 'Smart category auto-sorting enabled'
+            : 'Smart category auto-sorting disabled',
+          'success',
+        );
+      }
+    } finally {
+      setSavingAutoSort(false);
+    }
   };
 
   return (
@@ -979,62 +1011,115 @@ const Settings = () => {
             </div>
           </div>
 
-          <div className="set-card set-categories-grid">
-            {categories.map((cat, idx) => (
-              <motion.div
-                key={cat.id}
-                className="set-category-chip"
-                initial={{ opacity: 0, scale: 0.96 }}
-                animate={{ opacity: 1, scale: 1 }}
-                transition={{
-                  duration: 0.18,
-                  delay: Math.min(idx * 0.015, 0.18),
-                  ease: [0.16, 1, 0.3, 1]
+          <div className="set-card">
+            <div className="set-list-item" style={{ marginBottom: '4px' }}>
+              <div className="set-pm-label-stack">
+                <label
+                  htmlFor="settings-auto-sort-switch"
+                  className="set-item-name"
+                  style={{ cursor: 'pointer' }}
+                >
+                  Auto-sort categories by usage &amp; description
+                </label>
+                <span className="set-pm-cycle-pill">
+                  Prioritizes frequently used categories and matches merchant keywords as you type
+                </span>
+              </div>
+              <button
+                id="settings-auto-sort-switch"
+                type="button"
+                role="switch"
+                aria-checked={autoSortCategoriesEnabled}
+                disabled={savingAutoSort}
+                onClick={handleToggleAutoSortCategories}
+                style={{
+                  width: '44px',
+                  height: '24px',
+                  padding: '3px',
+                  borderRadius: '999px',
+                  background: autoSortCategoriesEnabled
+                    ? 'linear-gradient(135deg, #35D49A 0%, #17A376 100%)'
+                    : 'var(--bg-surface-muted, #1D2E2A)',
+                  border: autoSortCategoriesEnabled
+                    ? '1px solid rgba(40, 201, 145, 0.5)'
+                    : '1px solid rgba(255, 255, 255, 0.14)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: autoSortCategoriesEnabled ? 'flex-end' : 'flex-start',
+                  cursor: savingAutoSort ? 'not-allowed' : 'pointer',
+                  flexShrink: 0,
+                  opacity: savingAutoSort ? 0.6 : 1,
                 }}
               >
-                <div className="set-cat-chip-controls">
-                  <button
-                    type="button"
-                    className="set-cat-ctrl-btn"
-                    onClick={() => {
-                      setEditingCategory(cat);
-                      setShowCategoryForm(true);
-                    }}
-                    aria-label={`Edit category ${cat.name}`}
-                    title="Rename or change icon"
-                  >
-                    <Pencil size={12} />
-                  </button>
-                  {categories.length > 1 && (
+                <span
+                  style={{
+                    width: '16px',
+                    height: '16px',
+                    borderRadius: '50%',
+                    background: autoSortCategoriesEnabled ? '#03130D' : '#EEF6F1',
+                    boxShadow: '0 1px 4px rgba(0, 0, 0, 0.35)',
+                  }}
+                />
+              </button>
+            </div>
+
+            <div className="set-categories-grid">
+              {categories.map((cat, idx) => (
+                <motion.div
+                  key={cat.id}
+                  className="set-category-chip"
+                  initial={{ opacity: 0, scale: 0.96 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  transition={{
+                    duration: 0.18,
+                    delay: Math.min(idx * 0.015, 0.18),
+                    ease: [0.16, 1, 0.3, 1]
+                  }}
+                >
+                  <div className="set-cat-chip-controls">
                     <button
                       type="button"
                       className="set-cat-ctrl-btn"
-                      onClick={() => handleOpenMergeModal(cat)}
-                      aria-label={`Merge category ${cat.name}`}
-                      title="Merge into another category"
+                      onClick={() => {
+                        setEditingCategory(cat);
+                        setShowCategoryForm(true);
+                      }}
+                      aria-label={`Edit category ${cat.name}`}
+                      title="Rename or change icon"
                     >
-                      <GitMerge size={12} />
+                      <Pencil size={12} />
                     </button>
-                  )}
-                  {!cat.is_default && (
-                    <button
-                      type="button"
-                      className="set-cat-ctrl-btn is-delete"
-                      onClick={() => handleDeleteCategory(cat)}
-                      aria-label={`Delete category ${cat.name}`}
-                      title="Delete category"
-                    >
-                      <Trash2 size={12} />
-                    </button>
-                  )}
-                </div>
-                <span className="set-cat-emoji-badge" aria-hidden="true">
-                  <CategoryIcon categoryName={cat.name} storedIcon={cat.icon} size={15} />
-                </span>
-                <span className="set-cat-name">{cat.name}</span>
-                {cat.is_default && <span className="set-cat-default-tag">Default</span>}
-              </motion.div>
-            ))}
+                    {categories.length > 1 && (
+                      <button
+                        type="button"
+                        className="set-cat-ctrl-btn"
+                        onClick={() => handleOpenMergeModal(cat)}
+                        aria-label={`Merge category ${cat.name}`}
+                        title="Merge into another category"
+                      >
+                        <GitMerge size={12} />
+                      </button>
+                    )}
+                    {!cat.is_default && (
+                      <button
+                        type="button"
+                        className="set-cat-ctrl-btn is-delete"
+                        onClick={() => handleDeleteCategory(cat)}
+                        aria-label={`Delete category ${cat.name}`}
+                        title="Delete category"
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    )}
+                  </div>
+                  <span className="set-cat-emoji-badge" aria-hidden="true">
+                    <CategoryIcon categoryName={cat.name} storedIcon={cat.icon} size={15} />
+                  </span>
+                  <span className="set-cat-name">{cat.name}</span>
+                  {cat.is_default && <span className="set-cat-default-tag">Default</span>}
+                </motion.div>
+              ))}
+            </div>
           </div>
         </section>
 

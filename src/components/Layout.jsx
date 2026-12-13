@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowRight,
   CalendarDays,
+  HandCoins,
   LayoutGrid,
   LogOut,
   Receipt,
@@ -33,6 +34,7 @@ const QUICK_PAGES = [
   { path: '/income', label: 'Income', hint: 'Earnings ledger', icon: TrendingUp },
   { path: '/calendar', label: 'Calendar', hint: 'Daily schedule & projections', icon: CalendarDays },
   { path: '/recurring', label: 'Recurring', hint: 'Automated rules', icon: Repeat },
+  { path: '/debts', label: 'Debts', hint: 'Money owed to me', icon: HandCoins },
   { path: '/settings', label: 'Settings', hint: 'Cards & categories', icon: SlidersHorizontal },
 ];
 

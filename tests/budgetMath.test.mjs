@@ -9,6 +9,7 @@ import {
   computeInstallmentPlans,
   computeMonthCloseoutSummary,
   computeNextRecurringDate,
+  computeNextScheduledAfter,
   computeTodaySpent,
   computeUpcomingBillReminders,
   DEFAULT_BUDGET_SETTINGS,
@@ -41,6 +42,7 @@ import {
   toCents,
   V2_5_MIGRATION_REQUIRED_ERROR,
   V2_7_MIGRATION_REQUIRED_ERROR,
+  V2_8_MIGRATION_REQUIRED_ERROR,
 } from '../src/utils/budgetMath.js';
 
 const GOLDEN = JSON.parse(
@@ -3813,4 +3815,177 @@ test('v2.7: computeBudgetForecast clean baseline (Next Month + 12-month simulati
   assert.equal(deficitForecast.months[0].isDeficit, true);
   assertNear(deficitForecast.months[0].emergencyAllocation, 0);
   assertNear(deficitForecast.months[0].wantsAllowance, -5000);
+});
+
+test('v2.8: early recurring pay (same-month, cross-month Dec 29 -> Jan 2, 30-day interval anchor, no double projection)', () => {
+  assert.equal(DEFAULT_BUDGET_SETTINGS.auto_sort_categories, true);
+  assert.ok(V2_8_MIGRATION_REQUIRED_ERROR.includes('20261213_v2_8_debts_early_pay_smart_categories.sql'));
+
+  // 1. Same-month early pay: monthly bill due Dec 15 paid early on Dec 10
+  const sameMonthRule = {
+    id: 'r-same-early',
+    type: 'expense',
+    amount: 4500,
+    description: 'PLDT Fiber',
+    wallet_id: 'w1',
+    frequency_type: 'monthly',
+    day_of_month: 15,
+    expense_class: 'essential',
+    is_active: true,
+    last_posted_date: '2026-12-15',
+  };
+  const sameMonthExpense = {
+    id: 'e-same-early',
+    wallet_id: 'w1',
+    amount: 4500,
+    description: 'PLDT Fiber',
+    expense_date: '2026-12-10',
+    is_recurring: true,
+    recurring_id: 'r-same-early',
+    recurring_occurrence_date: '2026-12-15',
+    expense_class: 'essential',
+  };
+
+  assert.equal(computeNextRecurringDate(sameMonthRule, '2026-12-10'), '2027-01-15');
+  assert.equal(computeNextScheduledAfter(sameMonthRule, '2026-12-15'), '2027-01-15');
+
+  const decSameProj = projectRecurringForMonth([sameMonthRule], 2026, 12, [sameMonthExpense], []);
+  assert.equal(decSameProj.projectedExpenses.length, 0);
+  const janSameProj = projectRecurringForMonth([sameMonthRule], 2027, 1, [sameMonthExpense], []);
+  assert.equal(janSameProj.projectedExpenses.length, 1);
+  assert.equal(janSameProj.projectedExpenses[0].expense_date, '2027-01-15');
+
+  const decSamePlan = computeBudgetPlan({
+    year: 2026,
+    month: 12,
+    monthExpenses: [sameMonthExpense],
+    allExpenses: [sameMonthExpense],
+    monthIncome: [{ id: 'i1', wallet_id: 'w1', amount: 20000, income_date: '2026-12-01', budget_allocation: 'budget' }],
+    recurring: [sameMonthRule],
+    budgetSettings: { emergency_mode: 'fixed', emergency_value: 0, grocery_budget: 0 },
+    todayYmd: '2026-12-10',
+  });
+  assertNear(decSamePlan.essentialRecurringUnposted, 0);
+  assertNear(decSamePlan.postedEssentialExpenses, 4500);
+  assertNear(decSamePlan.committedEssentials, 4500);
+
+  const decReminders = computeUpcomingBillReminders({
+    recurring: [sameMonthRule],
+    expenses: [sameMonthExpense],
+    todayYmd: '2026-12-10',
+    leadDays: 7,
+  });
+  assert.equal(decReminders.length, 0);
+
+  // 2. Cross-month early pay: monthly bill due Jan 2 paid early on Dec 29
+  const crossMonthRule = {
+    id: 'r-cross-early',
+    type: 'expense',
+    amount: 12000,
+    description: 'Condo Rent',
+    wallet_id: 'w1',
+    frequency_type: 'monthly',
+    day_of_month: 2,
+    expense_class: 'essential',
+    is_active: true,
+    last_posted_date: '2027-01-02',
+  };
+  const crossMonthExpense = {
+    id: 'e-cross-early',
+    wallet_id: 'w1',
+    amount: 12000,
+    description: 'Condo Rent',
+    expense_date: '2026-12-29',
+    is_recurring: true,
+    recurring_id: 'r-cross-early',
+    recurring_occurrence_date: '2027-01-02',
+    expense_class: 'essential',
+  };
+
+  assert.equal(computeNextRecurringDate(crossMonthRule, '2026-12-29'), '2027-02-02');
+  assert.equal(computeNextScheduledAfter(crossMonthRule, '2027-01-02'), '2027-02-02');
+
+  // Jan 2027 projection must NOT double-project Jan 2 (even if only Jan expenses [] are passed)
+  const janCrossProj = projectRecurringForMonth([crossMonthRule], 2027, 1, [], []);
+  assert.equal(janCrossProj.projectedExpenses.length, 0);
+  // Also suppressed by recurring_occurrence_date even if last_posted_date were unset
+  const janCrossProjByOcc = projectRecurringForMonth(
+    [{ ...crossMonthRule, last_posted_date: null }],
+    2027,
+    1,
+    [crossMonthExpense],
+    [],
+  );
+  assert.equal(janCrossProjByOcc.projectedExpenses.length, 0);
+  // Feb 2027 still projects Feb 2
+  const febCrossProj = projectRecurringForMonth([crossMonthRule], 2027, 2, [crossMonthExpense], []);
+  assert.equal(febCrossProj.projectedExpenses.length, 1);
+  assert.equal(febCrossProj.projectedExpenses[0].expense_date, '2027-02-02');
+
+  // Jan 2027 budget plan does NOT reserve unposted 12,000 again
+  const janCrossPlan = computeBudgetPlan({
+    year: 2027,
+    month: 1,
+    monthExpenses: [],
+    allExpenses: [crossMonthExpense],
+    monthIncome: [{ id: 'i2', wallet_id: 'w1', amount: 30000, income_date: '2027-01-01', budget_allocation: 'budget' }],
+    recurring: [crossMonthRule],
+    budgetSettings: { emergency_mode: 'fixed', emergency_value: 0, grocery_budget: 0 },
+    todayYmd: '2027-01-01',
+  });
+  assertNear(janCrossPlan.essentialRecurringUnposted, 0);
+  assertNear(janCrossPlan.committedEssentials, 0);
+
+  // 3. 30-day interval anchor preservation when paying Jan 2 early on Dec 29
+  const intervalRule = {
+    id: 'r-int-30',
+    type: 'expense',
+    amount: 2500,
+    description: 'Gym 30-Day Pass',
+    wallet_id: 'w1',
+    frequency_type: 'interval',
+    start_date: '2026-12-03',
+    interval_days: 30,
+    expense_class: 'non_essential',
+    is_active: true,
+    last_posted_date: '2027-01-02',
+  };
+  assert.equal(computeNextRecurringDate(intervalRule, '2026-12-29'), '2027-02-01');
+  assert.equal(computeNextScheduledAfter(intervalRule, '2027-01-02'), '2027-02-01');
+
+  const janIntProj = projectRecurringForMonth([intervalRule], 2027, 1, [], []);
+  assert.equal(janIntProj.projectedExpenses.length, 0);
+  const febIntProj = projectRecurringForMonth([intervalRule], 2027, 2, [], []);
+  assert.equal(febIntProj.projectedExpenses.length, 1);
+  assert.equal(febIntProj.projectedExpenses[0].expense_date, '2027-02-01');
+
+  // 4. Semi-annual, flexible_monthly early pay, and end_date cap on computeNextScheduledAfter
+  const annualRule = {
+    id: 'r-ann-early',
+    type: 'expense',
+    amount: 10000,
+    wallet_id: 'w1',
+    frequency_type: 'annual',
+    start_date: '2026-03-10',
+    day_of_month: 10,
+    is_active: true,
+    last_posted_date: '2027-03-10',
+  };
+  assert.equal(computeNextRecurringDate(annualRule, '2027-02-20'), '2028-03-10');
+  assert.equal(computeNextScheduledAfter(annualRule, '2027-03-10'), '2028-03-10');
+  assert.equal(
+    computeNextScheduledAfter({ ...annualRule, end_date: '2027-12-31' }, '2027-03-10'),
+    null,
+  );
+
+  const flexEarlyRule = {
+    id: 'r-flex-early',
+    type: 'expense',
+    amount: 1500,
+    wallet_id: 'w1',
+    frequency_type: 'flexible_monthly',
+    is_active: true,
+    last_posted_date: '2027-01-01',
+  };
+  assert.equal(computeNextRecurringDate(flexEarlyRule, '2026-12-29'), '2027-02-01');
 });

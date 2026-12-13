@@ -73,12 +73,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.moneytracker.app.data.model.Category
+import com.moneytracker.app.data.model.CategoryKeywordStat
+import com.moneytracker.app.data.model.CategoryUsageSummary
 import com.moneytracker.app.data.model.Expense
 import com.moneytracker.app.data.model.PaymentMethod
 import com.moneytracker.app.data.model.RecurringTransaction
 import com.moneytracker.app.data.model.SinkingFund
 import com.moneytracker.app.data.model.Wallet
 import com.moneytracker.app.domain.FinanceMath
+import com.moneytracker.app.domain.SmartCategoryEngine
 import com.moneytracker.app.ui.theme.MonoStyle
 import com.moneytracker.app.ui.theme.ObsidianColors
 import java.time.Instant
@@ -124,6 +127,9 @@ fun ExpenseFormSheet(
     variableBillRules: List<RecurringTransaction> = emptyList(),
     sinkingFunds: List<SinkingFund> = emptyList(),
     utilitiesBudgetActive: Boolean = false,
+    keywordStats: List<CategoryKeywordStat> = emptyList(),
+    usageSummaries: List<CategoryUsageSummary> = emptyList(),
+    autoSortCategories: Boolean = true,
     defaultDate: String? = null,
     onDismiss: () -> Unit,
     onSave: (
@@ -151,6 +157,25 @@ fun ExpenseFormSheet(
     var description by remember(editingExpense?.id) {
         mutableStateOf(editingExpense?.description.orEmpty())
     }
+    var categoryManuallyPicked by remember(editingExpense?.id) {
+        mutableStateOf(isEditing)
+    }
+    val smartCategoryResult = remember(
+        categories,
+        description,
+        usageSummaries,
+        keywordStats,
+        autoSortCategories
+    ) {
+        SmartCategoryEngine.rankCategories(
+            categories = categories,
+            description = description,
+            usageSummaries = usageSummaries,
+            keywordStats = keywordStats,
+            autoSortEnabled = autoSortCategories
+        )
+    }
+    val orderedCategories = smartCategoryResult.orderedCategories
     var selectedWalletId by remember(editingExpense?.id, wallets) {
         mutableStateOf(
             editingExpense?.walletId
@@ -159,7 +184,7 @@ fun ExpenseFormSheet(
     }
     var selectedCategoryId by remember(editingExpense?.id) {
         mutableStateOf(
-            editingExpense?.categoryId ?: categories.firstOrNull()?.id
+            editingExpense?.categoryId ?: orderedCategories.firstOrNull()?.id
         )
     }
     var selectedPaymentMethodId by remember(editingExpense?.id) {
@@ -239,18 +264,29 @@ fun ExpenseFormSheet(
     var showCalculator by remember { mutableStateOf(false) }
     var showDatePicker by remember { mutableStateOf(false) }
 
-    LaunchedEffect(wallets, categories, paymentMethods, variableBillRules) {
+    LaunchedEffect(
+        wallets,
+        categories,
+        paymentMethods,
+        variableBillRules,
+        smartCategoryResult.suggestedCategoryId,
+        smartCategoryResult.orderedCategories,
+        categoryManuallyPicked
+    ) {
         if (!isEditing && selectedWalletId.isBlank() && wallets.isNotEmpty()) {
             selectedWalletId = FinanceMath.primaryWallet(wallets)?.id.orEmpty()
         }
-        if (!isEditing && selectedCategoryId == null && categories.isNotEmpty()) {
-            val firstCatId = categories.first().id
-            selectedCategoryId = firstCatId
-            if (!userOverrodeVariableBill && !useEmergencyFund && !useSinkingFund && selectedVariableBillId == null) {
-                selectedVariableBillId = FinanceMath.resolveUniqueVariableBillForCategory(
-                    firstCatId,
-                    variableBillRules
-                )?.id
+        if (!isEditing && !categoryManuallyPicked) {
+            val targetCatId = smartCategoryResult.suggestedCategoryId
+                ?: smartCategoryResult.orderedCategories.firstOrNull()?.id
+            if (targetCatId != null && targetCatId != selectedCategoryId) {
+                selectedCategoryId = targetCatId
+                if (!userOverrodeVariableBill && !useEmergencyFund && !useSinkingFund) {
+                    selectedVariableBillId = FinanceMath.resolveUniqueVariableBillForCategory(
+                        targetCatId,
+                        variableBillRules
+                    )?.id
+                }
             }
         }
         if (!isEditing && selectedPaymentMethodId == null && paymentMethods.isNotEmpty()) {
@@ -486,13 +522,53 @@ fun ExpenseFormSheet(
             Spacer(modifier = Modifier.height(14.dp))
 
             // Category Selector
-            Text(
-                text = "Category",
-                style = MaterialTheme.typography.labelLarge,
-                color = ObsidianColors.TextSecondary
-            )
+            val isAutoSuggested = !isEditing &&
+                !categoryManuallyPicked &&
+                smartCategoryResult.suggestedCategoryId != null &&
+                selectedCategoryId == smartCategoryResult.suggestedCategoryId
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Category",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = ObsidianColors.TextSecondary
+                    )
+                    if (isAutoSuggested) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = ObsidianColors.EmeraldPrimary.copy(alpha = 0.18f),
+                            border = BorderStroke(1.dp, ObsidianColors.EmeraldPrimary.copy(alpha = 0.45f))
+                        ) {
+                            Text(
+                                text = "Auto",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = ObsidianColors.EmeraldBright,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+                if (isAutoSuggested && !smartCategoryResult.reason.isNullOrBlank()) {
+                    Text(
+                        text = smartCategoryResult.reason,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ObsidianColors.EmeraldBright,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(start = 8.dp)
+                    )
+                }
+            }
             Spacer(modifier = Modifier.height(6.dp))
-            if (categories.isEmpty()) {
+            if (orderedCategories.isEmpty()) {
                 Text(
                     text = "No categories available",
                     style = MaterialTheme.typography.bodySmall,
@@ -503,11 +579,12 @@ fun ExpenseFormSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    items(categories, key = { it.id }) { category ->
+                    items(orderedCategories, key = { it.id }) { category ->
                         val selected = category.id == selectedCategoryId
                         FilterChip(
                             selected = selected,
                             onClick = {
+                                categoryManuallyPicked = true
                                 selectedCategoryId = category.id
                                 if (!isEditing && !userOverrodeVariableBill && !useEmergencyFund && !useSinkingFund) {
                                     selectedVariableBillId = FinanceMath.resolveUniqueVariableBillForCategory(

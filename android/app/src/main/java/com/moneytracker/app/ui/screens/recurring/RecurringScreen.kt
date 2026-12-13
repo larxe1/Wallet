@@ -1,5 +1,6 @@
 package com.moneytracker.app.ui.screens.recurring
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -21,6 +23,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Repeat
@@ -28,11 +31,13 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.ShoppingBag
 import androidx.compose.material.icons.rounded.TrendingUp
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -57,6 +62,7 @@ import com.moneytracker.app.ui.components.CategoryIcon
 import com.moneytracker.app.ui.components.ConfirmDeleteDialog
 import com.moneytracker.app.ui.components.EmptyStateCard
 import com.moneytracker.app.ui.components.KpiStatTile
+import com.moneytracker.app.ui.components.MarkRecurringPaidSheet
 import com.moneytracker.app.ui.components.ObsidianSurfaceCard
 import com.moneytracker.app.ui.components.RecurringFormSheet
 import com.moneytracker.app.ui.theme.MonoStyle
@@ -76,6 +82,7 @@ fun RecurringScreen(
     var showFormSheet by remember { mutableStateOf(false) }
     var editingItem by remember { mutableStateOf<RecurringTransaction?>(null) }
     var pendingDelete by remember { mutableStateOf<RecurringTransaction?>(null) }
+    var markPaidRule by remember { mutableStateOf<RecurringTransaction?>(null) }
 
     LaunchedEffect(state.message, state.error) {
         val msg = state.message ?: state.error
@@ -189,6 +196,7 @@ fun RecurringScreen(
                 RecurringRuleCard(
                     item = item,
                     onToggleActive = { next -> viewModel.toggleActive(item.id, next) },
+                    onMarkPaid = { markPaidRule = item },
                     onEdit = {
                         editingItem = item
                         showFormSheet = true
@@ -271,6 +279,26 @@ fun RecurringScreen(
             onDismiss = { pendingDelete = null }
         )
     }
+
+    markPaidRule?.let { targetRule ->
+        MarkRecurringPaidSheet(
+            rule = targetRule,
+            paymentMethods = state.paymentMethods,
+            onDismiss = { markPaidRule = null },
+            onConfirm = { paidDate, amount, pmId, occurrenceDate, budgetAlloc ->
+                viewModel.markRecurringPaid(
+                    rule = targetRule,
+                    paidDate = paidDate,
+                    amount = amount,
+                    paymentMethodId = pmId,
+                    occurrenceDate = occurrenceDate,
+                    budgetAllocation = budgetAlloc
+                ) { ok ->
+                    if (ok) markPaidRule = null
+                }
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -278,6 +306,7 @@ fun RecurringScreen(
 private fun RecurringRuleCard(
     item: RecurringTransaction,
     onToggleActive: (Boolean) -> Unit,
+    onMarkPaid: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -568,7 +597,35 @@ private fun RecurringRuleCard(
                 )
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (item.isActive && !isEnded) {
+                    OutlinedButton(
+                        onClick = onMarkPaid,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.55f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = accentColor.copy(alpha = 0.14f),
+                            contentColor = accentColor
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.defaultMinSize(minHeight = 40.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = if (isIncome) "Mark Recv" else "Mark Paid",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            maxLines = 1
+                        )
+                    }
+                }
                 IconButton(
                     onClick = onEdit,
                     modifier = Modifier.size(48.dp)

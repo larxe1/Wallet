@@ -68,6 +68,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -150,6 +151,7 @@ private fun QuickLogOverlaySheet(
     val context = LocalContext.current
     var showCalculator by remember { mutableStateOf(false) }
     var showDatePicker by remember { mutableStateOf(false) }
+    var showDueDatePicker by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.savedSuccess) {
         if (state.savedSuccess) {
@@ -164,8 +166,14 @@ private fun QuickLogOverlaySheet(
         }
     }
 
-    val isExpense = state.type != "income"
-    val accentColor = if (isExpense) ObsidianColors.Danger else ObsidianColors.EmeraldPrimary
+    val isExpense = state.type == "expense"
+    val isIncome = state.type == "income"
+    val isDebt = state.type == "debt"
+    val accentColor = when {
+        isDebt -> ObsidianColors.Warning
+        isIncome -> ObsidianColors.EmeraldPrimary
+        else -> ObsidianColors.Danger
+    }
 
     Box(
         modifier = Modifier
@@ -218,7 +226,11 @@ private fun QuickLogOverlaySheet(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (isExpense) "Quick Expense" else "Quick Income",
+                        text = when {
+                            isDebt -> "Quick Debt (IOU)"
+                            isIncome -> "Quick Income"
+                            else -> "Quick Expense"
+                        },
                         style = MaterialTheme.typography.titleLarge,
                         color = ObsidianColors.TextPrimary,
                         maxLines = 1,
@@ -253,11 +265,12 @@ private fun QuickLogOverlaySheet(
                     return@Column
                 }
 
-                // Expense / Income Toggle
+                // Expense / Income / Debt Toggle
                 ObsidianSegmentedPill(
                     options = listOf(
                         "expense" to "Expense",
-                        "income" to "Income"
+                        "income" to "Income",
+                        "debt" to "Debt"
                     ),
                     selected = state.type,
                     onSelect = { viewModel.setType(it) },
@@ -427,12 +440,44 @@ private fun QuickLogOverlaySheet(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
+                if (isDebt) {
+                    OutlinedTextField(
+                        value = state.borrowerName,
+                        onValueChange = { viewModel.setBorrowerName(it) },
+                        label = { Text("Who owes you?") },
+                        placeholder = { Text("e.g., Alex, Mom") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Words,
+                            imeAction = ImeAction.Next
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = ObsidianColors.ObsidianCanvas,
+                            unfocusedContainerColor = ObsidianColors.ObsidianCanvas,
+                            focusedBorderColor = ObsidianColors.EmeraldPrimary,
+                            unfocusedBorderColor = ObsidianColors.HairlineHover,
+                            focusedLabelColor = ObsidianColors.EmeraldPrimary,
+                            unfocusedLabelColor = ObsidianColors.TextSecondary,
+                            focusedTextColor = ObsidianColors.TextPrimary,
+                            unfocusedTextColor = ObsidianColors.TextPrimary,
+                            cursorColor = ObsidianColors.EmeraldPrimary
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
+
                 // Description Input
                 OutlinedTextField(
                     value = state.description,
                     onValueChange = { viewModel.setDescription(it) },
-                    label = { Text("Description") },
+                    label = { Text(if (isDebt) "Note (optional)" else "Description") },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Sentences,
+                        imeAction = ImeAction.Done
+                    ),
                     shape = RoundedCornerShape(12.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedContainerColor = ObsidianColors.ObsidianCanvas,
@@ -465,14 +510,60 @@ private fun QuickLogOverlaySheet(
                     }
                 } else {
                     if (isExpense) {
-                        ChipSectionLabel("Category")
+                        val displayCategories = state.orderedCategories.ifEmpty { state.categories }
+                        val isAutoSuggested = !state.categoryManuallyPicked &&
+                            state.suggestedCategoryId != null &&
+                            state.selectedCategoryId == state.suggestedCategoryId
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "Category",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = ObsidianColors.TextSecondary
+                                )
+                                if (isAutoSuggested) {
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = ObsidianColors.EmeraldPrimary.copy(alpha = 0.18f),
+                                        border = BorderStroke(1.dp, ObsidianColors.EmeraldPrimary.copy(alpha = 0.45f))
+                                    ) {
+                                        Text(
+                                            text = "Auto",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = ObsidianColors.EmeraldBright,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                            if (isAutoSuggested && !state.suggestionReason.isNullOrBlank()) {
+                                Text(
+                                    text = state.suggestionReason.orEmpty(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ObsidianColors.EmeraldBright,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(start = 8.dp)
+                                )
+                            }
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            state.categories.forEach { cat ->
+                            displayCategories.forEach { cat ->
                                 val selected = state.selectedCategoryId == cat.id
                                 QuickSelectChip(
                                     label = cat.name,
@@ -592,7 +683,7 @@ private fun QuickLogOverlaySheet(
                                 }
                             }
                         }
-                    } else {
+                    } else if (isIncome) {
                         ChipSectionLabel("Where does this go?")
                         val allocOptions = listOf(
                             FinanceMath.INCOME_ALLOC_SPLIT to "50/50 Split",
@@ -660,10 +751,61 @@ private fun QuickLogOverlaySheet(
                                 }
                             }
                         }
+                    } else {
+                        // Debt quick-log settlement options
+                        ChipSectionLabel("When repaid, how should it count?")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            QuickSelectChip(
+                                label = "Don't track",
+                                selected = !state.trackAsIncome,
+                                onClick = { viewModel.setTrackAsIncome(false) }
+                            )
+                            QuickSelectChip(
+                                label = "Count as Income",
+                                selected = state.trackAsIncome,
+                                onClick = { viewModel.setTrackAsIncome(true) }
+                            )
+                        }
+                        if (state.trackAsIncome) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            ChipSectionLabel("Default Allocation")
+                            val debtAllocOptions = listOf(
+                                FinanceMath.INCOME_ALLOC_SPLIT to "50/50 Split",
+                                FinanceMath.INCOME_ALLOC_WANTS to "Wants",
+                                FinanceMath.INCOME_ALLOC_EMERGENCY to "Emergency",
+                                FinanceMath.INCOME_ALLOC_GROCERY to "Grocery",
+                                FinanceMath.INCOME_ALLOC_UTILITIES to "Utilities",
+                                FinanceMath.INCOME_ALLOC_SINKING to "Sinking",
+                                FinanceMath.INCOME_ALLOC_NEXT_MONTH to "Next Month",
+                                FinanceMath.INCOME_ALLOC_BUDGET to "Budget",
+                                FinanceMath.INCOME_ALLOC_EXCLUDE to "Decide Later"
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                debtAllocOptions.forEach { (key, label) ->
+                                    QuickSelectChip(
+                                        label = label,
+                                        selected = state.debtIncomeAllocation == key,
+                                        onClick = { viewModel.setDebtIncomeAllocation(key) }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
+
+                if (isDebt) {
+                    ChipSectionLabel("Lent Date")
+                }
 
                 // Date Picker Trigger + Today/Yesterday Pills + Optional Installment Toggle
                 Row(
@@ -705,6 +847,64 @@ private fun QuickLogOverlaySheet(
                         selectedDateStr = state.dateStr,
                         onSelectDate = { viewModel.setDate(it) }
                     )
+                }
+
+                if (isDebt) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(role = Role.Button) { showDueDatePicker = true },
+                            shape = RoundedCornerShape(12.dp),
+                            color = ObsidianColors.JadeElevated,
+                            border = BorderStroke(1.dp, ObsidianColors.Hairline)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CalendarMonth,
+                                        contentDescription = "Pick due date",
+                                        tint = ObsidianColors.Warning,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = if (state.dueDateStr.isBlank()) {
+                                            "Due Date (Optional)"
+                                        } else {
+                                            "Due ${FinanceMath.formatDateDisplay(state.dueDateStr, "MMM dd, yyyy").ifBlank { state.dueDateStr }}"
+                                        },
+                                        style = MonoStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+                                        color = if (state.dueDateStr.isBlank()) ObsidianColors.TextMuted else ObsidianColors.TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                        if (state.dueDateStr.isNotBlank()) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            TextButton(
+                                onClick = { viewModel.setDueDate("") },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("Clear", color = ObsidianColors.Danger)
+                            }
+                        }
+                    }
                 }
 
                 if (isExpense) {
@@ -826,7 +1026,11 @@ private fun QuickLogOverlaySheet(
                     }
                 } else {
                     EmeraldPrimaryButton(
-                        text = if (isExpense) "Save Expense" else "Save Income",
+                        text = when {
+                            isDebt -> "Save Debt"
+                            isIncome -> "Save Income"
+                            else -> "Save Expense"
+                        },
                         onClick = { viewModel.submit() },
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -871,6 +1075,45 @@ private fun QuickLogOverlaySheet(
             }
         ) {
             DatePicker(state = datePickerState)
+        }
+    }
+
+    if (showDueDatePicker) {
+        val initialMillis = (FinanceMath.parseLocalDate(state.dueDateStr) ?: LocalDate.now())
+            .atStartOfDay(ZoneOffset.UTC)
+            .toInstant()
+            .toEpochMilli()
+        val duePickerState = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
+
+        DatePickerDialog(
+            onDismissRequest = { showDueDatePicker = false },
+            colors = DatePickerDefaults.colors(containerColor = ObsidianColors.JadeElevated),
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        duePickerState.selectedDateMillis?.let { millis ->
+                            val selectedLocal = Instant.ofEpochMilli(millis)
+                                .atZone(ZoneOffset.UTC)
+                                .toLocalDate()
+                            viewModel.setDueDate(selectedLocal.format(FinanceMath.ISO_DATE))
+                        }
+                        showDueDatePicker = false
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("OK", color = ObsidianColors.EmeraldPrimary)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDueDatePicker = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Cancel", color = ObsidianColors.TextSecondary)
+                }
+            }
+        ) {
+            DatePicker(state = duePickerState)
         }
     }
 }

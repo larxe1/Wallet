@@ -1,7 +1,14 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import { isSchemaMissingError, V2_5_MIGRATION_REQUIRED_ERROR } from '../utils/budgetMath';
+import {
+  claimKeywordUsageRecord,
+  extractTokens,
+  normalizePhrase,
+  notifyKeywordUsageRecorded,
+  subscribeKeywordUsageRecorded,
+} from '../utils/smartCategories';
 
 function isMissingRpcError(err) {
   if (!err) return false;
@@ -13,9 +20,128 @@ function isMissingRpcError(err) {
 
 export const useCategories = () => {
   const { user } = useAuth();
+  const instanceIdRef = useRef(Symbol('useCategories'));
   const [data, setData] = useState([]);
+  const [keywordStats, setKeywordStats] = useState([]);
+  const [usageMap, setUsageMap] = useState({});
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+
+  const applyOptimisticKeywordUsage = useCallback((description, categoryId) => {
+    const phrase = normalizePhrase(description);
+    if (!categoryId || phrase.length < 2) return;
+    const tokens = extractTokens(phrase);
+    const nowIso = new Date().toISOString();
+
+    setKeywordStats((prev) => {
+      const next = [...(prev || [])];
+      const bump = (keywordType, keyword) => {
+        const idx = next.findIndex(
+          (row) =>
+            row.keyword_type === keywordType &&
+            row.keyword === keyword &&
+            row.category_id === categoryId,
+        );
+        if (idx >= 0) {
+          next[idx] = {
+            ...next[idx],
+            hit_count: (Number(next[idx].hit_count) || 0) + 1,
+            last_used_at: nowIso,
+          };
+        } else {
+          next.push({
+            keyword_type: keywordType,
+            keyword,
+            category_id: categoryId,
+            hit_count: 1,
+            last_used_at: nowIso,
+          });
+        }
+      };
+
+      bump('phrase', phrase);
+      for (const tok of tokens) {
+        bump('token', tok);
+      }
+      return next;
+    });
+
+    setUsageMap((prev) => {
+      const existing = prev?.[categoryId] || { recent_count: 0, total_count: 0 };
+      return {
+        ...(prev || {}),
+        [categoryId]: {
+          recent_count: (Number(existing.recent_count) || 0) + 1,
+          total_count: (Number(existing.total_count) || 0) + 1,
+        },
+      };
+    });
+  }, []);
+
+  const refreshSmartStats = useCallback(async () => {
+    if (!user) return;
+    try {
+      const [statsRes, usageRes] = await Promise.all([
+        supabase
+          .from('category_keyword_stats')
+          .select('keyword, keyword_type, category_id, hit_count, last_used_at')
+          .eq('user_id', user.id),
+        supabase.rpc('get_category_usage_summary'),
+      ]);
+
+      if (!statsRes.error) {
+        setKeywordStats(statsRes.data || []);
+      } else if (isSchemaMissingError(statsRes.error)) {
+        setKeywordStats([]);
+      }
+
+      if (!usageRes.error) {
+        const nextMap = {};
+        for (const row of usageRes.data || []) {
+          if (!row?.category_id) continue;
+          nextMap[row.category_id] = {
+            recent_count: Number(row.recent_count || 0),
+            total_count: Number(row.total_count || 0),
+          };
+        }
+        setUsageMap(nextMap);
+      } else if (isMissingRpcError(usageRes.error)) {
+        setUsageMap({});
+      }
+    } catch {
+      // Pre-migration graceful fallback: leave smart stats empty without crashing
+    }
+  }, [user]);
+
+  const recordKeywordUsage = useCallback(
+    async (description, categoryId) => {
+      if (!user || !categoryId) return { error: null };
+      const phrase = normalizePhrase(description);
+      if (phrase.length < 2) return { error: null };
+
+      if (!claimKeywordUsageRecord(user.id, description, categoryId)) {
+        return { error: null };
+      }
+
+      applyOptimisticKeywordUsage(description, categoryId);
+      notifyKeywordUsageRecorded(user.id, description, categoryId, instanceIdRef.current);
+
+      try {
+        const { error: err } = await supabase.rpc('record_category_keyword_usage', {
+          p_description: description,
+          p_category_id: categoryId,
+        });
+        if (err && !isMissingRpcError(err)) {
+          return { error: err.message };
+        }
+        return { error: null };
+      } catch (err) {
+        if (isMissingRpcError(err)) return { error: null };
+        return { error: err.message };
+      }
+    },
+    [user, applyOptimisticKeywordUsage],
+  );
 
   const fetchCategories = async () => {
     if (!user) return;
@@ -40,7 +166,16 @@ export const useCategories = () => {
 
   useEffect(() => {
     fetchCategories();
-  }, [user]);
+    refreshSmartStats();
+  }, [user, refreshSmartStats]);
+
+  useEffect(() => {
+    if (!user) return undefined;
+    return subscribeKeywordUsageRecorded(({ userId, description, categoryId, sourceId }) => {
+      if (userId !== user.id || sourceId === instanceIdRef.current) return;
+      applyOptimisticKeywordUsage(description, categoryId);
+    });
+  }, [user, applyOptimisticKeywordUsage]);
 
   const addCategory = async (category) => {
     setLoading(true);
@@ -178,9 +313,13 @@ export const useCategories = () => {
   return {
     data,
     categories: data,
+    keywordStats,
+    usageMap,
     loading,
     error,
     fetchCategories,
+    refreshSmartStats,
+    recordKeywordUsage,
     addCategory,
     updateCategory,
     deleteCategory,
