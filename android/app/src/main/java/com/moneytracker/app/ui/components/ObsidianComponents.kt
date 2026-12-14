@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -151,7 +153,7 @@ fun EmeraldPrimaryButton(
                 role = Role.Button,
                 onClick = onClick
             )
-            .padding(horizontal = 18.dp, vertical = 12.dp),
+            .padding(horizontal = 12.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center
     ) {
         Row(
@@ -165,7 +167,7 @@ fun EmeraldPrimaryButton(
                     tint = contentColor,
                     modifier = Modifier.size(18.dp)
                 )
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(6.dp))
             }
             Text(
                 text = text,
@@ -451,6 +453,7 @@ private fun MonthYearPickerDialog(
 /**
  * Compact executive KPI stat tile with tabular currency/numeric readout and optional badge pill.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun KpiStatTile(
     label: String,
@@ -465,16 +468,16 @@ fun KpiStatTile(
     ObsidianSurfaceCard(
         modifier = modifier,
         cornerRadius = 16.dp,
-        contentPadding = PaddingValues(14.dp)
+        contentPadding = PaddingValues(12.dp)
     ) {
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.align(Alignment.CenterVertically)
             ) {
                 Icon(
                     imageVector = icon,
@@ -492,9 +495,9 @@ fun KpiStatTile(
                 )
             }
             if (!badge.isNullOrBlank()) {
-                Spacer(modifier = Modifier.width(6.dp))
                 Box(
                     modifier = Modifier
+                        .align(Alignment.CenterVertically)
                         .clip(RoundedCornerShape(999.dp))
                         .background(iconTint.copy(alpha = 0.14f))
                         .padding(horizontal = 8.dp, vertical = 3.dp)
@@ -518,8 +521,8 @@ fun KpiStatTile(
         Text(
             text = value,
             style = MonoStyle.copy(
-                fontSize = 19.sp,
-                lineHeight = 24.sp,
+                fontSize = 17.sp,
+                lineHeight = 22.sp,
                 fontWeight = FontWeight.Bold
             ),
             color = valueColor,
@@ -533,7 +536,7 @@ fun KpiStatTile(
                 text = subtitle,
                 style = MaterialTheme.typography.labelSmall,
                 color = ObsidianColors.TextMuted,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -669,6 +672,8 @@ fun <T> ObsidianSegmentedPill(
     modifier: Modifier = Modifier,
     containerColor: Color = ObsidianColors.ObsidianCanvas
 ) {
+    val isCompact = options.size >= 3
+    val hPad = if (isCompact) 6.dp else 10.dp
     Surface(
         modifier = modifier.heightIn(min = 48.dp),
         shape = RoundedCornerShape(999.dp),
@@ -699,15 +704,20 @@ fun <T> ObsidianSegmentedPill(
                         .clip(RoundedCornerShape(999.dp))
                         .background(bg)
                         .clickable(role = Role.Tab) { onSelect(value) }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .padding(horizontal = hPad, vertical = 8.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = label,
-                        style = MaterialTheme.typography.labelLarge.copy(
+                        style = (if (isCompact) {
+                            MaterialTheme.typography.labelMedium
+                        } else {
+                            MaterialTheme.typography.labelLarge
+                        }).copy(
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                         ),
                         color = fg,
+                        textAlign = TextAlign.Center,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -897,6 +907,8 @@ fun AiExportSheet(
                         text = "Include all-time transaction history",
                         style = MaterialTheme.typography.bodySmall,
                         color = ObsidianColors.TextSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
                     Switch(
@@ -929,7 +941,7 @@ fun AiExportSheet(
                     color = ObsidianColors.EmeraldPrimary
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center
                     ) {
@@ -944,7 +956,8 @@ fun AiExportSheet(
                             text = "Copy for AI",
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                             color = ObsidianColors.TextOnAccent,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -961,6 +974,7 @@ fun AiExportSheet(
                     shape = RoundedCornerShape(14.dp),
                     border = BorderStroke(1.dp, ObsidianColors.HairlineHover),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = ObsidianColors.TextPrimary),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)

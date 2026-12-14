@@ -649,6 +649,7 @@ fun MonthCloseoutSheet(
                     shape = RoundedCornerShape(14.dp),
                     border = BorderStroke(1.dp, ObsidianColors.Hairline),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = ObsidianColors.TextSecondary),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     modifier = Modifier
                         .weight(1f)
                         .defaultMinSize(minHeight = 48.dp)

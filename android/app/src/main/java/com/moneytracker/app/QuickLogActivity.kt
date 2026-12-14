@@ -16,6 +16,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -140,7 +142,7 @@ class QuickLogActivity : ComponentActivity() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun QuickLogOverlaySheet(
     viewModel: QuickLogViewModel,
@@ -808,13 +810,14 @@ private fun QuickLogOverlaySheet(
                 }
 
                 // Date Picker Trigger + Today/Yesterday Pills + Optional Installment Toggle
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Surface(
                         modifier = Modifier
+                            .align(Alignment.CenterVertically)
                             .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .clickable(role = Role.Button) { showDatePicker = true },
@@ -845,7 +848,8 @@ private fun QuickLogOverlaySheet(
 
                     QuickDatePills(
                         selectedDateStr = state.dateStr,
-                        onSelectDate = { viewModel.setDate(it) }
+                        onSelectDate = { viewModel.setDate(it) },
+                        modifier = Modifier.align(Alignment.CenterVertically)
                     )
                 }
 

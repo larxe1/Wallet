@@ -838,6 +838,7 @@ fun RecurringFormSheet(
             ) {
                 OutlinedButton(
                     onClick = onDismiss,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     modifier = Modifier
                         .weight(1f)
                         .defaultMinSize(minHeight = 48.dp),

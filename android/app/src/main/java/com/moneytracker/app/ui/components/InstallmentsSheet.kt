@@ -320,10 +320,12 @@ fun InstallmentsSheet(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
+                                Spacer(modifier = Modifier.width(8.dp))
                                 Text(
                                     text = "Total ${FinanceMath.formatPhpCurrency(plan.totalAmount, compact = true)}",
                                     style = MonoStyle.copy(fontSize = 11.sp),
-                                    color = ObsidianColors.TextSecondary
+                                    color = ObsidianColors.TextSecondary,
+                                    maxLines = 1
                                 )
                             }
 
@@ -339,6 +341,7 @@ fun InstallmentsSheet(
                                         shape = RoundedCornerShape(12.dp),
                                         border = BorderStroke(1.dp, ObsidianColors.HairlineHover),
                                         colors = ButtonDefaults.outlinedButtonColors(contentColor = ObsidianColors.TextPrimary),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                                         modifier = Modifier
                                             .weight(1f)
                                             .defaultMinSize(minHeight = 44.dp)
@@ -350,7 +353,7 @@ fun InstallmentsSheet(
                                             modifier = Modifier.size(16.dp)
                                         )
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Edit Plan", maxLines = 1)
+                                        Text("Edit Plan", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
 
                                     OutlinedButton(
@@ -362,6 +365,7 @@ fun InstallmentsSheet(
                                             containerColor = ObsidianColors.Danger.copy(alpha = 0.1f),
                                             contentColor = ObsidianColors.Danger
                                         ),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                                         modifier = Modifier
                                             .weight(1f)
                                             .defaultMinSize(minHeight = 44.dp)

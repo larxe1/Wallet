@@ -1244,6 +1244,7 @@ fun ExpenseFormSheet(
                     colors = ButtonDefaults.outlinedButtonColors(
                         contentColor = ObsidianColors.TextSecondary
                     ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     modifier = Modifier
                         .weight(1f)
                         .defaultMinSize(minHeight = 48.dp)

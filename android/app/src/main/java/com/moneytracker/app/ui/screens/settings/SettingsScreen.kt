@@ -783,6 +783,7 @@ fun SettingsScreen(
                     OutlinedButton(
                         onClick = { viewModel.seedDefaultCategories() },
                         enabled = !state.isSeeding,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                         modifier = Modifier
                             .weight(1f)
                             .defaultMinSize(minHeight = 48.dp),
@@ -885,6 +886,7 @@ fun SettingsScreen(
                             containerColor = ObsidianColors.EmeraldPrimary.copy(alpha = 0.12f),
                             contentColor = ObsidianColors.EmeraldBright
                         ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                         modifier = Modifier
                             .weight(1f)
                             .defaultMinSize(minHeight = 48.dp)
@@ -895,7 +897,7 @@ fun SettingsScreen(
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Save CSV", maxLines = 1)
+                        Text("Save CSV", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
 
                     OutlinedButton(
@@ -915,6 +917,7 @@ fun SettingsScreen(
                         shape = RoundedCornerShape(14.dp),
                         border = BorderStroke(1.dp, ObsidianColors.HairlineHover),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = ObsidianColors.TextPrimary),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                         modifier = Modifier
                             .weight(1f)
                             .defaultMinSize(minHeight = 48.dp)
@@ -926,7 +929,7 @@ fun SettingsScreen(
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Share CSV", maxLines = 1)
+                        Text("Share CSV", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
 
@@ -969,6 +972,7 @@ fun SettingsScreen(
                         shape = RoundedCornerShape(14.dp),
                         border = BorderStroke(1.dp, ObsidianColors.SkyBlue.copy(alpha = 0.5f)),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = ObsidianColors.SkyBlue),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                         modifier = Modifier
                             .weight(1f)
                             .defaultMinSize(minHeight = 48.dp)
@@ -979,7 +983,7 @@ fun SettingsScreen(
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Share JSON", maxLines = 1)
+                        Text("Share JSON", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -1702,6 +1706,7 @@ private fun CategoryFormBottomSheet(
             ) {
                 OutlinedButton(
                     onClick = onDismiss,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     modifier = Modifier
                         .weight(1f)
                         .defaultMinSize(minHeight = 48.dp),
@@ -1822,7 +1827,7 @@ private fun EditCardBillingDialog(
 
                 ObsidianSegmentedPill(
                     options = listOf(
-                        "after_cutoff" to "+Days After Cut-Off",
+                        "after_cutoff" to "After Cut-Off",
                         "fixed_day" to "Fixed Due Day"
                     ),
                     selected = dueMode,

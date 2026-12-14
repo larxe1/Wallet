@@ -268,7 +268,10 @@ fun CreditCardStatementsSheet(
                                         Text(
                                             text = stmt.label,
                                             style = MaterialTheme.typography.titleMedium,
-                                            color = ObsidianColors.TextPrimary
+                                            color = ObsidianColors.TextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
                                         )
                                         Surface(
                                             shape = RoundedCornerShape(999.dp),
@@ -340,7 +343,8 @@ fun CreditCardStatementsSheet(
                                         style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                                         color = ObsidianColors.TextPrimary,
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
                                     )
                                     if (stmt.isDueEstimated) {
                                         Surface(
@@ -358,6 +362,7 @@ fun CreditCardStatementsSheet(
                                 }
 
                                 if (stmt.daysUntilDue != null && !stmt.isPaid) {
+                                    Spacer(modifier = Modifier.width(6.dp))
                                     val dueHint = when {
                                         stmt.daysUntilDue < 0 -> "${-stmt.daysUntilDue}d overdue"
                                         stmt.daysUntilDue == 0 -> "Due today"
@@ -385,7 +390,7 @@ fun CreditCardStatementsSheet(
                                     shape = RoundedCornerShape(12.dp),
                                     border = BorderStroke(1.dp, ObsidianColors.HairlineHover),
                                     colors = ButtonDefaults.outlinedButtonColors(contentColor = ObsidianColors.TextPrimary),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                                     modifier = Modifier
                                         .weight(1f)
                                         .defaultMinSize(minHeight = 44.dp)
@@ -414,12 +419,14 @@ fun CreditCardStatementsSheet(
                                             }
                                         },
                                         enabled = !isSavingAction,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                                         modifier = Modifier.defaultMinSize(minHeight = 44.dp)
                                     ) {
                                         Text(
                                             text = "Reset",
                                             style = MaterialTheme.typography.labelMedium,
-                                            color = ObsidianColors.TextSecondary
+                                            color = ObsidianColors.TextSecondary,
+                                            maxLines = 1
                                         )
                                     }
                                 }
@@ -447,7 +454,7 @@ fun CreditCardStatementsSheet(
                                     )
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.Center
                                     ) {
@@ -462,7 +469,8 @@ fun CreditCardStatementsSheet(
                                             text = if (stmt.isPaid) "Paid" else "Mark Paid",
                                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                             color = if (stmt.isPaid) ObsidianColors.EmeraldBright else ObsidianColors.TextPrimary,
-                                            maxLines = 1
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }

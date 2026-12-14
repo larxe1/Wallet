@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -472,6 +474,7 @@ fun IncomeScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun IncomeLedgerCard(
     income: Income,
@@ -539,9 +542,9 @@ private fun IncomeLedgerCard(
                     overflow = TextOverflow.Ellipsis
                 )
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
                         text = FinanceMath.formatDateDisplay(income.incomeDate, "MMM dd, yyyy")
@@ -549,9 +552,11 @@ private fun IncomeLedgerCard(
                         style = MonoStyle.copy(fontSize = 12.sp),
                         color = ObsidianColors.TextSecondary,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.align(Alignment.CenterVertically)
                     )
                     Surface(
+                        modifier = Modifier.align(Alignment.CenterVertically),
                         shape = RoundedCornerShape(999.dp),
                         color = allocColor.copy(alpha = 0.14f),
                         border = BorderStroke(1.dp, allocColor.copy(alpha = 0.35f))

@@ -2060,7 +2060,7 @@ fun BudgetForecastSheet(
 
             ObsidianSegmentedPill(
                 options = listOf(
-                    1 to "Next Month",
+                    1 to "1 Mo",
                     3 to "3 Mo",
                     6 to "6 Mo",
                     12 to "12 Mo"
@@ -2214,7 +2214,7 @@ private fun ForecastSummaryTile(
                 text = value,
                 style = MonoStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
                 color = valueColor,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -2288,11 +2288,13 @@ private fun ForecastMonthCard(
                             text = "Income ${FinanceMath.formatPhpCurrency(month.recurringIncome, compact = true, masked = isPrivacyMode)} · EF ${FinanceMath.formatPhpCurrency(month.projectedEfBalance, compact = true, masked = isPrivacyMode)}",
                             style = MaterialTheme.typography.labelSmall,
                             color = ObsidianColors.TextSecondary,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
+
+                Spacer(modifier = Modifier.width(8.dp))
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -2539,7 +2541,8 @@ private fun ForecastWaterfallRow(
                     },
                     color = if (emphasized) ObsidianColors.TextPrimary else ObsidianColors.TextSecondary,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
                 if (hasItems) {
                     Text(

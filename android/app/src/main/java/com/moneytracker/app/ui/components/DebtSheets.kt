@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -477,6 +478,7 @@ fun DebtFormSheet(
                     shape = RoundedCornerShape(14.dp),
                     border = BorderStroke(1.dp, ObsidianColors.Hairline),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = ObsidianColors.TextSecondary),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     modifier = Modifier
                         .weight(1f)
                         .defaultMinSize(minHeight = 48.dp)
@@ -1059,6 +1061,7 @@ fun DebtPaymentSheet(
                     shape = RoundedCornerShape(14.dp),
                     border = BorderStroke(1.dp, ObsidianColors.Hairline),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = ObsidianColors.TextSecondary),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     modifier = Modifier
                         .weight(1f)
                         .defaultMinSize(minHeight = 48.dp)

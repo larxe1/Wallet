@@ -84,7 +84,7 @@ import java.util.Locale
 private val WEEKDAY_LABELS = listOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
 private val MONTH_HEADER_FMT = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.US)
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun CalendarScreen(
     viewModel: CalendarViewModel,
@@ -245,22 +245,20 @@ fun CalendarScreen(
                 modifier = Modifier.fillMaxWidth(),
                 contentPadding = PaddingValues(12.dp)
             ) {
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
                         text = monthTitle,
                         style = MaterialTheme.typography.titleMedium,
                         color = ObsidianColors.TextPrimary,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
+                        overflow = TextOverflow.Ellipsis
                     )
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         CalendarLegendItem(
                             color = ObsidianColors.EmeraldPrimary,

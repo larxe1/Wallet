@@ -424,6 +424,7 @@ fun GlobalSearchSheet(
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, ObsidianColors.HairlineHover),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = ObsidianColors.TextPrimary),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .defaultMinSize(minHeight = 42.dp)
@@ -435,7 +436,7 @@ fun GlobalSearchSheet(
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Share CSV", maxLines = 1)
+                            Text("Share CSV", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
 
                         OutlinedButton(
@@ -448,6 +449,7 @@ fun GlobalSearchSheet(
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, ObsidianColors.EmeraldPrimary.copy(alpha = 0.5f)),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = ObsidianColors.EmeraldBright),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .defaultMinSize(minHeight = 42.dp)
@@ -458,7 +460,7 @@ fun GlobalSearchSheet(
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Save CSV", maxLines = 1)
+                            Text("Save CSV", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }

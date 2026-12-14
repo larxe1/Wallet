@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -749,6 +750,7 @@ fun IncomeFormSheet(
                                     },
                                     shape = RoundedCornerShape(999.dp),
                                     border = BorderStroke(1.dp, ObsidianColors.Warning.copy(alpha = 0.5f)),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Text(
@@ -766,6 +768,7 @@ fun IncomeFormSheet(
                                     },
                                     shape = RoundedCornerShape(999.dp),
                                     border = BorderStroke(1.dp, ObsidianColors.EmeraldPrimary.copy(alpha = 0.5f)),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Text(
@@ -863,6 +866,7 @@ fun IncomeFormSheet(
                     colors = ButtonDefaults.outlinedButtonColors(
                         contentColor = ObsidianColors.TextSecondary
                     ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     modifier = Modifier
                         .weight(1f)
                         .defaultMinSize(minHeight = 48.dp)

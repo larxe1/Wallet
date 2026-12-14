@@ -1,6 +1,6 @@
 {
-  "version": "1.7.0",
-  "build": 12,
-  "releasedAt": "2026-12-13T22:55:00Z",
-  "releaseNotes": "Added Owed-to-Me Debt Tracker across Web, Android, and the Android home-screen widget with Don't track vs Count as Income payback routing and partial repayments; added early Mark Paid for recurring rules and calendar projections without shifting 30-day or monthly deadline anchors; added Smart Categories with synced personal keyword memory, live typing suggestions, and an Auto-sort categories toggle; and fixed recurring budget and calendar suppression when last_posted_date has no matching transaction row."
+  "version": "1.7.1",
+  "build": 13,
+  "releasedAt": "2026-12-14T22:42:00Z",
+  "releaseNotes": "Fixed narrow-phone layout crowding, mid-word wrapping, and text truncation across the Android app, including the Overview Budget header and action pills, Today/This Week pacing tiles, Emergency Fund row, Sinking Funds cards, segmented controls, and modal action buttons."
 }
