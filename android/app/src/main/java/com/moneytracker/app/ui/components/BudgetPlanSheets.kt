@@ -228,7 +228,6 @@ private fun SheetDatePickerDialog(
 fun EmergencyFundSheet(
     settings: BudgetSettings,
     moneyLeftToAllocate: Double,
-    isPrivacyMode: Boolean,
     onDismiss: () -> Unit,
     onSave: (
         emergencyMode: String,
@@ -314,7 +313,7 @@ fun EmergencyFundSheet(
                         color = ObsidianColors.TextSecondary
                     )
                     Text(
-                        text = FinanceMath.formatPhpCurrency(parsedGrocery, masked = isPrivacyMode),
+                        text = FinanceMath.formatPhpCurrency(parsedGrocery),
                         style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                         color = ObsidianColors.EmeraldPrimary
                     )
@@ -363,7 +362,7 @@ fun EmergencyFundSheet(
                         color = ObsidianColors.TextSecondary
                     )
                     Text(
-                        text = FinanceMath.formatPhpCurrency(parsedUtilities, masked = isPrivacyMode),
+                        text = FinanceMath.formatPhpCurrency(parsedUtilities),
                         style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                         color = ObsidianColors.EmeraldPrimary
                     )
@@ -471,7 +470,7 @@ fun EmergencyFundSheet(
                     )
                 }
                 Text(
-                    text = "Estimated this month: ${FinanceMath.formatPhpCurrency(previewAllocation, masked = isPrivacyMode)}",
+                    text = "Estimated this month: ${FinanceMath.formatPhpCurrency(previewAllocation)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = ObsidianColors.EmeraldPrimary
                 )
@@ -569,7 +568,7 @@ fun EmergencyFundSheet(
                         color = ObsidianColors.TextSecondary
                     )
                     Text(
-                        text = FinanceMath.formatPhpCurrency(parsedUtilities, masked = isPrivacyMode),
+                        text = FinanceMath.formatPhpCurrency(parsedUtilities),
                         style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                         color = ObsidianColors.EmeraldPrimary
                     )
@@ -1126,7 +1125,6 @@ fun SinkingFundFormSheet(
 @Composable
 fun SinkingFundTopUpSheet(
     fund: SinkingFund,
-    isPrivacyMode: Boolean,
     onDismiss: () -> Unit,
     onConfirm: (newSavedAmount: Double, onComplete: (Boolean) -> Unit) -> Unit
 ) {
@@ -1157,7 +1155,7 @@ fun SinkingFundTopUpSheet(
             SheetHeaderRow(title = "Top Up · ${fund.name}", onDismiss = onDismiss)
 
             Text(
-                text = "Current: ${FinanceMath.formatPhpCurrency(fund.savedAmount, masked = isPrivacyMode)} of ${FinanceMath.formatPhpCurrency(fund.targetAmount, masked = isPrivacyMode)}",
+                text = "Current: ${FinanceMath.formatPhpCurrency(fund.savedAmount)} of ${FinanceMath.formatPhpCurrency(fund.targetAmount)}",
                 style = MaterialTheme.typography.bodyMedium,
                 color = ObsidianColors.TextSecondary
             )
@@ -1210,7 +1208,7 @@ fun SinkingFundTopUpSheet(
             )
 
             Text(
-                text = "New saved balance: ${FinanceMath.formatPhpCurrency(newTotal, masked = isPrivacyMode)}",
+                text = "New saved balance: ${FinanceMath.formatPhpCurrency(newTotal)}",
                 style = MaterialTheme.typography.bodySmall,
                 color = ObsidianColors.EmeraldPrimary
             )
@@ -1514,7 +1512,6 @@ fun BucketTransferSheet(
     plan: BudgetPlanSummary,
     sinkingFunds: List<SinkingFund>,
     recentTransfers: List<BucketTransfer>,
-    isPrivacyMode: Boolean,
     initialFromBucket: String = FinanceMath.BUCKET_WANTS,
     initialToBucket: String = FinanceMath.BUCKET_EMERGENCY,
     onDismiss: () -> Unit,
@@ -1891,7 +1888,7 @@ fun BucketTransferSheet(
                                 }
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = FinanceMath.formatPhpCurrency(tx.amount, masked = isPrivacyMode),
+                                    text = FinanceMath.formatPhpCurrency(tx.amount),
                                     style = MonoStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
                                     color = ObsidianColors.EmeraldPrimary,
                                     maxLines = 1
@@ -1971,7 +1968,6 @@ private fun SinkingFundPickerRow(
 fun BudgetForecastSheet(
     planYear: Int,
     planMonth: Int,
-    isPrivacyMode: Boolean,
     onComputeForecast: (startYear: Int, startMonth: Int, monthsCount: Int) -> BudgetForecast,
     onDismiss: () -> Unit
 ) {
@@ -2109,27 +2105,19 @@ fun BudgetForecastSheet(
                     ) {
                         ForecastSummaryTile(
                             label = "Avg Wants / Mo",
-                            value = FinanceMath.formatPhpCurrency(forecast.averageWantsAllowance, masked = isPrivacyMode),
-                            valueColor = when {
-                                isPrivacyMode -> ObsidianColors.TextSecondary
-                                forecast.averageWantsAllowance < 0.0 -> ObsidianColors.Danger
-                                else -> ObsidianColors.EmeraldPrimary
-                            },
+                            value = FinanceMath.formatPhpCurrency(forecast.averageWantsAllowance),
+                            valueColor = if (forecast.averageWantsAllowance < 0.0) ObsidianColors.Danger else ObsidianColors.EmeraldPrimary,
                             modifier = Modifier.weight(1f)
                         )
                         val low = forecast.lowestWantsMonth
                         ForecastSummaryTile(
                             label = "Lowest Wants Month",
                             value = if (low != null) {
-                                "${low.label} · ${FinanceMath.formatPhpCurrency(low.wantsAllowance, compact = true, masked = isPrivacyMode)}"
+                                "${low.label} · ${FinanceMath.formatPhpCurrency(low.wantsAllowance, compact = true)}"
                             } else {
                                 "—"
                             },
-                            valueColor = when {
-                                isPrivacyMode -> ObsidianColors.TextSecondary
-                                (low?.wantsAllowance ?: 0.0) < 0.0 -> ObsidianColors.Danger
-                                else -> ObsidianColors.TextPrimary
-                            },
+                            valueColor = if ((low?.wantsAllowance ?: 0.0) < 0.0) ObsidianColors.Danger else ObsidianColors.TextPrimary,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -2139,8 +2127,8 @@ fun BudgetForecastSheet(
                     ) {
                         ForecastSummaryTile(
                             label = "Ending Projected EF",
-                            value = FinanceMath.formatPhpCurrency(forecast.endingProjectedEfBalance, masked = isPrivacyMode),
-                            valueColor = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.ElectricViolet,
+                            value = FinanceMath.formatPhpCurrency(forecast.endingProjectedEfBalance),
+                            valueColor = ObsidianColors.ElectricViolet,
                             modifier = Modifier.weight(1f)
                         )
                         ForecastSummaryTile(
@@ -2164,7 +2152,6 @@ fun BudgetForecastSheet(
                         isSingleMonth = monthsCount == 1,
                         isExpanded = isExpanded,
                         expandedRows = expandedRows,
-                        isPrivacyMode = isPrivacyMode,
                         onToggleExpand = {
                             expandedMonths = if (expandedMonths.contains(monthKey)) {
                                 expandedMonths - monthKey
@@ -2228,7 +2215,6 @@ private fun ForecastMonthCard(
     isSingleMonth: Boolean,
     isExpanded: Boolean,
     expandedRows: Set<String>,
-    isPrivacyMode: Boolean,
     onToggleExpand: () -> Unit,
     onToggleRow: (String) -> Unit
 ) {
@@ -2237,10 +2223,10 @@ private fun ForecastMonthCard(
     } else {
         ObsidianColors.Hairline
     }
-    val wantsColor = when {
-        isPrivacyMode -> ObsidianColors.TextSecondary
-        month.isDeficit || month.wantsAllowance < 0.0 -> ObsidianColors.Danger
-        else -> ObsidianColors.EmeraldPrimary
+    val wantsColor = if (month.isDeficit || month.wantsAllowance < 0.0) {
+        ObsidianColors.Danger
+    } else {
+        ObsidianColors.EmeraldPrimary
     }
 
     Surface(
@@ -2285,7 +2271,7 @@ private fun ForecastMonthCard(
                             maxLines = 1
                         )
                         Text(
-                            text = "Income ${FinanceMath.formatPhpCurrency(month.recurringIncome, compact = true, masked = isPrivacyMode)} · EF ${FinanceMath.formatPhpCurrency(month.projectedEfBalance, compact = true, masked = isPrivacyMode)}",
+                            text = "Income ${FinanceMath.formatPhpCurrency(month.recurringIncome, compact = true)} · EF ${FinanceMath.formatPhpCurrency(month.projectedEfBalance, compact = true)}",
                             style = MaterialTheme.typography.labelSmall,
                             color = ObsidianColors.TextSecondary,
                             maxLines = 2,
@@ -2334,7 +2320,7 @@ private fun ForecastMonthCard(
                             color = ObsidianColors.TextMuted
                         )
                         Text(
-                            text = FinanceMath.formatPhpCurrency(month.wantsAllowance, masked = isPrivacyMode),
+                            text = FinanceMath.formatPhpCurrency(month.wantsAllowance),
                             style = MonoStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
                             color = wantsColor,
                             maxLines = 1
@@ -2351,54 +2337,49 @@ private fun ForecastMonthCard(
                 ) {
                     ForecastWaterfallRow(
                         label = "Recurring Income",
-                        amountText = FinanceMath.formatPhpCurrency(month.recurringIncome, masked = isPrivacyMode),
-                        amountColor = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.EmeraldPrimary,
+                        amountText = FinanceMath.formatPhpCurrency(month.recurringIncome),
+                        amountColor = ObsidianColors.EmeraldPrimary,
                         items = month.incomeItems,
                         isNegativeItems = false,
                         isExpanded = expandedRows.contains("$monthKey-income"),
-                        onToggle = { onToggleRow("$monthKey-income") },
-                        isPrivacyMode = isPrivacyMode
+                        onToggle = { onToggleRow("$monthKey-income") }
                     )
                     ForecastWaterfallRow(
                         label = "- Essential Commitments",
-                        amountText = "-${FinanceMath.formatPhpCurrency(month.essentialCommitments, masked = isPrivacyMode)}",
+                        amountText = "-${FinanceMath.formatPhpCurrency(month.essentialCommitments)}",
                         amountColor = ObsidianColors.TextSecondary,
                         items = month.essentialItems,
                         isNegativeItems = true,
                         isExpanded = expandedRows.contains("$monthKey-essentials"),
-                        onToggle = { onToggleRow("$monthKey-essentials") },
-                        isPrivacyMode = isPrivacyMode
+                        onToggle = { onToggleRow("$monthKey-essentials") }
                     )
                     ForecastWaterfallRow(
                         label = "- Sinking Funds",
-                        amountText = "-${FinanceMath.formatPhpCurrency(month.sinkingFundMonthly, masked = isPrivacyMode)}",
-                        amountColor = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.ElectricViolet,
+                        amountText = "-${FinanceMath.formatPhpCurrency(month.sinkingFundMonthly)}",
+                        amountColor = ObsidianColors.ElectricViolet,
                         items = month.sinkingItems,
                         isNegativeItems = true,
                         isExpanded = expandedRows.contains("$monthKey-sinking"),
-                        onToggle = { onToggleRow("$monthKey-sinking") },
-                        isPrivacyMode = isPrivacyMode
+                        onToggle = { onToggleRow("$monthKey-sinking") }
                     )
                     ForecastWaterfallRow(
                         label = "- Grocery Budget",
-                        amountText = "-${FinanceMath.formatPhpCurrency(month.groceryBudget, masked = isPrivacyMode)}",
+                        amountText = "-${FinanceMath.formatPhpCurrency(month.groceryBudget)}",
                         amountColor = ObsidianColors.TextSecondary,
                         items = emptyList(),
                         isNegativeItems = true,
                         isExpanded = false,
-                        onToggle = {},
-                        isPrivacyMode = isPrivacyMode
+                        onToggle = {}
                     )
                     if (month.utilitiesBudget > 0.0) {
                         ForecastWaterfallRow(
                             label = "- Utilities Budget",
-                            amountText = "-${FinanceMath.formatPhpCurrency(month.utilitiesBudget, masked = isPrivacyMode)}",
+                            amountText = "-${FinanceMath.formatPhpCurrency(month.utilitiesBudget)}",
                             amountColor = ObsidianColors.TextSecondary,
                             items = emptyList(),
                             isNegativeItems = true,
                             isExpanded = false,
-                            onToggle = {},
-                            isPrivacyMode = isPrivacyMode
+                            onToggle = {}
                         )
                     }
 
@@ -2406,52 +2387,44 @@ private fun ForecastMonthCard(
 
                     ForecastWaterfallRow(
                         label = "= Left to Allocate",
-                        amountText = FinanceMath.formatPhpCurrency(month.leftToAllocate, masked = isPrivacyMode),
-                        amountColor = when {
-                            isPrivacyMode -> ObsidianColors.TextSecondary
-                            month.leftToAllocate < 0.0 -> ObsidianColors.Danger
-                            else -> ObsidianColors.TextPrimary
-                        },
+                        amountText = FinanceMath.formatPhpCurrency(month.leftToAllocate),
+                        amountColor = if (month.leftToAllocate < 0.0) ObsidianColors.Danger else ObsidianColors.TextPrimary,
                         emphasized = true,
                         items = emptyList(),
                         isNegativeItems = false,
                         isExpanded = false,
-                        onToggle = {},
-                        isPrivacyMode = isPrivacyMode
+                        onToggle = {}
                     )
                     ForecastWaterfallRow(
                         label = "- Emergency Fund",
-                        amountText = "-${FinanceMath.formatPhpCurrency(month.emergencyAllocation, masked = isPrivacyMode)}",
-                        amountColor = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.ElectricViolet,
+                        amountText = "-${FinanceMath.formatPhpCurrency(month.emergencyAllocation)}",
+                        amountColor = ObsidianColors.ElectricViolet,
                         items = emptyList(),
                         isNegativeItems = true,
                         isExpanded = false,
-                        onToggle = {},
-                        isPrivacyMode = isPrivacyMode
+                        onToggle = {}
                     )
                     ForecastWaterfallRow(
                         label = "- Recurring Wants",
-                        amountText = "-${FinanceMath.formatPhpCurrency(month.nonEssentialRecurring, masked = isPrivacyMode)}",
+                        amountText = "-${FinanceMath.formatPhpCurrency(month.nonEssentialRecurring)}",
                         amountColor = ObsidianColors.TextSecondary,
                         items = month.wantsRecurringItems,
                         isNegativeItems = true,
                         isExpanded = expandedRows.contains("$monthKey-wants"),
-                        onToggle = { onToggleRow("$monthKey-wants") },
-                        isPrivacyMode = isPrivacyMode
+                        onToggle = { onToggleRow("$monthKey-wants") }
                     )
 
                     HorizontalDivider(color = ObsidianColors.Hairline, thickness = 1.dp, modifier = Modifier.padding(vertical = 2.dp))
 
                     ForecastWaterfallRow(
                         label = "= Baseline Wants Allowance",
-                        amountText = FinanceMath.formatPhpCurrency(month.wantsAllowance, masked = isPrivacyMode),
+                        amountText = FinanceMath.formatPhpCurrency(month.wantsAllowance),
                         amountColor = wantsColor,
                         emphasized = true,
                         items = emptyList(),
                         isNegativeItems = false,
                         isExpanded = false,
-                        onToggle = {},
-                        isPrivacyMode = isPrivacyMode
+                        onToggle = {}
                     )
 
                     Spacer(modifier = Modifier.height(4.dp))
@@ -2466,27 +2439,27 @@ private fun ForecastMonthCard(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Safe / Day", style = MaterialTheme.typography.labelSmall, color = ObsidianColors.TextMuted)
                             Text(
-                                text = FinanceMath.formatPhpCurrency(month.wantsPerDay, compact = true, masked = isPrivacyMode),
+                                text = FinanceMath.formatPhpCurrency(month.wantsPerDay, compact = true),
                                 style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
-                                color = if (!isPrivacyMode && month.wantsPerDay < 0.0) ObsidianColors.Danger else ObsidianColors.TextPrimary,
+                                color = if (month.wantsPerDay < 0.0) ObsidianColors.Danger else ObsidianColors.TextPrimary,
                                 maxLines = 1
                             )
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Safe / Week", style = MaterialTheme.typography.labelSmall, color = ObsidianColors.TextMuted)
                             Text(
-                                text = FinanceMath.formatPhpCurrency(month.wantsPerWeek, compact = true, masked = isPrivacyMode),
+                                text = FinanceMath.formatPhpCurrency(month.wantsPerWeek, compact = true),
                                 style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
-                                color = if (!isPrivacyMode && month.wantsPerWeek < 0.0) ObsidianColors.Danger else ObsidianColors.TextPrimary,
+                                color = if (month.wantsPerWeek < 0.0) ObsidianColors.Danger else ObsidianColors.TextPrimary,
                                 maxLines = 1
                             )
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Proj. EF Bal", style = MaterialTheme.typography.labelSmall, color = ObsidianColors.TextMuted)
                             Text(
-                                text = FinanceMath.formatPhpCurrency(month.projectedEfBalance, compact = true, masked = isPrivacyMode),
+                                text = FinanceMath.formatPhpCurrency(month.projectedEfBalance, compact = true),
                                 style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
-                                color = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.ElectricViolet,
+                                color = ObsidianColors.ElectricViolet,
                                 maxLines = 1
                             )
                         }
@@ -2506,8 +2479,7 @@ private fun ForecastWaterfallRow(
     items: List<BudgetBreakdownItem>,
     isNegativeItems: Boolean,
     isExpanded: Boolean,
-    onToggle: () -> Unit,
-    isPrivacyMode: Boolean
+    onToggle: () -> Unit
 ) {
     val hasItems = items.isNotEmpty()
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -2578,9 +2550,9 @@ private fun ForecastWaterfallRow(
             ) {
                 items.forEach { item ->
                     val dispAmt = if (isNegativeItems) {
-                        "-${FinanceMath.formatPhpCurrency(kotlin.math.abs(item.amount), masked = isPrivacyMode)}"
+                        "-${FinanceMath.formatPhpCurrency(kotlin.math.abs(item.amount))}"
                     } else {
-                        FinanceMath.formatPhpCurrency(item.amount, masked = isPrivacyMode)
+                        FinanceMath.formatPhpCurrency(item.amount)
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),

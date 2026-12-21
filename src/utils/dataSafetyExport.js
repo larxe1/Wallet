@@ -20,6 +20,7 @@ const OPTIONAL_BACKUP_COLLECTIONS = [
   'bucket_transfers',
   'debts',
   'debt_payments',
+  'category_keyword_stats',
 ];
 
 /**
@@ -185,6 +186,7 @@ export function buildFullBackupJson({
   bucketTransfers = [],
   debts = [],
   debtPayments = [],
+  categoryKeywordStats = [],
 } = {}) {
   const safeWallets = Array.isArray(wallets) ? wallets : [];
   const safeCategories = Array.isArray(categories) ? categories : [];
@@ -197,6 +199,7 @@ export function buildFullBackupJson({
   const safeBucketTransfers = Array.isArray(bucketTransfers) ? bucketTransfers : [];
   const safeDebts = Array.isArray(debts) ? debts : [];
   const safeDebtPayments = Array.isArray(debtPayments) ? debtPayments : [];
+  const safeCategoryKeywordStats = Array.isArray(categoryKeywordStats) ? categoryKeywordStats : [];
 
   const payload = {
     schema_version: BACKUP_SCHEMA_VERSION,
@@ -215,6 +218,7 @@ export function buildFullBackupJson({
       bucket_transfers: safeBucketTransfers.length,
       debts: safeDebts.length,
       debt_payments: safeDebtPayments.length,
+      category_keyword_stats: safeCategoryKeywordStats.length,
     },
     data: {
       wallets: safeWallets,
@@ -229,6 +233,7 @@ export function buildFullBackupJson({
       bucket_transfers: safeBucketTransfers,
       debts: safeDebts,
       debt_payments: safeDebtPayments,
+      category_keyword_stats: safeCategoryKeywordStats,
     },
   };
 
@@ -370,6 +375,9 @@ export function validateBackupJson(rawText) {
     bucket_transfers: Array.isArray(data.bucket_transfers) ? data.bucket_transfers.length : 0,
     debts: Array.isArray(data.debts) ? data.debts.length : 0,
     debt_payments: Array.isArray(data.debt_payments) ? data.debt_payments.length : 0,
+    category_keyword_stats: Array.isArray(data.category_keyword_stats)
+      ? data.category_keyword_stats.length
+      : 0,
   };
 
   if (parsed.counts && typeof parsed.counts === 'object' && !Array.isArray(parsed.counts)) {

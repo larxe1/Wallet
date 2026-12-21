@@ -39,7 +39,6 @@ export default function BudgetForecastModal({
   allIncome = [],
   allExpenses = [],
   bucketTransfers = [],
-  isPrivacyMode = false,
 }) {
   const uid = useId();
   const titleId = `bf-modal-title-${uid}`;
@@ -118,7 +117,7 @@ export default function BudgetForecastModal({
 
   if (!isOpen || !forecast) return null;
 
-  const fmt = (val) => formatCurrency(val, { masked: isPrivacyMode });
+  const fmt = (val) => formatCurrency(val);
   const fmtSigned = (val) => {
     const n = Number(val) || 0;
     return n < 0 ? `-${fmt(Math.abs(n))}` : fmt(n);

@@ -3,11 +3,16 @@ package com.moneytracker.app
 import com.moneytracker.app.data.model.BucketTransfer
 import com.moneytracker.app.data.model.BudgetSettings
 import com.moneytracker.app.data.model.Category
+import com.moneytracker.app.data.model.CategoryKeywordStat
 import com.moneytracker.app.data.model.CategorySummaryRef
 import com.moneytracker.app.data.model.DashboardTimeframe
+import com.moneytracker.app.data.model.Debt
+import com.moneytracker.app.data.model.DebtPayment
 import com.moneytracker.app.data.model.Expense
 import com.moneytracker.app.data.model.ExpenseInsert
 import com.moneytracker.app.data.model.GlobalSearchFilters
+import com.moneytracker.app.data.model.GroupSplitMode
+import com.moneytracker.app.data.model.GroupSplitParticipantInput
 import com.moneytracker.app.data.model.Income
 import com.moneytracker.app.data.model.IncomeAllocationSplits
 import com.moneytracker.app.data.model.PaceDeltaTone
@@ -666,11 +671,18 @@ class FinanceMathTest {
     }
 
     @Test
-    fun widgetSnapshot_todaySpentJsonRoundtripAndDefaultPrivacyMasked() {
+    fun widgetSnapshot_todaySpentJsonRoundtripAndDefaultUnmasked() {
         val defaultSnap = WidgetSnapshot()
-        assertTrue(defaultSnap.isPrivacyMasked)
+        assertFalse(defaultSnap.isPrivacyMasked)
         assertEquals("All Wallets", defaultSnap.displayedWalletName)
         assertEquals(0.0, defaultSnap.todaySpent, 1e-6)
+        assertNull(defaultSnap.wantsLeftToday)
+        assertNull(defaultSnap.wantsLeftMonth)
+        assertNull(defaultSnap.nextBillTitle)
+        assertNull(defaultSnap.nextBillDueLabel)
+        assertNull(defaultSnap.nextBillAmount)
+        assertEquals(0, defaultSnap.pendingOfflineCount)
+        assertEquals(0L, defaultSnap.lastSyncedEpochMs)
 
         val today = LocalDate.of(2027, 1, 15)
         val todaySpent = FinanceMath.computeTodaySpent(
@@ -4047,5 +4059,279 @@ class FinanceMathTest {
         assertEquals(60000.0, decNoRowsProj.projectedIncome[0].amount, 1e-6)
         assertEquals(1, decNoRowsProj.projectedExpenses.size)
         assertEquals(19000.0, decNoRowsProj.projectedExpenses[0].amount, 1e-6)
+    }
+
+    @Test
+    fun groupSplit_inferRefundAllocation_mapsBucketsAccurately() {
+        assertEquals(
+            FinanceMath.INCOME_ALLOC_EMERGENCY,
+            FinanceMath.inferSplitRefundAllocation(useEmergencyFund = true, categoryName = "Restaurant")
+        )
+        assertEquals(
+            FinanceMath.INCOME_ALLOC_SINKING,
+            FinanceMath.inferSplitRefundAllocation(useSinkingFund = true, categoryName = "Grocery")
+        )
+        assertEquals(
+            FinanceMath.INCOME_ALLOC_GROCERY,
+            FinanceMath.inferSplitRefundAllocation(categoryName = "Groceries")
+        )
+        assertEquals(
+            FinanceMath.INCOME_ALLOC_UTILITIES,
+            FinanceMath.inferSplitRefundAllocation(categoryName = "Bills")
+        )
+        assertEquals(
+            FinanceMath.INCOME_ALLOC_UTILITIES,
+            FinanceMath.inferSplitRefundAllocation(categoryName = "Other", isVariableBill = true)
+        )
+        assertEquals(
+            FinanceMath.INCOME_ALLOC_WANTS,
+            FinanceMath.inferSplitRefundAllocation(categoryName = "Restaurant")
+        )
+    }
+
+    @Test
+    fun computeGroupSplitDebts_centavoExactGroupAndPeopleModesAndValidation() {
+        // 1. 4-way ₱500 GROUP mode with includeMe=true
+        val fourWay = FinanceMath.computeGroupSplitDebts(
+            totalAmount = 500.0,
+            mode = GroupSplitMode.GROUP,
+            totalPeople = 4,
+            includeMe = true,
+            groupName = "Dinner Squad",
+            description = "Samgyupsal",
+            expenseDate = "2027-02-10",
+            dueDate = "2027-02-20",
+            refundAllocation = "wants"
+        )
+        assertTrue(fourWay.isValid)
+        assertEquals(50000L, fourWay.totalCents)
+        assertEquals(12500L, fourWay.myShareCents)
+        assertEquals(37500L, fourWay.othersTotalCents)
+        assertEquals(1, fourWay.drafts.size)
+        assertEquals("Dinner Squad", fourWay.drafts[0].borrowerName)
+        assertEquals(375.0, fourWay.drafts[0].amount, 1e-6)
+        assertEquals("Samgyupsal", fourWay.drafts[0].description)
+        assertEquals("2027-02-10", fourWay.drafts[0].lentDate)
+        assertEquals("2027-02-20", fourWay.drafts[0].dueDate)
+        assertTrue(fourWay.drafts[0].defaultTrackAsIncome)
+        assertEquals("wants", fourWay.drafts[0].defaultIncomeAllocation)
+
+        // 2. 3-way ₱100 rounding in GROUP mode (includeMe=true): perPerson=33.33, others=66.66, myShare=33.34
+        val threeWayGroup = FinanceMath.computeGroupSplitDebts(
+            totalAmount = 100.0,
+            mode = GroupSplitMode.GROUP,
+            totalPeople = 3,
+            includeMe = true,
+            expenseDate = "2027-02-10"
+        )
+        assertTrue(threeWayGroup.isValid)
+        assertEquals(6666L, threeWayGroup.othersTotalCents)
+        assertEquals(3334L, threeWayGroup.myShareCents)
+        assertEquals(66.66, threeWayGroup.drafts[0].amount, 1e-6)
+        assertEquals("Group Split (2 people)", threeWayGroup.drafts[0].borrowerName)
+
+        // 3. GROUP mode with includeMe=false -> others owe 100%, myShare = 0
+        val groupExcludeMe = FinanceMath.computeGroupSplitDebts(
+            totalAmount = 100.0,
+            mode = GroupSplitMode.GROUP,
+            totalPeople = 3,
+            includeMe = false,
+            groupName = "Friends",
+            expenseDate = "2027-02-10"
+        )
+        assertTrue(groupExcludeMe.isValid)
+        assertEquals(10000L, groupExcludeMe.othersTotalCents)
+        assertEquals(0L, groupExcludeMe.myShareCents)
+        assertEquals(100.0, groupExcludeMe.drafts[0].amount, 1e-6)
+
+        // 4. PEOPLE mode equal split ₱100 3-way with includeMe=true (2 participants + me)
+        val peopleIncludeMe = FinanceMath.computeGroupSplitDebts(
+            totalAmount = 100.0,
+            mode = GroupSplitMode.PEOPLE,
+            includeMe = true,
+            equalSplit = true,
+            participants = listOf(
+                GroupSplitParticipantInput("Alice"),
+                GroupSplitParticipantInput("Bob")
+            ),
+            expenseDate = "2027-02-10",
+            refundAllocation = "grocery"
+        )
+        assertTrue(peopleIncludeMe.isValid)
+        assertEquals(2, peopleIncludeMe.drafts.size)
+        assertEquals(33.33, peopleIncludeMe.drafts[0].amount, 1e-6)
+        assertEquals(33.33, peopleIncludeMe.drafts[1].amount, 1e-6)
+        assertEquals(6666L, peopleIncludeMe.othersTotalCents)
+        assertEquals(3334L, peopleIncludeMe.myShareCents)
+        assertEquals("grocery", peopleIncludeMe.drafts[0].defaultIncomeAllocation)
+
+        // 5. PEOPLE mode equal split ₱100 3-way with includeMe=false (remainder +1 centavo to first N)
+        val peopleExcludeMe = FinanceMath.computeGroupSplitDebts(
+            totalAmount = 100.0,
+            mode = GroupSplitMode.PEOPLE,
+            includeMe = false,
+            equalSplit = true,
+            participants = listOf(
+                GroupSplitParticipantInput("Alice"),
+                GroupSplitParticipantInput("Bob"),
+                GroupSplitParticipantInput("Cara")
+            ),
+            expenseDate = "2027-02-10"
+        )
+        assertTrue(peopleExcludeMe.isValid)
+        assertEquals(3, peopleExcludeMe.drafts.size)
+        assertEquals(33.34, peopleExcludeMe.drafts[0].amount, 1e-6)
+        assertEquals(33.33, peopleExcludeMe.drafts[1].amount, 1e-6)
+        assertEquals(33.33, peopleExcludeMe.drafts[2].amount, 1e-6)
+        assertEquals(10000L, peopleExcludeMe.othersTotalCents)
+        assertEquals(0L, peopleExcludeMe.myShareCents)
+
+        // 6. PEOPLE mode custom amounts: valid partial split
+        val peopleCustom = FinanceMath.computeGroupSplitDebts(
+            totalAmount = 500.0,
+            mode = GroupSplitMode.PEOPLE,
+            includeMe = true,
+            equalSplit = false,
+            participants = listOf(
+                GroupSplitParticipantInput("Alice", 200.50),
+                GroupSplitParticipantInput("Bob", 149.50)
+            ),
+            expenseDate = "2027-02-10"
+        )
+        assertTrue(peopleCustom.isValid)
+        assertEquals(35000L, peopleCustom.othersTotalCents)
+        assertEquals(15000L, peopleCustom.myShareCents)
+        assertEquals(200.50, peopleCustom.drafts[0].amount, 1e-6)
+        assertEquals(149.50, peopleCustom.drafts[1].amount, 1e-6)
+
+        // 7. Validation errors: sum > total, blank name, zero/negative custom amount, invalid total
+        val sumExceeds = FinanceMath.computeGroupSplitDebts(
+            totalAmount = 300.0,
+            mode = GroupSplitMode.PEOPLE,
+            equalSplit = false,
+            participants = listOf(
+                GroupSplitParticipantInput("Alice", 200.0),
+                GroupSplitParticipantInput("Bob", 150.0)
+            ),
+            expenseDate = "2027-02-10"
+        )
+        assertFalse(sumExceeds.isValid)
+        assertNotNull(sumExceeds.error)
+
+        val blankName = FinanceMath.computeGroupSplitDebts(
+            totalAmount = 300.0,
+            mode = GroupSplitMode.PEOPLE,
+            equalSplit = false,
+            participants = listOf(GroupSplitParticipantInput("  ", 100.0)),
+            expenseDate = "2027-02-10"
+        )
+        assertFalse(blankName.isValid)
+
+        val nonPositiveCustom = FinanceMath.computeGroupSplitDebts(
+            totalAmount = 300.0,
+            mode = GroupSplitMode.PEOPLE,
+            equalSplit = false,
+            participants = listOf(GroupSplitParticipantInput("Alice", 0.0)),
+            expenseDate = "2027-02-10"
+        )
+        assertFalse(nonPositiveCustom.isValid)
+    }
+
+    @Test
+    fun backupJson_includesDebtsAndKeywordStats_andValidatorHandlesCurrentLegacyAndInvalid() {
+        val wallets = listOf(Wallet(id = "w1", name = "Main"))
+        val categories = listOf(Category(id = "c1", name = "Restaurant"))
+        val pms = listOf(PaymentMethod(id = "pm1", type = "cash", label = "Cash"))
+        val expenses = listOf(
+            Expense(id = "e1", walletId = "w1", categoryId = "c1", amount = 250.0, description = "Coffee", expenseDate = "2027-01-10")
+        )
+        val income = listOf(
+            Income(id = "i1", walletId = "w1", amount = 50000.0, description = "Salary", incomeDate = "2027-01-01")
+        )
+        val debts = listOf(
+            Debt(id = "d1", borrowerName = "Alice", amount = 500.0, paidAmount = 200.0, lentDate = "2027-01-05", status = "partial")
+        )
+        val debtPayments = listOf(
+            DebtPayment(id = "dp1", debtId = "d1", amount = 200.0, paidDate = "2027-01-08")
+        )
+        val keywordStats = listOf(
+            CategoryKeywordStat(keyword = "coffee", keywordType = "token", categoryId = "c1", hitCount = 3)
+        )
+
+        val fullJson = FinanceMath.buildFullBackupJson(
+            exportedAt = "2027-01-15T10:00:00Z",
+            appVersion = "1.8.0",
+            wallets = wallets,
+            categories = categories,
+            paymentMethods = pms,
+            expenses = expenses,
+            income = income,
+            debts = debts,
+            debtPayments = debtPayments,
+            categoryKeywordStats = keywordStats
+        )
+
+        val parsed = goldenJson.parseToJsonElement(fullJson).jsonObject
+        val countsObj = parsed["counts"]!!.jsonObject
+        assertEquals(1, countsObj["debts"]!!.jsonPrimitive.int)
+        assertEquals(1, countsObj["debt_payments"]!!.jsonPrimitive.int)
+        assertEquals(1, countsObj["category_keyword_stats"]!!.jsonPrimitive.int)
+        assertEquals(1, parsed["data"]!!.jsonObject["debts"]!!.jsonArray.size)
+        assertEquals(1, parsed["data"]!!.jsonObject["debt_payments"]!!.jsonArray.size)
+        assertEquals(1, parsed["data"]!!.jsonObject["category_keyword_stats"]!!.jsonArray.size)
+
+        // Default appVersion must not be stale "1.5.0"
+        val defaultVerJson = FinanceMath.buildFullBackupJson(exportedAt = "2027-01-15T10:00:00Z")
+        val defaultParsed = goldenJson.parseToJsonElement(defaultVerJson).jsonObject
+        assertEquals("", defaultParsed["app_version"]!!.jsonPrimitive.content)
+
+        // 1. Validate current full backup
+        val validCurrent = FinanceMath.validateBackupJson(fullJson)
+        assertTrue(validCurrent.isValid)
+        assertEquals(FinanceMath.BACKUP_SCHEMA_VERSION, validCurrent.schemaVersion)
+        assertEquals("1.8.0", validCurrent.appVersion)
+        assertEquals("2027-01-15T10:00:00Z", validCurrent.exportedAt)
+        assertEquals(1, validCurrent.counts["debts"])
+        assertEquals(1, validCurrent.counts["debt_payments"])
+        assertEquals(1, validCurrent.counts["category_keyword_stats"])
+        assertTrue(validCurrent.errors.isEmpty())
+        assertTrue(validCurrent.warnings.isEmpty())
+
+        // 2. Validate legacy backup missing debts, debt_payments, category_keyword_stats -> stays valid with warnings & count 0
+        val legacyBackup = """
+            {
+              "schema_version": "2.5.0",
+              "app": "WalletWatch",
+              "app_version": "1.6.0",
+              "exported_at": "2026-12-20T00:00:00Z",
+              "data": {
+                "wallets": [],
+                "categories": [],
+                "payment_methods": [],
+                "expenses": [{"id": "e1", "amount": 100.0, "expense_date": "2026-12-10"}],
+                "income": []
+              }
+            }
+        """.trimIndent()
+        val validLegacy = FinanceMath.validateBackupJson(legacyBackup)
+        assertTrue(validLegacy.isValid)
+        assertEquals(1, validLegacy.counts["expenses"])
+        assertEquals(0, validLegacy.counts["debts"])
+        assertEquals(0, validLegacy.counts["debt_payments"])
+        assertEquals(0, validLegacy.counts["category_keyword_stats"])
+        assertTrue(validLegacy.warnings.isNotEmpty())
+
+        // 3. Invalid backups: malformed JSON, empty string, missing schema_version, bad expense row
+        assertFalse(FinanceMath.validateBackupJson("").isValid)
+        assertFalse(FinanceMath.validateBackupJson("{not valid json").isValid)
+        val missingSchema = FinanceMath.validateBackupJson("""{"data":{"wallets":[],"categories":[],"payment_methods":[],"expenses":[],"income":[]}}""")
+        assertFalse(missingSchema.isValid)
+        assertTrue(missingSchema.errors.any { it.contains("schema_version") })
+
+        val badExpense = FinanceMath.validateBackupJson(
+            """{"schema_version":"2.5.0","data":{"wallets":[],"categories":[],"payment_methods":[],"expenses":[{"id":"e1","amount":"bad"}],"income":[]}}"""
+        )
+        assertFalse(badExpense.isValid)
+        assertTrue(badExpense.errors.any { it.contains("Malformed expense row") })
     }
 }

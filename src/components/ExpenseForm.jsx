@@ -1,10 +1,25 @@
 import React, { useState, useEffect, useId, useMemo, useRef } from 'react';
 import { format, subDays } from 'date-fns';
 import { motion, AnimatePresence } from 'motion/react';
-import { X, Calculator, Layers, ShieldCheck, Sparkles, AlertTriangle, Gauge, PiggyBank } from 'lucide-react';
-import { parseLocalDate } from '../utils/format';
+import {
+  X,
+  Calculator,
+  Layers,
+  ShieldCheck,
+  Sparkles,
+  AlertTriangle,
+  Gauge,
+  PiggyBank,
+  Users,
+  Plus,
+  Trash2,
+} from 'lucide-react';
+import { formatCurrency, parseLocalDate } from '../utils/format';
 import { getPrimaryWalletId } from '../utils/ledgerStart';
 import {
+  computeGroupSplitDebts,
+  fromCents,
+  inferSplitRefundAllocation,
   isGroceryCategory,
   isLinkedRecurringExpense,
   isUtilitiesBudgetExpense,
@@ -15,6 +30,34 @@ import { rankCategories } from '../utils/smartCategories';
 import InlineCalculator from './InlineCalculator';
 import CategoryIcon from './CategoryIcon';
 import './ExpenseForm.css';
+
+const LAST_PAYMENT_METHOD_KEY = 'mt_last_payment_method_id';
+const GROUP_COUNT_CHIPS = [2, 3, 4, 5, 6];
+const SPLIT_REFUND_OPTIONS = [
+  { value: 'wants', label: 'Wants' },
+  { value: 'grocery', label: 'Grocery' },
+  { value: 'utilities', label: 'Utilities' },
+  { value: 'emergency', label: 'Emergency' },
+  { value: 'sinking', label: 'Sinking' },
+];
+
+function createSplitParticipant(seq) {
+  return { id: `split-p-${Date.now()}-${seq}`, name: '', amount: '' };
+}
+
+function getDefaultPaymentMethodId(paymentMethods) {
+  if (!Array.isArray(paymentMethods) || paymentMethods.length === 0) return '';
+  try {
+    const saved = localStorage.getItem(LAST_PAYMENT_METHOD_KEY);
+    if (saved && paymentMethods.some((pm) => String(pm.id) === saved)) {
+      const matched = paymentMethods.find((pm) => String(pm.id) === saved);
+      if (matched) return matched.id;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return paymentMethods[0].id;
+}
 
 const ExpenseForm = ({
   isOpen,
@@ -45,6 +88,15 @@ const ExpenseForm = ({
   const sfSelectId = `expense-sf-select-${uid}`;
   const installmentSwitchId = `expense-installment-${uid}`;
   const installmentMonthsId = `expense-months-${uid}`;
+  const splitSwitchId = `expense-split-${uid}`;
+  const splitPeopleCountId = `expense-split-count-${uid}`;
+  const splitGroupLabelId = `expense-split-label-${uid}`;
+  const splitDueDateId = `expense-split-due-${uid}`;
+  const splitRefundId = `expense-split-refund-${uid}`;
+
+  const isEditing = Boolean(expense?.id);
+  const amountInputRef = useRef(null);
+  const participantSeqRef = useRef(1);
 
   const [amount, setAmount] = useState('');
   const [description, setDescription] = useState('');
@@ -62,6 +114,17 @@ const ExpenseForm = ({
   const [sinkingFundId, setSinkingFundId] = useState('');
   const [isInstallment, setIsInstallment] = useState(false);
   const [installmentMonths, setInstallmentMonths] = useState(2);
+  const [splitEnabled, setSplitEnabled] = useState(false);
+  const [splitMode, setSplitMode] = useState('group');
+  const [splitTotalPeople, setSplitTotalPeople] = useState(2);
+  const [splitIncludeMe, setSplitIncludeMe] = useState(true);
+  const [splitGroupName, setSplitGroupName] = useState('');
+  const [splitEqual, setSplitEqual] = useState(true);
+  const [splitParticipants, setSplitParticipants] = useState(() => [createSplitParticipant(0)]);
+  const [splitDueDate, setSplitDueDate] = useState('');
+  const [splitRefundAllocation, setSplitRefundAllocation] = useState('wants');
+  const [splitRefundManual, setSplitRefundManual] = useState(false);
+  const [splitError, setSplitError] = useState('');
   const [showCalc, setShowCalc] = useState(false);
 
   const smartConfigRef = useRef({ usageMap, keywordStats, autoSortEnabled });
@@ -88,7 +151,7 @@ const ExpenseForm = ({
   );
 
   const isAutoSuggested = Boolean(
-    !expense &&
+    !isEditing &&
       !categoryManuallyPicked &&
       categoryRanking.suggestedCategoryId &&
       categoryId === categoryRanking.suggestedCategoryId,
@@ -201,10 +264,60 @@ const ExpenseForm = ({
     return 'Counts toward Wants Allowance';
   })();
 
+  const inferredRefundAllocation = useMemo(
+    () =>
+      inferSplitRefundAllocation({
+        expenseClass: effectiveExpenseClass,
+        categoryName: selectedCategory?.name,
+        useEmergencyFund,
+        useSinkingFund,
+        isVariableBill: Boolean(variableBillId),
+      }),
+    [effectiveExpenseClass, selectedCategory?.name, useEmergencyFund, useSinkingFund, variableBillId],
+  );
+
+  useEffect(() => {
+    if (!splitRefundManual) {
+      setSplitRefundAllocation(inferredRefundAllocation);
+    }
+  }, [inferredRefundAllocation, splitRefundManual]);
+
+  const splitResult = useMemo(() => {
+    if (!splitEnabled || isEditing) return null;
+    return computeGroupSplitDebts({
+      totalAmount: Number(amount),
+      mode: splitMode,
+      totalPeople: parseInt(splitTotalPeople, 10) || 2,
+      includeMe: splitIncludeMe,
+      groupName: splitGroupName,
+      participants: splitParticipants,
+      equalSplit: splitEqual,
+      description,
+      expenseDate: date,
+      dueDate: splitDueDate || null,
+      refundAllocation: splitRefundAllocation,
+    });
+  }, [
+    splitEnabled,
+    isEditing,
+    amount,
+    splitMode,
+    splitTotalPeople,
+    splitIncludeMe,
+    splitGroupName,
+    splitParticipants,
+    splitEqual,
+    description,
+    date,
+    splitDueDate,
+    splitRefundAllocation,
+  ]);
+
   useEffect(() => {
     if (!isOpen) {
       setShowCalc(false);
       setWalletError('');
+      setSplitError('');
       return;
     }
 
@@ -213,13 +326,19 @@ const ExpenseForm = ({
         expense.amount !== undefined && expense.amount !== null ? String(expense.amount) : '',
       );
       setDescription(expense.description || '');
-      setWalletId(expense.wallet_id || '');
+      setWalletId(expense.wallet_id || getPrimaryWalletId(wallets) || '');
       const catId = expense.category_id || '';
       setCategoryId(catId);
-      setPaymentMethodId(expense.payment_method_id || '');
+      setPaymentMethodId(
+        expense.payment_method_id || getDefaultPaymentMethodId(paymentMethods),
+      );
       const rawDate = expense.expense_date || expense.date;
       setDate(
-        rawDate ? format(parseLocalDate(rawDate), 'yyyy-MM-dd') : format(new Date(), 'yyyy-MM-dd'),
+        rawDate
+          ? format(parseLocalDate(rawDate), 'yyyy-MM-dd')
+          : defaultDate
+            ? format(parseLocalDate(defaultDate), 'yyyy-MM-dd')
+            : format(new Date(), 'yyyy-MM-dd'),
       );
       const cat = categories.find((c) => c.id === catId);
       const linked = isLinkedRecurringExpense(expense);
@@ -236,7 +355,7 @@ const ExpenseForm = ({
       const existingBillId = efFlag || sfId ? '' : expense.variable_bill_id || '';
       setVariableBillId(existingBillId);
       setVariableBillManuallySet(Boolean(existingBillId));
-      setCategoryManuallyPicked(true);
+      setCategoryManuallyPicked(Boolean(catId));
       setIsInstallment(false);
       setInstallmentMonths(2);
     } else {
@@ -260,7 +379,7 @@ const ExpenseForm = ({
       setWalletId(getPrimaryWalletId(wallets) || '');
       setCategoryId(initialCatId);
       setCategoryManuallyPicked(false);
-      setPaymentMethodId(paymentMethods.length > 0 ? paymentMethods[0].id : '');
+      setPaymentMethodId(getDefaultPaymentMethodId(paymentMethods));
       setDate(
         defaultDate
           ? format(parseLocalDate(defaultDate), 'yyyy-MM-dd')
@@ -275,6 +394,16 @@ const ExpenseForm = ({
       setIsInstallment(false);
       setInstallmentMonths(2);
     }
+    setSplitEnabled(false);
+    setSplitMode('group');
+    setSplitTotalPeople(2);
+    setSplitIncludeMe(true);
+    setSplitGroupName('');
+    setSplitEqual(true);
+    setSplitParticipants([createSplitParticipant(participantSeqRef.current++)]);
+    setSplitDueDate('');
+    setSplitRefundManual(false);
+    setSplitError('');
     setWalletError('');
     setShowCalc(false);
   }, [
@@ -289,7 +418,7 @@ const ExpenseForm = ({
   ]);
 
   useEffect(() => {
-    if (!isOpen || expense || categoryManuallyPicked) return;
+    if (!isOpen || isEditing || categoryManuallyPicked) return;
     const nextId =
       categoryRanking.suggestedCategoryId ||
       orderedCategories[0]?.id ||
@@ -305,7 +434,7 @@ const ExpenseForm = ({
     }
   }, [
     isOpen,
-    expense,
+    isEditing,
     categoryManuallyPicked,
     categoryRanking.suggestedCategoryId,
     orderedCategories,
@@ -332,7 +461,7 @@ const ExpenseForm = ({
       setCategoryManuallyPicked(true);
     }
     setCategoryId(nextCatId);
-    if (!expense && !variableBillManuallySet && !useEmergencyFund && !useSinkingFund) {
+    if (!isEditing && !variableBillManuallySet && !useEmergencyFund && !useSinkingFund) {
       const matches = activeVariableBills.filter(
         (b) => (b.category_id ?? b.categoryId) === nextCatId,
       );
@@ -365,7 +494,7 @@ const ExpenseForm = ({
       if (next) {
         setUseSinkingFund(false);
         setVariableBillId('');
-      } else if (!expense && !variableBillManuallySet && matchingCategoryBills.length === 1) {
+      } else if (!isEditing && !variableBillManuallySet && matchingCategoryBills.length === 1) {
         setVariableBillId(matchingCategoryBills[0].id);
       }
       return next;
@@ -381,19 +510,63 @@ const ExpenseForm = ({
         if (!sinkingFundId && selectableSinkingFunds[0]?.id) {
           setSinkingFundId(selectableSinkingFunds[0].id);
         }
-      } else if (!expense && !variableBillManuallySet && matchingCategoryBills.length === 1) {
+      } else if (!isEditing && !variableBillManuallySet && matchingCategoryBills.length === 1) {
         setVariableBillId(matchingCategoryBills[0].id);
       }
       return next;
     });
   };
 
-  const handleSubmit = (e) => {
-    e.preventDefault();
-    const numericAmount = Number(amount);
-    if (!numericAmount || numericAmount <= 0) return;
+  const handleToggleInstallment = () => {
+    setIsInstallment((prev) => {
+      const next = !prev;
+      if (next) {
+        setSplitEnabled(false);
+        setSplitError('');
+      }
+      return next;
+    });
+  };
 
-    const resolvedWalletId = expense
+  const handleToggleSplit = () => {
+    setSplitEnabled((prev) => {
+      const next = !prev;
+      if (next) {
+        setIsInstallment(false);
+        setSplitError('');
+        if (splitParticipants.length === 0) {
+          setSplitParticipants([createSplitParticipant(participantSeqRef.current++)]);
+        }
+      } else {
+        setSplitError('');
+      }
+      return next;
+    });
+  };
+
+  const handleAddParticipant = () => {
+    setSplitParticipants((prev) => [...prev, createSplitParticipant(participantSeqRef.current++)]);
+  };
+
+  const handleRemoveParticipant = (id) => {
+    setSplitParticipants((prev) => (prev.length > 1 ? prev.filter((p) => p.id !== id) : prev));
+  };
+
+  const handleUpdateParticipant = (id, field, value) => {
+    setSplitParticipants((prev) =>
+      prev.map((p) => (p.id === id ? { ...p, [field]: value } : p)),
+    );
+  };
+
+  const submitExpense = (keepOpen = false) => {
+    const numericAmount = Number(amount);
+    if (!numericAmount || numericAmount <= 0) {
+      setWalletError('Enter an amount greater than zero.');
+      amountInputRef.current?.focus();
+      return;
+    }
+
+    const resolvedWalletId = isEditing
       ? expense.wallet_id
       : walletId || getPrimaryWalletId(wallets);
     if (!resolvedWalletId) {
@@ -404,9 +577,34 @@ const ExpenseForm = ({
       setWalletError('Please select a sinking fund.');
       return;
     }
-    setWalletError('');
+    if (!categoryId) {
+      setWalletError('Please select a category.');
+      return;
+    }
+    if (!paymentMethodId) {
+      setWalletError('Please select a payment method.');
+      return;
+    }
 
-    onSave({
+    if (!isEditing && splitEnabled) {
+      if (!splitResult || !splitResult.valid) {
+        setSplitError(splitResult?.error || 'Please check the group split details.');
+        return;
+      }
+    }
+
+    setWalletError('');
+    setSplitError('');
+
+    try {
+      if (paymentMethodId) {
+        localStorage.setItem(LAST_PAYMENT_METHOD_KEY, String(paymentMethodId));
+      }
+    } catch {
+      // ignore storage errors
+    }
+
+    const payload = {
       amount: numericAmount,
       description,
       wallet_id: resolvedWalletId,
@@ -417,11 +615,45 @@ const ExpenseForm = ({
       variable_bill_id: useEmergencyFund || useSinkingFund ? null : variableBillId || null,
       use_emergency_fund: useEmergencyFund,
       sinking_fund_id: !useEmergencyFund && useSinkingFund ? sinkingFundId || null : null,
-      is_installment: isInstallment,
-      installment_months: isInstallment
-        ? Math.min(60, Math.max(2, parseInt(installmentMonths, 10) || 2))
-        : 1,
-    });
+      is_installment: !isEditing && isInstallment,
+      installment_months:
+        !isEditing && isInstallment
+          ? Math.min(60, Math.max(2, parseInt(installmentMonths, 10) || 2))
+          : 1,
+    };
+
+    if (!isEditing && splitEnabled && splitResult?.valid) {
+      payload._groupSplitDebts = splitResult.debts;
+    }
+
+    if (keepOpen && !isEditing) {
+      onSave(payload, { keepOpen: true });
+      setAmount('');
+      setDescription('');
+      setSplitEnabled(false);
+      setSplitMode('group');
+      setSplitTotalPeople(2);
+      setSplitIncludeMe(true);
+      setSplitGroupName('');
+      setSplitEqual(true);
+      setSplitParticipants([createSplitParticipant(participantSeqRef.current++)]);
+      setSplitDueDate('');
+      setSplitRefundManual(false);
+      setSplitError('');
+      setIsInstallment(false);
+      setInstallmentMonths(2);
+      setShowCalc(false);
+      requestAnimationFrame(() => {
+        amountInputRef.current?.focus();
+      });
+    } else {
+      onSave(payload);
+    }
+  };
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    submitExpense(false);
   };
 
   const handleOverlayClick = (e) => {
@@ -456,7 +688,7 @@ const ExpenseForm = ({
             transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
           >
             <div className="ww-modal-header">
-              <h2 id={titleId}>{expense ? 'Edit Expense' : 'Add Expense'}</h2>
+              <h2 id={titleId}>{isEditing ? 'Edit Expense' : 'Add Expense'}</h2>
               <button
                 type="button"
                 className="ww-modal-close"
@@ -478,6 +710,7 @@ const ExpenseForm = ({
                   </span>
                   <div className="amount-with-calc">
                     <input
+                      ref={amountInputRef}
                       id={amountId}
                       type="number"
                       step="0.01"
@@ -554,7 +787,7 @@ const ExpenseForm = ({
                     {quickPickCategories.map((c) => {
                       const isActive = categoryId === c.id;
                       const isSuggested =
-                        !expense && categoryRanking.suggestedCategoryId === c.id;
+                        !isEditing && categoryRanking.suggestedCategoryId === c.id;
                       return (
                         <button
                           key={c.id}
@@ -881,7 +1114,7 @@ const ExpenseForm = ({
                 </div>
               )}
 
-              {expense && (expense.installment_group_id || (expense.installment_index && expense.installment_total)) && (
+              {isEditing && (expense.installment_group_id || (expense.installment_index && expense.installment_total)) && (
                 <div
                   className="ww-date-warning"
                   role="note"
@@ -902,7 +1135,278 @@ const ExpenseForm = ({
                 </div>
               )}
 
-              {!expense && (
+              {!isEditing && (
+                <div className="ww-installment-card ww-split-card">
+                  <div className="ww-installment-header">
+                    <div className="ww-installment-label-wrap">
+                      <Users
+                        size={15}
+                        strokeWidth={2.2}
+                        style={{ color: '#35D49A' }}
+                        aria-hidden="true"
+                      />
+                      <label htmlFor={splitSwitchId} className="ww-installment-label">
+                        Split with group (track via Debts)
+                      </label>
+                    </div>
+
+                    <button
+                      id={splitSwitchId}
+                      type="button"
+                      role="switch"
+                      aria-checked={splitEnabled}
+                      className={`ww-switch ${splitEnabled ? 'active' : ''}`}
+                      onClick={handleToggleSplit}
+                    >
+                      <motion.span
+                        className="ww-switch-thumb"
+                        layout
+                        transition={{ type: 'spring', stiffness: 520, damping: 34 }}
+                      />
+                    </button>
+                  </div>
+
+                  <AnimatePresence initial={false}>
+                    {splitEnabled && (
+                      <motion.div
+                        className="ww-installment-months"
+                        initial={{ opacity: 0, height: 0 }}
+                        animate={{ opacity: 1, height: 'auto' }}
+                        exit={{ opacity: 0, height: 0 }}
+                        transition={{ duration: 0.18 }}
+                      >
+                        <div className="ww-split-body">
+                          <div className="ww-class-toggle" role="group" aria-label="Split mode">
+                            <button
+                              type="button"
+                              className={`ww-split-seg-btn ${splitMode === 'group' ? 'active' : ''}`}
+                              aria-pressed={splitMode === 'group'}
+                              onClick={() => {
+                                setSplitMode('group');
+                                setSplitError('');
+                              }}
+                            >
+                              1 Group Debt
+                            </button>
+                            <button
+                              type="button"
+                              className={`ww-split-seg-btn ${splitMode === 'people' ? 'active' : ''}`}
+                              aria-pressed={splitMode === 'people'}
+                              onClick={() => {
+                                setSplitMode('people');
+                                setSplitError('');
+                              }}
+                            >
+                              Per Person
+                            </button>
+                          </div>
+
+                          {splitMode === 'group' ? (
+                            <>
+                              <div className="ww-field">
+                                <label htmlFor={splitPeopleCountId}>Total People</label>
+                                <div className="ww-split-count-row">
+                                  <div className="ww-split-chips" role="group" aria-label="People count shortcuts">
+                                    {GROUP_COUNT_CHIPS.map((n) => (
+                                      <button
+                                        key={n}
+                                        type="button"
+                                        className={`ww-split-chip tabular-nums ${
+                                          Number(splitTotalPeople) === n ? 'active' : ''
+                                        }`}
+                                        aria-pressed={Number(splitTotalPeople) === n}
+                                        onClick={() => setSplitTotalPeople(n)}
+                                      >
+                                        {n}
+                                      </button>
+                                    ))}
+                                  </div>
+                                  <input
+                                    id={splitPeopleCountId}
+                                    type="number"
+                                    min="2"
+                                    max="20"
+                                    value={splitTotalPeople}
+                                    onChange={(e) => setSplitTotalPeople(e.target.value)}
+                                    className="ww-split-count-input tabular-nums"
+                                  />
+                                </div>
+                              </div>
+
+                              <label className="ww-split-checkbox">
+                                <input
+                                  type="checkbox"
+                                  checked={splitIncludeMe}
+                                  onChange={(e) => setSplitIncludeMe(e.target.checked)}
+                                />
+                                <span>Include my share</span>
+                              </label>
+
+                              <div className="ww-field">
+                                <label htmlFor={splitGroupLabelId}>Group label (optional)</label>
+                                <input
+                                  id={splitGroupLabelId}
+                                  type="text"
+                                  value={splitGroupName}
+                                  onChange={(e) => setSplitGroupName(e.target.value)}
+                                  placeholder="e.g. Barkada Dinner"
+                                />
+                              </div>
+                            </>
+                          ) : (
+                            <>
+                              <div className="ww-split-subrow">
+                                <div className="ww-split-mini-toggle" role="group" aria-label="Split calculation">
+                                  <button
+                                    type="button"
+                                    className={`ww-split-chip ${splitEqual ? 'active' : ''}`}
+                                    aria-pressed={splitEqual}
+                                    onClick={() => {
+                                      setSplitEqual(true);
+                                      setSplitError('');
+                                    }}
+                                  >
+                                    Equal
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className={`ww-split-chip ${!splitEqual ? 'active' : ''}`}
+                                    aria-pressed={!splitEqual}
+                                    onClick={() => {
+                                      setSplitEqual(false);
+                                      setSplitError('');
+                                    }}
+                                  >
+                                    Custom
+                                  </button>
+                                </div>
+
+                                <label className="ww-split-checkbox">
+                                  <input
+                                    type="checkbox"
+                                    checked={splitIncludeMe}
+                                    onChange={(e) => setSplitIncludeMe(e.target.checked)}
+                                  />
+                                  <span>Include my share</span>
+                                </label>
+                              </div>
+
+                              <div className="ww-split-people-list">
+                                {splitParticipants.map((p, idx) => {
+                                  const autoShare =
+                                    splitEqual && splitResult?.valid && splitResult.debts[idx]
+                                      ? splitResult.debts[idx].amount
+                                      : null;
+                                  return (
+                                    <div key={p.id} className="ww-split-person-row">
+                                      <input
+                                        type="text"
+                                        placeholder={`Person ${idx + 1} name`}
+                                        value={p.name}
+                                        onChange={(e) =>
+                                          handleUpdateParticipant(p.id, 'name', e.target.value)
+                                        }
+                                        aria-label={`Person ${idx + 1} name`}
+                                      />
+                                      {splitEqual ? (
+                                        <span className="ww-split-auto-amt tabular-nums">
+                                          {autoShare != null ? formatCurrency(autoShare) : '—'}
+                                        </span>
+                                      ) : (
+                                        <input
+                                          type="number"
+                                          min="0.01"
+                                          step="0.01"
+                                          placeholder="₱ 0.00"
+                                          value={p.amount}
+                                          onChange={(e) =>
+                                            handleUpdateParticipant(p.id, 'amount', e.target.value)
+                                          }
+                                          aria-label={`Person ${idx + 1} amount`}
+                                          className="ww-split-person-amt tabular-nums"
+                                        />
+                                      )}
+                                      <button
+                                        type="button"
+                                        className="ww-split-remove-btn"
+                                        onClick={() => handleRemoveParticipant(p.id)}
+                                        disabled={splitParticipants.length <= 1}
+                                        aria-label={`Remove person ${idx + 1}`}
+                                      >
+                                        <Trash2 size={14} aria-hidden="true" />
+                                      </button>
+                                    </div>
+                                  );
+                                })}
+                                <button
+                                  type="button"
+                                  className="ww-split-add-btn"
+                                  onClick={handleAddParticipant}
+                                >
+                                  <Plus size={14} aria-hidden="true" />
+                                  <span>Add person</span>
+                                </button>
+                              </div>
+                            </>
+                          )}
+
+                          <div className="ww-form-row">
+                            <div className="ww-field">
+                              <label htmlFor={splitDueDateId}>Due date (optional)</label>
+                              <input
+                                id={splitDueDateId}
+                                type="date"
+                                value={splitDueDate}
+                                onChange={(e) => setSplitDueDate(e.target.value)}
+                              />
+                            </div>
+                            <div className="ww-field">
+                              <label htmlFor={splitRefundId}>When paid back, refund into</label>
+                              <select
+                                id={splitRefundId}
+                                value={splitRefundAllocation}
+                                onChange={(e) => {
+                                  setSplitRefundManual(true);
+                                  setSplitRefundAllocation(e.target.value);
+                                }}
+                              >
+                                {SPLIT_REFUND_OPTIONS.map((opt) => (
+                                  <option key={opt.value} value={opt.value}>
+                                    {opt.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          </div>
+
+                          {splitResult?.valid ? (
+                            <div className="ww-split-summary tabular-nums" role="status">
+                              <span>
+                                Your share: <strong>{formatCurrency(fromCents(splitResult.myShareCents))}</strong>
+                              </span>
+                              <span aria-hidden="true">·</span>
+                              <span>
+                                {splitMode === 'group' ? 'Owed to you' : 'Total owed'}:{' '}
+                                <strong className="is-owed">
+                                  {formatCurrency(fromCents(splitResult.othersTotalCents))}
+                                </strong>
+                              </span>
+                            </div>
+                          ) : (
+                            (splitError || (Number(amount) > 0 && splitResult?.error)) && (
+                              <p className="ww-form-error" role="alert">
+                                {splitError || splitResult?.error}
+                              </p>
+                            )
+                          )}
+                        </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                </div>
+              )}
+
+              {!isEditing && (
                 <div className="ww-installment-card">
                   <div className="ww-installment-header">
                     <div className="ww-installment-label-wrap">
@@ -923,7 +1427,7 @@ const ExpenseForm = ({
                       role="switch"
                       aria-checked={isInstallment}
                       className={`ww-switch ${isInstallment ? 'active' : ''}`}
-                      onClick={() => setIsInstallment((prev) => !prev)}
+                      onClick={handleToggleInstallment}
                     >
                       <motion.span
                         className="ww-switch-thumb"
@@ -963,10 +1467,9 @@ const ExpenseForm = ({
                               }}
                             >
                               {parseInt(installmentMonths, 10) || 2} monthly charges · Total{' '}
-                              ₱{(Number(amount) * (parseInt(installmentMonths, 10) || 2)).toLocaleString('en-PH', {
-                                minimumFractionDigits: 2,
-                                maximumFractionDigits: 2,
-                              })}
+                              {formatCurrency(
+                                Number(amount) * (parseInt(installmentMonths, 10) || 2),
+                              )}
                             </p>
                           )}
                         </div>
@@ -986,8 +1489,17 @@ const ExpenseForm = ({
                 <button type="button" onClick={onClose} className="ww-btn-cancel">
                   Cancel
                 </button>
+                {!isEditing && (
+                  <button
+                    type="button"
+                    onClick={() => submitExpense(true)}
+                    className="ww-btn-save-another"
+                  >
+                    Save &amp; Add Another
+                  </button>
+                )}
                 <button type="submit" className="ww-btn-save">
-                  {expense ? 'Save Changes' : 'Save Expense'}
+                  {isEditing ? 'Save Changes' : 'Save Expense'}
                 </button>
               </div>
             </form>

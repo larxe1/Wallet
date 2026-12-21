@@ -121,9 +121,9 @@ export const useDebts = () => {
   const [schemaMissing, setSchemaMissing] = useState(false);
   const [error, setError] = useState(null);
 
-  const fetchDebts = useCallback(async () => {
+  const fetchDebts = useCallback(async ({ silent = false } = {}) => {
     if (!user) return { data: [], error: null };
-    setLoading(true);
+    if (!silent) setLoading(true);
     setError(null);
     try {
       const [debtsRes, paymentsRes] = await Promise.all([
@@ -197,13 +197,22 @@ export const useDebts = () => {
       setError(msg);
       return { data: null, error: msg };
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [user]);
 
   useEffect(() => {
     fetchDebts();
   }, [fetchDebts]);
+
+  useEffect(() => {
+    if (!user) return undefined;
+    const handleRefresh = () => {
+      fetchDebts({ silent: true });
+    };
+    window.addEventListener('moneytracker:refresh-data', handleRefresh);
+    return () => window.removeEventListener('moneytracker:refresh-data', handleRefresh);
+  }, [user, fetchDebts]);
 
   const addDebt = async (debt) => {
     if (!user) return { data: null, error: 'Not signed in' };
@@ -602,6 +611,83 @@ export const useDebts = () => {
     }
   };
 
+  const createDebtsBatch = async (debtPayloads) => {
+    if (!user) return { created: [], failed: [], error: 'Not signed in' };
+    if (!Array.isArray(debtPayloads) || debtPayloads.length === 0) {
+      return { created: [], failed: [], error: null };
+    }
+
+    setLoading(true);
+    setError(null);
+    const created = [];
+    const failed = [];
+
+    try {
+      for (const debt of debtPayloads) {
+        const borrowerName = String(debt?.borrower_name || '').trim();
+        const parsedAmount = Number(debt?.amount);
+        if (!borrowerName) {
+          failed.push({ borrower_name: 'Unnamed', error: 'Borrower name is required.' });
+          continue;
+        }
+        if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+          failed.push({
+            borrower_name: borrowerName,
+            error: 'Debt amount must be greater than zero.',
+          });
+          continue;
+        }
+
+        const payload = {
+          user_id: user.id,
+          borrower_name: borrowerName,
+          amount: fromCents(toCents(parsedAmount)),
+          paid_amount: 0,
+          description: debt?.description ? String(debt.description).trim() : null,
+          lent_date: debt?.lent_date ? String(debt.lent_date).slice(0, 10) : todayLocalYmd(),
+          due_date: debt?.due_date ? String(debt.due_date).slice(0, 10) : null,
+          status: 'open',
+          default_track_as_income: Boolean(debt?.default_track_as_income),
+          default_income_allocation: normalizeAllocation(debt?.default_income_allocation),
+          settled_at: null,
+        };
+
+        try {
+          const { data: createdRow, error: err } = await supabase
+            .from('debts')
+            .insert([payload])
+            .select('*')
+            .single();
+          if (err) throw err;
+          created.push(createdRow);
+        } catch (err) {
+          const isMissing = isSchemaMissingError(err);
+          if (isMissing) setSchemaMissing(true);
+          failed.push({
+            borrower_name: borrowerName,
+            error: isMissing ? V2_8_MIGRATION_REQUIRED_ERROR : err.message || 'Failed to save debt.',
+          });
+        }
+      }
+
+      if (created.length > 0) {
+        setSchemaMissing(false);
+        await fetchDebts({ silent: true });
+      }
+
+      const batchError =
+        failed.length > 0
+          ? `Failed to create ${failed.length} split debt(s): ${failed
+              .map((f) => `${f.borrower_name} (${f.error})`)
+              .join(', ')}`
+          : null;
+      setError(batchError);
+      return { created, failed, error: batchError };
+    } finally {
+      setLoading(false);
+    }
+  };
+
   return {
     debts,
     paymentsByDebt,
@@ -610,6 +696,7 @@ export const useDebts = () => {
     error,
     fetchDebts,
     addDebt,
+    createDebtsBatch,
     updateDebt,
     deleteDebt,
     recordDebtPayment,

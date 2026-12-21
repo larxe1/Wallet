@@ -35,7 +35,11 @@ import androidx.compose.material.icons.rounded.Handshake
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -45,6 +49,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -76,6 +82,7 @@ import com.moneytracker.app.ui.theme.ObsidianColors
 import com.moneytracker.app.viewmodel.DebtsViewModel
 import java.time.LocalDate
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DebtsScreen(
     viewModel: DebtsViewModel,
@@ -117,6 +124,11 @@ fun DebtsScreen(
             .fillMaxSize()
             .background(ObsidianColors.ObsidianCanvas)
     ) {
+        PullToRefreshBox(
+            isRefreshing = state.isLoading && state.debts.isNotEmpty(),
+            onRefresh = { viewModel.refresh() },
+            modifier = Modifier.fillMaxSize()
+        ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 88.dp),
@@ -259,6 +271,7 @@ fun DebtsScreen(
                 }
             }
         }
+        }
 
         FloatingActionButton(
             onClick = {
@@ -362,15 +375,76 @@ fun DebtsScreen(
     }
 
     pendingDeletePayment?.let { payment ->
-        ConfirmDeleteDialog(
-            title = "Delete Payment",
-            message = "Remove this ${FinanceMath.formatPhpCurrency(payment.amount)} payment?${if (!payment.incomeId.isNullOrBlank()) " Its linked income entry will also be removed." else ""}",
-            onConfirm = {
-                viewModel.deleteDebtPayment(payment)
-                pendingDeletePayment = null
-            },
-            onDismiss = { pendingDeletePayment = null }
-        )
+        val hasLinkedIncome = !payment.incomeId.isNullOrBlank()
+        var deleteLinkedIncome by remember(payment.id) { mutableStateOf(false) }
+
+        if (hasLinkedIncome) {
+            AlertDialog(
+                onDismissRequest = { pendingDeletePayment = null },
+                containerColor = ObsidianColors.JadeElevated,
+                titleContentColor = ObsidianColors.TextPrimary,
+                textContentColor = ObsidianColors.TextSecondary,
+                title = { Text("Delete Payment", fontWeight = FontWeight.SemiBold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(
+                            text = "Remove this ${FinanceMath.formatPhpCurrency(payment.amount)} payment from debt history?",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = ObsidianColors.TextSecondary
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { deleteLinkedIncome = !deleteLinkedIncome }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = deleteLinkedIncome,
+                                onCheckedChange = { deleteLinkedIncome = it },
+                                colors = CheckboxDefaults.colors(
+                                    checkedColor = ObsidianColors.Danger,
+                                    checkmarkColor = ObsidianColors.TextPrimary,
+                                    uncheckedColor = ObsidianColors.TextSecondary
+                                )
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Also delete linked income entry",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ObsidianColors.TextPrimary
+                            )
+                        }
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingDeletePayment = null }) {
+                        Text("Cancel", color = ObsidianColors.TextSecondary)
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            viewModel.deleteDebtPayment(payment, deleteLinkedIncome = deleteLinkedIncome)
+                            pendingDeletePayment = null
+                        }
+                    ) {
+                        Text("Delete", color = ObsidianColors.Danger, fontWeight = FontWeight.Bold)
+                    }
+                }
+            )
+        } else {
+            ConfirmDeleteDialog(
+                title = "Delete Payment",
+                message = "Remove this ${FinanceMath.formatPhpCurrency(payment.amount)} payment?",
+                onConfirm = {
+                    viewModel.deleteDebtPayment(payment, deleteLinkedIncome = false)
+                    pendingDeletePayment = null
+                },
+                onDismiss = { pendingDeletePayment = null }
+            )
+        }
     }
 }
 

@@ -91,7 +91,6 @@ export default function BudgetPlanPanel({
   allExpenses = [],
   bucketTransfers = [],
   schemaMigrationRequired = false,
-  isPrivacyMode = false,
   saving = false,
   onSaveBudgetSettings,
   onAddSinkingFund,
@@ -174,7 +173,7 @@ export default function BudgetPlanPanel({
 
   if (!plan) return null;
 
-  const fmt = (val) => formatCurrency(val, { masked: isPrivacyMode });
+  const fmt = (val) => formatCurrency(val);
 
   const shouldFlipUp = (keyId, defaultFlipUp = false) => {
     if (defaultFlipUp) return true;
@@ -2227,7 +2226,6 @@ export default function BudgetPlanPanel({
         bucketTransfers={bucketTransfers}
         initialFromBucket={transferInitialFrom}
         initialToBucket={transferInitialTo}
-        isPrivacyMode={isPrivacyMode}
         saving={saving}
         onAddBucketTransfer={onAddBucketTransfer}
         onDeleteBucketTransfer={onDeleteBucketTransfer}
@@ -2243,7 +2241,6 @@ export default function BudgetPlanPanel({
         allIncome={allIncome}
         allExpenses={allExpenses}
         bucketTransfers={bucketTransfers}
-        isPrivacyMode={isPrivacyMode}
       />
 
       {!onOpenCloseout && (
@@ -2252,7 +2249,6 @@ export default function BudgetPlanPanel({
           onClose={() => setCloseoutModalOpen(false)}
           plan={plan}
           bucketTransfers={bucketTransfers}
-          isPrivacyMode={isPrivacyMode}
           saving={saving}
           onToggleVariableBillSettled={onToggleVariableBillSettled}
           onAddBucketTransfer={onAddBucketTransfer}

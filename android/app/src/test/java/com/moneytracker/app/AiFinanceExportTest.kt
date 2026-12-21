@@ -8,6 +8,7 @@ import com.moneytracker.app.data.model.CashOnHandPeriod
 import com.moneytracker.app.data.model.CashOnHandSummary
 import com.moneytracker.app.data.model.Category
 import com.moneytracker.app.data.model.CategorySummaryRef
+import com.moneytracker.app.data.model.Debt
 import com.moneytracker.app.data.model.EmergencyFundSpentItem
 import com.moneytracker.app.data.model.EmergencySourceItem
 import com.moneytracker.app.data.model.Expense
@@ -26,6 +27,11 @@ import com.moneytracker.app.data.model.WantsCategoryItem
 import com.moneytracker.app.data.model.WantsTodayItem
 import com.moneytracker.app.domain.AiFinanceExport
 import com.moneytracker.app.domain.FinanceMath
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -776,6 +782,98 @@ class AiFinanceExportTest {
         )
         assertTrue(monthOnlyMd.contains("Excluded by export option (selected month only)."))
         assertFalse(monthOnlyMd.includes("Monthly Payroll Jan"))
+    }
+
+    @Test
+    fun buildJsonReport_producesStructuredSchemaWithLedgersAndDebts() {
+        val wallets = listOf(Wallet(id = "w1", name = "Main Wallet"))
+        val categories = listOf(Category(id = "c1", name = "Restaurant"))
+        val monthExpenses = listOf(
+            Expense(id = "e1", walletId = "w1", categoryId = "c1", amount = 500.0, description = "Lunch", expenseDate = "2027-02-10")
+        )
+        val historicalExpenses = listOf(
+            Expense(id = "e0", walletId = "w1", categoryId = "c1", amount = 900.0, description = "Jan Dinner", expenseDate = "2027-01-12")
+        )
+        val debts = listOf(
+            Debt(id = "d1", borrowerName = "Alice", amount = 300.0, paidAmount = 100.0, lentDate = "2027-02-01", dueDate = "2027-02-12", status = "partial")
+        )
+
+        val fullJsonStr = AiFinanceExport.buildJsonReport(
+            periodLabel = "February 2027",
+            generatedDate = "2027-02-10",
+            plan = null,
+            budgetSettings = BudgetSettings(),
+            cashOnHand = CashOnHandSummary(),
+            monthExpenses = monthExpenses,
+            allExpenses = historicalExpenses + monthExpenses,
+            categories = categories,
+            wallets = wallets,
+            debts = debts,
+            year = 2027,
+            month = 2,
+            includeAllTimeHistory = true
+        )
+        val parsed = Json.parseToJsonElement(fullJsonStr).jsonObject
+        assertEquals("2.6.0-ai", parsed["schema_version"]!!.jsonPrimitive.content)
+        assertEquals("PHP", parsed["currency"]!!.jsonPrimitive.content)
+        assertEquals("February 2027", parsed["period_label"]!!.jsonPrimitive.content)
+        assertEquals(1, parsed["debts"]!!.jsonArray.size)
+        assertEquals(1, parsed["ledgers"]!!.jsonObject["selected_month_expenses"]!!.jsonArray.size)
+        assertEquals(1, parsed["ledgers"]!!.jsonObject["historical_expenses"]!!.jsonArray.size)
+        assertTrue(parsed["upcoming_reminders"]!!.jsonArray.any {
+            it.jsonObject["kind"]!!.jsonPrimitive.content == "debt_due"
+        })
+
+        val monthOnlyJsonStr = AiFinanceExport.buildJsonReport(
+            periodLabel = "February 2027",
+            generatedDate = "2027-02-10",
+            plan = null,
+            budgetSettings = BudgetSettings(),
+            cashOnHand = CashOnHandSummary(),
+            monthExpenses = monthExpenses,
+            allExpenses = historicalExpenses + monthExpenses,
+            categories = categories,
+            wallets = wallets,
+            year = 2027,
+            month = 2,
+            includeAllTimeHistory = false
+        )
+        val parsedMonthOnly = Json.parseToJsonElement(monthOnlyJsonStr).jsonObject
+        assertEquals(0, parsedMonthOnly["ledgers"]!!.jsonObject["historical_expenses"]!!.jsonArray.size)
+    }
+
+    @Test
+    fun buildPrintHtmlReport_rendersMarkdownTablesAndEscapesXssPayloads() {
+        val maliciousMd = """
+            # Report <script>alert("xss")</script>
+
+            ## Summary
+            - **Note:** <img src=x onerror=alert(1)> & `code`
+
+            > Quoted <iframe src="evil"></iframe>
+
+            | Description | Amount |
+            | --- | --- |
+            | <script>bad()</script> | ₱500.00 |
+        """.trimIndent()
+
+        val html = AiFinanceExport.buildPrintHtmlReport(
+            markdown = maliciousMd,
+            title = "Finance Report <script>evil()</script>"
+        )
+
+        assertTrue(html.contains("<!DOCTYPE html>"))
+        assertTrue(html.contains("@media print"))
+        assertTrue(html.contains("<table><thead><tr><th>Description</th><th>Amount</th></tr></thead>"))
+        assertTrue(html.contains("<strong>Note:</strong>"))
+        assertTrue(html.contains("<code>code</code>"))
+        assertTrue(html.contains("<blockquote>"))
+        // Strict XSS prevention: zero raw script/img/iframe tags
+        assertFalse(html.contains("<script>"))
+        assertFalse(html.contains("<img "))
+        assertFalse(html.contains("<iframe"))
+        assertTrue(html.contains("&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;"))
+        assertTrue(html.contains("&lt;script&gt;evil()&lt;/script&gt;"))
     }
 }
 

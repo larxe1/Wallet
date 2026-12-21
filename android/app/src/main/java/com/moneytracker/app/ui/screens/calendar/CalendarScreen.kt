@@ -42,6 +42,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -183,11 +184,16 @@ fun CalendarScreen(
         }
     }
 
-    LazyColumn(
-        state = listState,
+    PullToRefreshBox(
+        isRefreshing = state.isLoading && (state.allExpenses.isNotEmpty() || state.allIncome.isNotEmpty()),
+        onRefresh = { viewModel.refresh() },
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianColors.ObsidianCanvas),
+            .background(ObsidianColors.ObsidianCanvas)
+    ) {
+    LazyColumn(
+        state = listState,
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -442,6 +448,7 @@ fun CalendarScreen(
             }
         }
     }
+    }
 
     if (showExpenseSheet) {
         ExpenseFormSheet(
@@ -478,6 +485,41 @@ fun CalendarScreen(
                         sheetDefaultDate = null
                     }
                 }
+            },
+            onSaveAnother = { walletId, categoryId, paymentMethodId, amount, description, expenseDate, installmentMonths, expenseClass, variableBillId, useEmergencyFund, sinkingFundId ->
+                viewModel.addExpense(
+                    walletId = walletId,
+                    categoryId = categoryId,
+                    paymentMethodId = paymentMethodId,
+                    amount = amount,
+                    description = description,
+                    expenseDate = expenseDate,
+                    installmentMonths = installmentMonths,
+                    expenseClass = expenseClass,
+                    variableBillId = variableBillId,
+                    useEmergencyFund = useEmergencyFund,
+                    sinkingFundId = sinkingFundId
+                )
+            },
+            onSaveGroupSplit = { walletId, categoryId, paymentMethodId, amount, description, expenseDate, expenseClass, variableBillId, useEmergencyFund, sinkingFundId, splitDrafts, keepOpen ->
+                viewModel.createExpenseWithGroupSplit(
+                    walletId = walletId,
+                    categoryId = categoryId,
+                    paymentMethodId = paymentMethodId,
+                    amount = amount,
+                    description = description,
+                    expenseDate = expenseDate,
+                    expenseClass = expenseClass,
+                    variableBillId = variableBillId,
+                    useEmergencyFund = useEmergencyFund,
+                    sinkingFundId = sinkingFundId,
+                    splitDrafts = splitDrafts
+                ) { result ->
+                    if (result.expenseSaved && !keepOpen) {
+                        showExpenseSheet = false
+                        sheetDefaultDate = null
+                    }
+                }
             }
         )
     }
@@ -507,6 +549,17 @@ fun CalendarScreen(
                         sheetDefaultDate = null
                     }
                 }
+            },
+            onSaveAnother = { walletId, amount, description, incomeDate, budgetAllocation, sinkingFundId, allocationSplits ->
+                viewModel.addIncome(
+                    walletId = walletId,
+                    amount = amount,
+                    description = description,
+                    incomeDate = incomeDate,
+                    budgetAllocation = budgetAllocation,
+                    sinkingFundId = sinkingFundId,
+                    allocationSplits = allocationSplits
+                )
             }
         )
     }

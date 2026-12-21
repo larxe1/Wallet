@@ -7,6 +7,8 @@ import com.moneytracker.app.data.model.CashOnHandSummary
 import com.moneytracker.app.data.model.Category
 import com.moneytracker.app.data.model.CreditCardStatement
 import com.moneytracker.app.data.model.DashboardSummary
+import com.moneytracker.app.data.model.Debt
+import com.moneytracker.app.data.model.DebtPayment
 import com.moneytracker.app.data.model.Expense
 import com.moneytracker.app.data.model.Income
 import com.moneytracker.app.data.model.InstallmentPlanSummary
@@ -20,6 +22,14 @@ import com.moneytracker.app.data.model.SinkingFund
 import com.moneytracker.app.data.model.UpcomingBillReminder
 import com.moneytracker.app.data.model.VariableBillMonth
 import com.moneytracker.app.data.model.Wallet
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.put
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
@@ -2416,5 +2426,830 @@ object AiFinanceExport {
             "| ${row.joinToString(" | ") { escapeMdCell(it) }} |"
         }
         return (listOf(headerLine, sepLine) + bodyLines).joinToString("\n")
+    }
+
+    // =====================================================================
+    // v1.8.0 Structured JSON Report & Printable HTML Report
+    // =====================================================================
+
+    private val exportJson = Json {
+        prettyPrint = true
+        encodeDefaults = true
+    }
+
+    private fun safeDouble(value: Double): Double = if (value.isFinite()) value else 0.0
+
+    fun buildJsonReport(
+        periodLabel: String,
+        generatedDate: String,
+        plan: BudgetPlanSummary?,
+        budgetSettings: BudgetSettings?,
+        cashOnHand: CashOnHandSummary?,
+        recurring: List<RecurringTransaction> = emptyList(),
+        sinkingFunds: List<SinkingFund> = emptyList(),
+        monthExpenses: List<Expense> = emptyList(),
+        monthIncome: List<Income> = emptyList(),
+        categories: List<Category> = emptyList(),
+        year: Int? = null,
+        month: Int? = null,
+        prevPlan: BudgetPlanSummary? = null,
+        dashboardSummary: DashboardSummary? = null,
+        todaySpent: Double? = null,
+        paceSummary: PaceSummary? = null,
+        recurringSummary: RecurringSummary? = null,
+        wallets: List<Wallet> = emptyList(),
+        paymentMethods: List<PaymentMethod> = emptyList(),
+        allExpenses: List<Expense>? = null,
+        allIncome: List<Income>? = null,
+        variableBillMonths: List<VariableBillMonth> = emptyList(),
+        bucketTransfers: List<BucketTransfer> = emptyList(),
+        creditCardStatements: List<CreditCardStatement>? = null,
+        installmentPlans: InstallmentPlanSummary? = null,
+        monthCloseout: MonthCloseoutSummary? = null,
+        upcomingReminders: List<UpcomingBillReminder>? = null,
+        debts: List<Debt> = emptyList(),
+        debtPayments: List<DebtPayment> = emptyList(),
+        includeAllTimeHistory: Boolean = true
+    ): String {
+        val safePeriodLabel = periodLabel.trim().ifEmpty { "Selected Period" }
+        val safeGeneratedDate = generatedDate.trim().ifEmpty { LocalDate.now().toString() }
+        val parsedGen = FinanceMath.parseLocalDate(safeGeneratedDate) ?: LocalDate.now()
+
+        val effectiveYear = year ?: plan?.year ?: parsedGen.year
+        val effectiveMonth = (month ?: plan?.month ?: parsedGen.monthValue).coerceIn(1, 12)
+        val ymObj = YearMonth.of(effectiveYear, effectiveMonth)
+        val monthStartYmd = ymObj.atDay(1).format(FinanceMath.ISO_DATE)
+        val monthEndYmd = ymObj.atEndOfMonth().format(FinanceMath.ISO_DATE)
+
+        val settings = budgetSettings ?: plan?.budgetSettings ?: BudgetSettings()
+        val safeCash = cashOnHand ?: CashOnHandSummary()
+        val thisMonthCash = safeCash.thisMonth
+        val allTimeCash = safeCash.allTime
+
+        val effectiveAllExpenses = allExpenses ?: monthExpenses
+        val effectiveAllIncome = allIncome ?: monthIncome
+        val effectiveBucketTransfers = if (bucketTransfers.isNotEmpty()) {
+            bucketTransfers
+        } else {
+            plan?.monthBucketTransfers.orEmpty()
+        }
+
+        val categoryMap = categories.associate { it.id to it.name }
+        val walletMap = buildMap {
+            wallets.forEach { put(it.id, it.name) }
+            dashboardSummary?.walletsData?.forEach { wd ->
+                if (!containsKey(wd.wallet.id)) put(wd.wallet.id, wd.wallet.name)
+            }
+        }
+        val paymentMethodMap = paymentMethods.associateBy { it.id }
+        val sinkingFundMap = sinkingFunds.associateBy { it.id }
+        val ruleById = recurring.associateBy { it.id }
+        val activeRecurring = recurring.filter { it.isActive }
+        val activeVariableBills = activeRecurring.filter {
+            it.type.equals("expense", ignoreCase = true) && it.isVariableBill
+        }
+
+        val baseUtilitiesCap = max(0.0, plan?.utilitiesBudget ?: settings.utilitiesBudget)
+        val extraUtilitiesIncome = plan?.extraUtilitiesIncome ?: 0.0
+        val monthUtilitiesTransferNet = plan?.monthUtilitiesTransferNet ?: 0.0
+        val utilitiesBudgetActive = plan?.utilitiesBudgetActive
+            ?: (baseUtilitiesCap > 0.0 || extraUtilitiesIncome > 0.0 || monthUtilitiesTransferNet > 0.0)
+
+        val effectiveInstallments = installmentPlans
+            ?: FinanceMath.computeInstallmentPlans(effectiveAllExpenses, parsedGen)
+
+        val effectiveCloseout = monthCloseout ?: plan?.let {
+            FinanceMath.computeMonthCloseoutSummary(
+                plan = it,
+                prevPlan = prevPlan,
+                bucketTransfers = effectiveBucketTransfers,
+                today = parsedGen
+            )
+        }
+
+        val effectiveCardStatements = creditCardStatements ?: paymentMethods
+            .filter { it.type.equals("credit", ignoreCase = true) && it.statementCutoffDay != null }
+            .flatMap { card ->
+                FinanceMath.listCreditCardStatements(
+                    card = card,
+                    anchorYear = effectiveYear,
+                    anchorMonth = effectiveMonth,
+                    expenses = effectiveAllExpenses,
+                    today = parsedGen,
+                    monthsBack = 2,
+                    monthsForward = 1
+                )
+            }
+
+        val effectiveReminders = upcomingReminders ?: FinanceMath.computeUpcomingBillReminders(
+            recurring = recurring,
+            paymentMethods = paymentMethods,
+            monthExpenses = monthExpenses,
+            allExpenses = effectiveAllExpenses,
+            variableBillMonths = variableBillMonths,
+            today = parsedGen,
+            leadDays = 14,
+            includeFlexible = true,
+            debts = debts
+        )
+
+        val monthProjection = FinanceMath.projectCalendarMonth(
+            recurring = recurring,
+            year = effectiveYear,
+            month = effectiveMonth,
+            postedExpenses = monthExpenses,
+            postedIncome = monthIncome
+        )
+
+        val resolvedTodaySpent = todaySpent ?: FinanceMath.computeTodaySpent(
+            expenses = effectiveAllExpenses,
+            today = parsedGen
+        )
+
+        val totalMonthExpenseCents = monthExpenses.sumOf { FinanceMath.toCents(it.amount) }
+        val totalMonthExpense = FinanceMath.fromCents(totalMonthExpenseCents)
+
+        val trendWindows = (5 downTo 0).map { offset ->
+            val targetYm = ymObj.minusMonths(offset.toLong())
+            val label = targetYm.atDay(1).format(MONTH_SHORT_FMT)
+            val ymKey = String.format(Locale.US, "%04d-%02d", targetYm.year, targetYm.monthValue)
+            label to ymKey
+        }
+        val trendSeries = if (effectiveAllExpenses.isNotEmpty()) {
+            trendWindows.map { (label, ymKey) ->
+                val sumCents = effectiveAllExpenses.sumOf { exp ->
+                    if (exp.expenseDate.take(7) == ymKey) FinanceMath.toCents(exp.amount) else 0L
+                }
+                TrendPointExport(label = label, ymKey = ymKey, total = FinanceMath.fromCents(sumCents))
+            }
+        } else if (dashboardSummary != null && dashboardSummary.trendData.isNotEmpty()) {
+            dashboardSummary.trendData.mapIndexed { idx, pt ->
+                TrendPointExport(
+                    label = pt.label,
+                    ymKey = trendWindows.getOrNull(idx)?.second.orEmpty(),
+                    total = pt.total
+                )
+            }
+        } else {
+            trendWindows.map { (label, ymKey) -> TrendPointExport(label = label, ymKey = ymKey, total = 0.0) }
+        }
+        val trendLatest = paceSummary?.latest ?: trendSeries.lastOrNull()?.total ?: 0.0
+        val trendPrev = paceSummary?.previous ?: if (trendSeries.size >= 2) trendSeries[trendSeries.size - 2].total else 0.0
+        val paceDeltaText = paceSummary?.deltaText ?: run {
+            if (trendPrev > 0.0) {
+                val pct = (((trendLatest - trendPrev) / trendPrev) * 100.0).roundToInt()
+                if (pct > 0) "+$pct%" else "$pct%"
+            } else if (trendLatest > 0.0) {
+                "Active"
+            } else {
+                "Steady"
+            }
+        }
+
+        // Category breakdown (selected month)
+        val catTotalsCents = linkedMapOf<String, Long>()
+        val catCounts = linkedMapOf<String, Int>()
+        for (exp in monthExpenses) {
+            val catName = resolveCategoryName(exp, categoryMap)
+            catTotalsCents[catName] = (catTotalsCents[catName] ?: 0L) + FinanceMath.toCents(exp.amount)
+            catCounts[catName] = (catCounts[catName] ?: 0) + 1
+        }
+        val sortedCats = catTotalsCents.entries.sortedWith(
+            compareByDescending<Map.Entry<String, Long>> { it.value }.thenBy { it.key }
+        )
+
+        val monthExpenseIds = monthExpenses.mapTo(mutableSetOf()) { it.id }
+        val monthIncomeIds = monthIncome.mapTo(mutableSetOf()) { it.id }
+        val historicalExpenses = effectiveAllExpenses.filter { exp ->
+            if (monthExpenseIds.contains(exp.id)) return@filter false
+            val d = exp.expenseDate.take(10)
+            d < monthStartYmd || d > monthEndYmd
+        }
+        val historicalIncome = effectiveAllIncome.filter { inc ->
+            if (monthIncomeIds.contains(inc.id)) return@filter false
+            val d = inc.incomeDate.take(10)
+            d < monthStartYmd || d > monthEndYmd
+        }
+
+        fun mapExpenseJson(exp: Expense): JsonObject {
+            val catName = resolveCategoryName(exp, categoryMap)
+            return buildJsonObject {
+                put("id", exp.id)
+                put("date", exp.expenseDate.take(10))
+                put("description", exp.description?.takeIf { it.isNotBlank() } ?: catName)
+                put("amount", safeDouble(exp.amount))
+                put("category", catName)
+                put("category_id", exp.categoryId)
+                put("payment_method", resolvePaymentMethodName(exp, paymentMethodMap))
+                put("payment_method_type", resolvePaymentMethodType(exp, paymentMethodMap))
+                put("payment_method_id", exp.paymentMethodId)
+                put("wallet", exp.wallets?.name ?: walletMap[exp.walletId] ?: "Primary Wallet")
+                put("wallet_id", exp.walletId)
+                put(
+                    "bucket",
+                    resolveExpenseBucket(exp, catName, activeVariableBills, ruleById, utilitiesBudgetActive)
+                )
+                put(
+                    "expense_class",
+                    resolveExpenseClassLabel(exp, catName, activeVariableBills, ruleById)
+                )
+                put("is_recurring", exp.isRecurring == true || !exp.recurringId.isNullOrBlank())
+                put("recurring_id", exp.recurringId)
+                put("variable_bill_id", exp.variableBillId)
+                put("use_emergency_fund", exp.useEmergencyFund)
+                put("sinking_fund_id", exp.sinkingFundId)
+                put("installment_group_id", exp.installmentGroupId)
+                put("installment_index", exp.installmentIndex)
+                put("installment_total", exp.installmentTotal)
+            }
+        }
+
+        fun mapIncomeJson(inc: Income): JsonObject = buildJsonObject {
+            put("id", inc.id)
+            put("date", inc.incomeDate.take(10))
+            put("description", inc.description?.takeIf { it.isNotBlank() } ?: "Income")
+            put("amount", safeDouble(inc.amount))
+            put("wallet", inc.wallets?.name ?: walletMap[inc.walletId] ?: "Primary Wallet")
+            put("wallet_id", inc.walletId)
+            put("is_recurring", !inc.recurringId.isNullOrBlank())
+            put("recurring_id", inc.recurringId)
+            put("budget_allocation", FinanceMath.resolveIncomeAllocation(inc))
+            put("allocation_label", formatIncomeAllocationLabel(inc, sinkingFundMap))
+            put("sinking_fund_id", inc.sinkingFundId)
+            put(
+                "allocation_splits",
+                inc.allocationSplits?.let { exportJson.encodeToJsonElement(it) } ?: JsonNull
+            )
+        }
+
+        fun mapCashPeriodJson(p: com.moneytracker.app.data.model.CashOnHandPeriod): JsonObject = buildJsonObject {
+            put("balance", safeDouble(p.balance))
+            put("inflow", safeDouble(p.inflow))
+            put("outflow", safeDouble(p.outflow))
+            put("posted_inflow", safeDouble(p.postedInflow))
+            put("posted_outflow", safeDouble(p.postedOutflow))
+            put("unposted_recurring_inflow", safeDouble(p.unpostedRecurringInflow))
+            put("unposted_recurring_outflow", safeDouble(p.unpostedRecurringOutflow))
+            put("has_unposted_recurring", p.hasUnpostedRecurring)
+        }
+
+        val root = buildJsonObject {
+            put("schema_version", "2.6.0-ai")
+            put("app", "Money Tracker (Wallet Watch)")
+            put("period_label", safePeriodLabel)
+            put("generated_date", safeGeneratedDate)
+            put("year", effectiveYear)
+            put("month", effectiveMonth)
+            put("period_start", monthStartYmd)
+            put("period_end", monthEndYmd)
+            put("currency", "PHP")
+            put("include_all_time_history", includeAllTimeHistory)
+            put(
+                "dashboard",
+                buildJsonObject {
+                    put("period_income", safeDouble(if (thisMonthCash.inflow != 0.0) thisMonthCash.inflow else dashboardSummary?.periodIncome ?: 0.0))
+                    put("period_posted_income", safeDouble(thisMonthCash.postedInflow))
+                    put("period_scheduled_income", safeDouble(thisMonthCash.unpostedRecurringInflow))
+                    put("period_expenses", safeDouble(if (thisMonthCash.postedOutflow != 0.0) thisMonthCash.postedOutflow else dashboardSummary?.periodExpenses ?: totalMonthExpense))
+                    put("today_spent", safeDouble(resolvedTodaySpent))
+                    put("all_time_income", safeDouble(dashboardSummary?.allTotalIncome ?: allTimeCash.postedInflow))
+                    put("all_time_expenses", safeDouble(dashboardSummary?.allTotalExpenses ?: allTimeCash.postedOutflow))
+                    put("all_time_net_balance", safeDouble(dashboardSummary?.netBalance ?: allTimeCash.balance))
+                    put(
+                        "spending_pace",
+                        buildJsonObject {
+                            put("latest", safeDouble(trendLatest))
+                            put("previous", safeDouble(trendPrev))
+                            put("delta_text", paceDeltaText)
+                        }
+                    )
+                    put(
+                        "trend_6_months",
+                        buildJsonArray {
+                            trendSeries.forEach { pt ->
+                                add(
+                                    buildJsonObject {
+                                        put("label", pt.label)
+                                        put("ym_key", pt.ymKey)
+                                        put("total", safeDouble(pt.total))
+                                    }
+                                )
+                            }
+                        }
+                    )
+                    put(
+                        "category_breakdown",
+                        buildJsonArray {
+                            sortedCats.forEach { (catName, cents) ->
+                                val count = catCounts[catName] ?: 0
+                                add(
+                                    buildJsonObject {
+                                        put("category_name", catName)
+                                        put("amount", FinanceMath.fromCents(cents))
+                                        put("count", count)
+                                    }
+                                )
+                            }
+                        }
+                    )
+                    put(
+                        "wallets_summary",
+                        buildJsonArray {
+                            dashboardSummary?.walletsData.orEmpty().forEach { wd ->
+                                add(
+                                    buildJsonObject {
+                                        put("id", wd.wallet.id)
+                                        put("name", wd.wallet.name)
+                                        put("period_income", safeDouble(wd.periodIncome))
+                                        put("period_expenses", safeDouble(wd.periodExpenses))
+                                        put("period_net", safeDouble(wd.periodNet))
+                                        put("all_time_income", safeDouble(wd.totalIncome))
+                                        put("all_time_expenses", safeDouble(wd.totalExpenses))
+                                        put("all_time_balance", safeDouble(wd.balance))
+                                    }
+                                )
+                            }
+                        }
+                    )
+                }
+            )
+            put(
+                "cash_on_hand",
+                buildJsonObject {
+                    put("this_month", mapCashPeriodJson(thisMonthCash))
+                    put("all_time", mapCashPeriodJson(allTimeCash))
+                }
+            )
+            put(
+                "budget_plan",
+                if (plan != null) {
+                    buildJsonObject {
+                        put("year", plan.year)
+                        put("month", plan.month)
+                        put("planned_income", safeDouble(plan.plannedIncome))
+                        put("posted_income", safeDouble(plan.postedIncome))
+                        put("unposted_recurring_income", safeDouble(plan.unpostedRecurringIncome))
+                        put("committed_essentials", safeDouble(plan.committedEssentials))
+                        put("sinking_fund_monthly", safeDouble(plan.sinkingFundMonthly))
+                        put("grocery_budget", safeDouble(plan.effectiveGroceryBudget))
+                        put("grocery_spent", safeDouble(plan.grocerySpent))
+                        put("grocery_remaining", safeDouble(plan.groceryRemaining))
+                        put("utilities_budget_active", plan.utilitiesBudgetActive)
+                        put("utilities_budget", safeDouble(plan.effectiveUtilitiesBudget))
+                        put("utilities_spent", safeDouble(plan.utilitiesSpent))
+                        put("utilities_remaining", safeDouble(plan.utilitiesRemaining))
+                        put("money_left_to_allocate", safeDouble(plan.moneyLeftToAllocate))
+                        put("emergency_allocation", safeDouble(plan.emergencyAllocation))
+                        put("settled_emergency_balance", safeDouble(plan.settledEmergencyBalance))
+                        put("projected_emergency_balance", safeDouble(plan.projectedEmergencyBalance))
+                        put("wants_allowance", safeDouble(plan.wantsAllowance))
+                        put("wants_committed_and_spent", safeDouble(plan.wantsCommittedAndSpent))
+                        put("wants_left_month", safeDouble(plan.wantsLeftMonth))
+                        put("wants_per_day", safeDouble(plan.wantsPerDay))
+                        put("wants_per_week", safeDouble(plan.wantsPerWeek))
+                        put("today_safe_budget", safeDouble(plan.todaySafeBudget))
+                        put("wants_spent_today", safeDouble(plan.wantsSpentToday))
+                        put("today_wants_remaining", safeDouble(plan.todayWantsRemaining))
+                    }
+                } else {
+                    JsonNull
+                }
+            )
+            put("budget_settings", exportJson.encodeToJsonElement(settings))
+            put(
+                "month_closeout",
+                if (effectiveCloseout != null) {
+                    buildJsonObject {
+                        put("year", effectiveCloseout.year)
+                        put("month", effectiveCloseout.month)
+                        put("unsettled_variable_bill_count", effectiveCloseout.unsettledVariableBillCount)
+                        put("projected_ef_remaining", safeDouble(effectiveCloseout.projectedEfRemaining))
+                        put("is_ready_to_close", effectiveCloseout.isReadyToClose)
+                        put(
+                            "sweepable_leftovers",
+                            buildJsonObject {
+                                put("grocery", safeDouble(effectiveCloseout.sweepableLeftovers.grocery))
+                                put("utilities", safeDouble(effectiveCloseout.sweepableLeftovers.utilities))
+                                put("wants", safeDouble(effectiveCloseout.sweepableLeftovers.wants))
+                                put("total", safeDouble(effectiveCloseout.sweepableLeftovers.total))
+                            }
+                        )
+                    }
+                } else {
+                    JsonNull
+                }
+            )
+            put(
+                "recurring",
+                buildJsonObject {
+                    put("active_count", activeRecurring.size)
+                    put("total_count", recurring.size)
+                    put(
+                        "summary",
+                        if (recurringSummary != null) {
+                            buildJsonObject {
+                                put("active_count", recurringSummary.activeCount)
+                                put("total_count", recurringSummary.totalCount)
+                                put("monthly_income", safeDouble(recurringSummary.monthlyIncome))
+                                put("monthly_expenses", safeDouble(recurringSummary.monthlyExpenses))
+                                put("next_due_date", recurringSummary.nextDueDate)
+                            }
+                        } else {
+                            JsonNull
+                        }
+                    )
+                    put("rules", exportJson.encodeToJsonElement(recurring))
+                    put(
+                        "flexible_checklist",
+                        buildJsonArray {
+                            monthProjection.flexibleItems.forEach { fl ->
+                                add(
+                                    buildJsonObject {
+                                        put("rule_id", fl.rule.id)
+                                        put("name", fl.rule.description ?: fl.rule.categories?.name ?: "Flexible Item")
+                                        put("type", fl.rule.type)
+                                        put("target_amount", safeDouble(fl.rule.amount))
+                                        put("posted_this_month", safeDouble(fl.postedThisMonth))
+                                        put("is_settled", fl.isSettledThisMonth)
+                                    }
+                                )
+                            }
+                        }
+                    )
+                }
+            )
+            put(
+                "credit_cards",
+                buildJsonObject {
+                    put(
+                        "payment_methods",
+                        buildJsonArray {
+                            paymentMethods.forEach { pm ->
+                                add(
+                                    buildJsonObject {
+                                        put("id", pm.id)
+                                        put("label", pm.label)
+                                        put("type", pm.type)
+                                        put("statement_cutoff_day", pm.statementCutoffDay)
+                                        put("due_days_after_cutoff", pm.dueDaysAfterCutoff)
+                                        put("payment_due_day", pm.paymentDueDay)
+                                    }
+                                )
+                            }
+                        }
+                    )
+                    put(
+                        "statements",
+                        buildJsonArray {
+                            effectiveCardStatements.forEach { s ->
+                                add(
+                                    buildJsonObject {
+                                        put("card_id", s.cardId)
+                                        put("card_label", s.cardLabel)
+                                        put("statement_key", s.statementKey)
+                                        put("label", s.label)
+                                        put("status", s.status)
+                                        put("due_date_ymd", s.dueDateYmd)
+                                        put("is_paid", s.isPaid)
+                                        put("total_amount", safeDouble(s.totalAmount))
+                                        put("transaction_count", s.transactionCount)
+                                        put(
+                                            "transactions",
+                                            buildJsonArray {
+                                                s.transactions.forEach { add(mapExpenseJson(it)) }
+                                            }
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                    )
+                }
+            )
+            put(
+                "installments",
+                buildJsonObject {
+                    put("active_count", effectiveInstallments.activeCount)
+                    put("total_monthly_commitment", safeDouble(effectiveInstallments.totalMonthlyCommitment))
+                    put("total_remaining_balance", safeDouble(effectiveInstallments.totalRemainingBalance))
+                    put(
+                        "active_plans",
+                        buildJsonArray {
+                            effectiveInstallments.activePlans.forEach { p ->
+                                add(
+                                    buildJsonObject {
+                                        put("group_id", p.groupId)
+                                        put("title", p.title)
+                                        put("total_months", p.totalMonths)
+                                        put("paid_count", p.paidCount)
+                                        put("remaining_count", p.remainingCount)
+                                        put("monthly_amount", safeDouble(p.monthlyAmount))
+                                        put("remaining_balance", safeDouble(p.remainingBalance))
+                                        put("next_due_date", p.nextDueDate)
+                                        put("end_date", p.endDate)
+                                    }
+                                )
+                            }
+                        }
+                    )
+                }
+            )
+            put("sinking_funds", exportJson.encodeToJsonElement(sinkingFunds))
+            put("bucket_transfers", exportJson.encodeToJsonElement(effectiveBucketTransfers))
+            put("debts", exportJson.encodeToJsonElement(debts))
+            put("debt_payments", exportJson.encodeToJsonElement(debtPayments))
+            put(
+                "upcoming_reminders",
+                buildJsonArray {
+                    effectiveReminders.forEach { r ->
+                        add(
+                            buildJsonObject {
+                                put("id", r.id)
+                                put("kind", r.kind)
+                                put("title", r.title)
+                                put("amount", safeDouble(r.amount))
+                                put("due_date_ymd", r.dueDateYmd)
+                                put("days_until_due", r.daysUntilDue)
+                                put("is_overdue", r.isOverdue)
+                                put("debt_id", r.debtId)
+                            }
+                        )
+                    }
+                }
+            )
+            put("categories", exportJson.encodeToJsonElement(categories))
+            put("wallets", exportJson.encodeToJsonElement(wallets))
+            put(
+                "ledgers",
+                buildJsonObject {
+                    put("selected_month_income", buildJsonArray { monthIncome.forEach { add(mapIncomeJson(it)) } })
+                    put("selected_month_expenses", buildJsonArray { monthExpenses.forEach { add(mapExpenseJson(it)) } })
+                    put(
+                        "historical_income",
+                        buildJsonArray {
+                            if (includeAllTimeHistory) historicalIncome.forEach { add(mapIncomeJson(it)) }
+                        }
+                    )
+                    put(
+                        "historical_expenses",
+                        buildJsonArray {
+                            if (includeAllTimeHistory) historicalExpenses.forEach { add(mapExpenseJson(it)) }
+                        }
+                    )
+                }
+            )
+        }
+
+        return exportJson.encodeToString(JsonObject.serializer(), root)
+    }
+
+    private val BOLD_MD_REGEX = Regex("""\*\*([^*]+)\*\*""")
+    private val CODE_MD_REGEX = Regex("""`([^`]+)`""")
+    private val UNORDERED_LIST_REGEX = Regex("""^[-*]\s+""")
+    private val ORDERED_LIST_REGEX = Regex("""^\d+\.\s+""")
+    private val TABLE_SEP_CELL_REGEX = Regex("""^:?-{3,}:?$""")
+
+    private fun escapeHtml(value: String): String {
+        return buildString(value.length + 16) {
+            for (ch in value) {
+                when (ch) {
+                    '&' -> append("&amp;")
+                    '<' -> append("&lt;")
+                    '>' -> append("&gt;")
+                    '"' -> append("&quot;")
+                    '\'' -> append("&#39;")
+                    else -> append(ch)
+                }
+            }
+        }
+    }
+
+    private fun formatInlineMarkdownHtml(rawText: String): String {
+        var safe = escapeHtml(rawText)
+        safe = safe.replace("\\|", "|")
+        safe = BOLD_MD_REGEX.replace(safe) { m -> "<strong>${m.groupValues[1]}</strong>" }
+        safe = CODE_MD_REGEX.replace(safe) { m -> "<code>${m.groupValues[1]}</code>" }
+        return safe
+    }
+
+    private fun splitMarkdownTableRow(line: String): List<String> {
+        val trimmed = line.trim()
+        val inner = trimmed.removePrefix("|").removeSuffix("|")
+        val cells = mutableListOf<String>()
+        val current = StringBuilder()
+        var i = 0
+        while (i < inner.length) {
+            if (inner[i] == '\\' && i + 1 < inner.length && inner[i + 1] == '|') {
+                current.append('|')
+                i += 2
+            } else if (inner[i] == '|') {
+                cells.add(current.toString().trim())
+                current.setLength(0)
+                i += 1
+            } else {
+                current.append(inner[i])
+                i += 1
+            }
+        }
+        cells.add(current.toString().trim())
+        return cells
+    }
+
+    private fun isMarkdownTableSeparator(line: String): Boolean {
+        val cells = splitMarkdownTableRow(line)
+        return cells.isNotEmpty() && cells.all { TABLE_SEP_CELL_REGEX.matches(it) }
+    }
+
+    /**
+     * Converts a Markdown financial report into a self-contained, XSS-safe, print-ready HTML document.
+     * Exact parity with web `buildAiFinancePrintHtml`.
+     */
+    fun buildPrintHtmlReport(
+        markdown: String,
+        title: String = "Money Tracker AI Finance Report"
+    ): String {
+        val safeTitle = escapeHtml(title.trim().ifEmpty { "Money Tracker AI Finance Report" })
+        val rawLines = markdown.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        val htmlParts = mutableListOf<String>()
+
+        var i = 0
+        while (i < rawLines.size) {
+            val trimmed = rawLines[i].trim()
+            if (trimmed.isEmpty()) {
+                i++
+                continue
+            }
+
+            if (trimmed.startsWith("### ")) {
+                htmlParts.add("<h3>${formatInlineMarkdownHtml(trimmed.substring(4))}</h3>")
+                i++
+                continue
+            }
+            if (trimmed.startsWith("## ")) {
+                htmlParts.add("<h2>${formatInlineMarkdownHtml(trimmed.substring(3))}</h2>")
+                i++
+                continue
+            }
+            if (trimmed.startsWith("# ")) {
+                htmlParts.add("<h1>${formatInlineMarkdownHtml(trimmed.substring(2))}</h1>")
+                i++
+                continue
+            }
+
+            if (trimmed.startsWith("> ")) {
+                val quoteLines = mutableListOf<String>()
+                while (i < rawLines.size && rawLines[i].trim().startsWith("> ")) {
+                    quoteLines.add(formatInlineMarkdownHtml(rawLines[i].trim().substring(2)))
+                    i++
+                }
+                htmlParts.add("<blockquote>${quoteLines.joinToString("<br/>")}</blockquote>")
+                continue
+            }
+
+            if (
+                trimmed.startsWith("|") &&
+                i + 1 < rawLines.size &&
+                rawLines[i + 1].trim().startsWith("|") &&
+                isMarkdownTableSeparator(rawLines[i + 1])
+            ) {
+                val headers = splitMarkdownTableRow(trimmed)
+                i += 2
+                val bodyRows = mutableListOf<List<String>>()
+                while (i < rawLines.size && rawLines[i].trim().startsWith("|")) {
+                    bodyRows.add(splitMarkdownTableRow(rawLines[i]))
+                    i++
+                }
+                val thead = "<thead><tr>${
+                    headers.joinToString("") { "<th>${formatInlineMarkdownHtml(it)}</th>" }
+                }</tr></thead>"
+                val tbody = "<tbody>${
+                    bodyRows.joinToString("") { row ->
+                        "<tr>${
+                            headers.indices.joinToString("") { idx ->
+                                "<td>${formatInlineMarkdownHtml(row.getOrNull(idx).orEmpty())}</td>"
+                            }
+                        }</tr>"
+                    }
+                }</tbody>"
+                htmlParts.add("<table>$thead$tbody</table>")
+                continue
+            }
+
+            if (UNORDERED_LIST_REGEX.containsMatchIn(trimmed)) {
+                val items = mutableListOf<String>()
+                while (i < rawLines.size && UNORDERED_LIST_REGEX.containsMatchIn(rawLines[i].trim())) {
+                    val content = UNORDERED_LIST_REGEX.replaceFirst(rawLines[i].trim(), "")
+                    items.add("<li>${formatInlineMarkdownHtml(content)}</li>")
+                    i++
+                }
+                htmlParts.add("<ul>${items.joinToString("")}</ul>")
+                continue
+            }
+
+            if (ORDERED_LIST_REGEX.containsMatchIn(trimmed)) {
+                val items = mutableListOf<String>()
+                while (i < rawLines.size && ORDERED_LIST_REGEX.containsMatchIn(rawLines[i].trim())) {
+                    val content = ORDERED_LIST_REGEX.replaceFirst(rawLines[i].trim(), "")
+                    items.add("<li>${formatInlineMarkdownHtml(content)}</li>")
+                    i++
+                }
+                htmlParts.add("<ol>${items.joinToString("")}</ol>")
+                continue
+            }
+
+            htmlParts.add("<p>${formatInlineMarkdownHtml(trimmed)}</p>")
+            i++
+        }
+
+        return """
+            <!DOCTYPE html>
+            <html lang="en">
+            <head>
+              <meta charset="UTF-8" />
+              <title>$safeTitle</title>
+              <style>
+                @page { size: letter; margin: 14mm 14mm 16mm 14mm; }
+                * { box-sizing: border-box; }
+                body {
+                  margin: 0;
+                  padding: 24px 28px;
+                  background: #ffffff;
+                  color: #111827;
+                  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+                  font-size: 11.5pt;
+                  line-height: 1.5;
+                }
+                h1 {
+                  margin: 0 0 10px 0;
+                  padding-bottom: 10px;
+                  border-bottom: 2px solid #059669;
+                  font-size: 18pt;
+                  font-weight: 700;
+                  color: #064e3b;
+                }
+                h2 {
+                  margin: 20px 0 8px 0;
+                  padding-bottom: 4px;
+                  border-bottom: 1px solid #d1d5db;
+                  font-size: 13pt;
+                  font-weight: 700;
+                  color: #065f46;
+                  page-break-after: avoid;
+                  break-after: avoid;
+                }
+                h3 {
+                  margin: 14px 0 6px 0;
+                  font-size: 10.5pt;
+                  font-weight: 700;
+                  color: #1f2937;
+                  page-break-after: avoid;
+                  break-after: avoid;
+                }
+                p { margin: 6px 0 10px 0; }
+                ul, ol { margin: 6px 0 12px 0; padding-left: 20px; }
+                li { margin: 3px 0; }
+                blockquote {
+                  margin: 8px 0 12px 0;
+                  padding: 10px 14px;
+                  border-left: 3px solid #059669;
+                  background: #f0fdf4;
+                  color: #14532d;
+                  border-radius: 0 6px 6px 0;
+                  font-size: 10.5pt;
+                }
+                code {
+                  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                  font-size: 0.9em;
+                  background: #f3f4f6;
+                  padding: 1px 4px;
+                  border-radius: 4px;
+                }
+                table {
+                  width: 100%;
+                  border-collapse: collapse;
+                  margin: 8px 0 14px 0;
+                  font-size: 9.5pt;
+                }
+                thead { display: table-header-group; }
+                tr { page-break-inside: avoid; break-inside: avoid; }
+                th, td {
+                  border: 1px solid #d1d5db;
+                  padding: 6px 8px;
+                  text-align: left;
+                  vertical-align: top;
+                }
+                th { background: #f3f4f6; font-weight: 700; color: #111827; }
+                tbody tr:nth-child(even) td { background: #fafafa; }
+                @media print {
+                  body { padding: 0; }
+                  a { color: inherit; text-decoration: none; }
+                }
+              </style>
+            </head>
+            <body>
+            ${htmlParts.joinToString("\n")}
+            </body>
+            </html>
+        """.trimIndent()
     }
 }

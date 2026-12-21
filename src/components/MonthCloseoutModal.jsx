@@ -51,7 +51,6 @@ export default function MonthCloseoutModal({
   prevPlan = null,
   bucketTransfers = [],
   sinkingFunds = [],
-  isPrivacyMode = false,
   saving = false,
   onToggleVariableBillSettled,
   onAddBucketTransfer,
@@ -107,7 +106,7 @@ export default function MonthCloseoutModal({
 
   if (!isOpen || !plan || !summary) return null;
 
-  const fmt = (val) => formatCurrency(val, { masked: isPrivacyMode });
+  const fmt = (val) => formatCurrency(val);
   const monthTitle = `${MONTH_NAMES[(plan.month || 1) - 1] || ''} ${plan.year || ''}`.trim();
 
   const todayParsed = parseYmd(todayYmd);

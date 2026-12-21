@@ -6,11 +6,14 @@ import {
   Search,
   X,
   Pencil,
+  Copy,
   Trash2,
   TrendingUp,
   ArrowUpDown,
   CalendarClock,
   RotateCcw,
+  AlertCircle,
+  RefreshCw,
 } from 'lucide-react';
 import { useIncome } from '../hooks/useIncome';
 import { useRecurring } from '../hooks/useRecurring';
@@ -18,7 +21,7 @@ import { useWallets } from '../hooks/useWallets';
 import { useBudgetPlan } from '../hooks/useBudgetPlan';
 import { useFeedback } from '../context/FeedbackContext';
 import { formatCurrency, formatDate } from '../utils/format';
-import { computeBudgetPlan, resolveIncomeAllocation } from '../utils/budgetMath';
+import { computeBudgetPlan, resolveIncomeAllocation, todayLocalYmd } from '../utils/budgetMath';
 import {
   LEDGER_START_MONTH,
   LEDGER_START_YEAR,
@@ -36,22 +39,42 @@ const Income = () => {
   );
   const [searchParams, setSearchParams] = useSearchParams();
   const urlQuery = searchParams.get('q') || '';
+  const urlMonthParam = searchParams.get('month');
+  const urlYearParam = searchParams.get('year');
 
-  const [selectedMonth, setSelectedMonth] = useState(initialPeriod.month);
-  const [selectedYear, setSelectedYear] = useState(initialPeriod.year);
+  const [selectedMonth, setSelectedMonth] = useState(() => {
+    if (urlMonthParam !== null && urlYearParam !== null) {
+      const m = Number(urlMonthParam);
+      const y = Number(urlYearParam);
+      if (Number.isInteger(m) && m >= 0 && m <= 11 && Number.isInteger(y)) {
+        return clampToLedgerStart(m, y).month;
+      }
+    }
+    return initialPeriod.month;
+  });
+  const [selectedYear, setSelectedYear] = useState(() => {
+    if (urlMonthParam !== null && urlYearParam !== null) {
+      const m = Number(urlMonthParam);
+      const y = Number(urlYearParam);
+      if (Number.isInteger(m) && m >= 0 && m <= 11 && Number.isInteger(y)) {
+        return clampToLedgerStart(m, y).year;
+      }
+    }
+    return initialPeriod.year;
+  });
   const [searchQuery, setSearchQuery] = useState(urlQuery);
   const [sortOrder, setSortOrder] = useState('date_desc');
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingIncome, setEditingIncome] = useState(null);
 
-  const { income, loading, deleteIncome, addIncome, updateIncome } = useIncome(
+  const { income, loading, error, fetchIncome, deleteIncome, addIncome, updateIncome } = useIncome(
     selectedMonth,
     selectedYear,
   );
   const { recurring } = useRecurring();
   const { wallets } = useWallets();
   const { sinkingFunds } = useBudgetPlan(selectedMonth, selectedYear);
-  const { showToast, confirm } = useFeedback();
+  const { showToast } = useFeedback();
 
   const sinkingFundMap = useMemo(() => {
     const map = new Map();
@@ -128,27 +151,66 @@ const Income = () => {
     setSearchQuery(urlQuery);
   }, [urlQuery]);
 
+  useEffect(() => {
+    if (urlMonthParam !== null && urlYearParam !== null) {
+      const m = Number(urlMonthParam);
+      const y = Number(urlYearParam);
+      if (Number.isInteger(m) && m >= 0 && m <= 11 && Number.isInteger(y)) {
+        const clamped = clampToLedgerStart(m, y);
+        setSelectedMonth(clamped.month);
+        setSelectedYear(clamped.year);
+      }
+    }
+  }, [urlMonthParam, urlYearParam]);
+
   const handleEdit = (inc) => {
     setEditingIncome(inc);
     setIsFormOpen(true);
   };
 
-  const handleDelete = async (inc) => {
-    const confirmed = await confirm({
-      title: 'Delete Income Record',
-      message: `Remove "${inc.description || 'Income'}" (${formatCurrency(inc.amount)})? This action cannot be undone.`,
-      confirmText: 'Delete',
-      cancelText: 'Cancel',
-      variant: 'danger',
+  const handleDuplicate = (inc) => {
+    setEditingIncome({
+      amount: inc.amount,
+      description: inc.description || '',
+      wallet_id: inc.wallet_id || '',
+      income_date: todayLocalYmd(),
+      budget_allocation: inc.budget_allocation || 'exclude',
+      sinking_fund_id: inc.sinking_fund_id || null,
+      allocation_splits: inc.allocation_splits || null,
+      recurring_id: null,
     });
-    if (!confirmed) return;
+    setIsFormOpen(true);
+  };
+
+  const handleDelete = async (inc) => {
+    const snapshot = {
+      amount: inc.amount,
+      description: inc.description || '',
+      wallet_id: inc.wallet_id,
+      income_date: inc.income_date,
+      budget_allocation: inc.budget_allocation || 'exclude',
+      sinking_fund_id: inc.sinking_fund_id || null,
+      allocation_splits: inc.allocation_splits || null,
+      recurring_id: inc.recurring_id || null,
+    };
 
     const result = await deleteIncome(inc.id);
     if (result?.error) {
       showToast(`Failed to delete income: ${result.error}`, 'error');
-    } else {
-      showToast('Income record deleted', 'success');
+      return;
     }
+
+    showToast('Income deleted', 'info', {
+      actionLabel: 'Undo',
+      onAction: async () => {
+        const restoreRes = await addIncome(snapshot);
+        if (restoreRes?.error) {
+          showToast(`Could not restore income: ${restoreRes.error}`, 'error');
+        } else {
+          showToast('Income restored', 'success');
+        }
+      },
+    });
   };
 
   const handleCloseForm = () => {
@@ -176,10 +238,42 @@ const Income = () => {
     const list = income.filter((inc) => {
       if (!query) return true;
 
+      const alloc = resolveIncomeAllocation(inc);
+      const allocKeywords = [];
+      if (alloc === 'wants') allocKeywords.push('wants');
+      else if (alloc === 'emergency') allocKeywords.push('emergency');
+      else if (alloc === 'grocery') allocKeywords.push('grocery');
+      else if (alloc === 'utilities') allocKeywords.push('utilities', 'bills');
+      else if (alloc === 'budget') allocKeywords.push('budget', 'monthly budget');
+      else if (alloc === 'next_month') allocKeywords.push('next month');
+      else if (alloc === 'sinking') allocKeywords.push('sinking', 'sinking fund');
+      else if (alloc === 'split') {
+        allocKeywords.push('split');
+        const s = inc.allocation_splits || {};
+        if (Number(s.wants) > 0) allocKeywords.push('wants');
+        if (Number(s.grocery) > 0) allocKeywords.push('grocery');
+        if (Number(s.utilities) > 0) allocKeywords.push('utilities', 'bills');
+        if (Number(s.emergency) > 0) allocKeywords.push('emergency');
+        if (Number(s.sinking) > 0) allocKeywords.push('sinking');
+        if (Number(s.next_month) > 0) allocKeywords.push('next month');
+        if (s.sinking_fund_id) {
+          const splitFundName = sinkingFundMap.get(s.sinking_fund_id);
+          if (splitFundName) allocKeywords.push(splitFundName);
+        }
+      } else {
+        allocKeywords.push('cash only', 'exclude', 'unassigned', 'decide later');
+      }
+
+      if (inc.sinking_fund_id) {
+        const fundName = sinkingFundMap.get(inc.sinking_fund_id);
+        if (fundName) allocKeywords.push(fundName);
+      }
+
       const haystack = [
         inc.description,
         String(inc.amount),
         formatCurrency(inc.amount),
+        ...allocKeywords,
       ]
         .filter(Boolean)
         .join(' ')
@@ -200,7 +294,7 @@ const Income = () => {
     });
 
     return list;
-  }, [income, searchQuery, sortOrder]);
+  }, [income, searchQuery, sortOrder, sinkingFundMap]);
 
   const totalAmount = useMemo(
     () => filteredIncome.reduce((sum, i) => sum + Number(i.amount || 0), 0),
@@ -247,6 +341,26 @@ const Income = () => {
         </div>
       </header>
 
+      {error && (
+        <div className="inc-error-banner" role="alert">
+          <div className="inc-error-copy">
+            <AlertCircle size={18} aria-hidden="true" />
+            <div>
+              <strong>Unable to load income</strong>
+              <span>{error}</span>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="inc-retry-btn"
+            onClick={() => fetchIncome({ month: selectedMonth + 1, year: selectedYear })}
+          >
+            <RefreshCw size={14} aria-hidden="true" />
+            <span>Retry</span>
+          </button>
+        </div>
+      )}
+
       <section className="inc-kpi-strip" aria-label="Income summary">
         <div className="inc-kpi-card">
           <div className="inc-kpi-top">
@@ -280,7 +394,7 @@ const Income = () => {
             <input
               type="search"
               className="inc-search-input"
-              placeholder="Search income description or amount..."
+              placeholder="Search description, allocation, sinking fund..."
               aria-label="Search income"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
@@ -413,6 +527,15 @@ const Income = () => {
                       <div className="inc-row-actions">
                         <button
                           type="button"
+                          className="inc-icon-btn inc-icon-btn--dup"
+                          onClick={() => handleDuplicate(inc)}
+                          aria-label={`Duplicate ${inc.description || 'income'}`}
+                          title="Duplicate income"
+                        >
+                          <Copy size={14} />
+                        </button>
+                        <button
+                          type="button"
                           className="inc-icon-btn inc-icon-btn--edit"
                           onClick={() => handleEdit(inc)}
                           aria-label={`Edit ${inc.description || 'income'}`}
@@ -488,6 +611,15 @@ const Income = () => {
                   <div className="inc-row-actions">
                     <button
                       type="button"
+                      className="inc-icon-btn inc-icon-btn--dup"
+                      onClick={() => handleDuplicate(inc)}
+                      aria-label={`Duplicate ${inc.description || 'income'}`}
+                      title="Duplicate income"
+                    >
+                      <Copy size={14} />
+                    </button>
+                    <button
+                      type="button"
                       className="inc-icon-btn inc-icon-btn--edit"
                       onClick={() => handleEdit(inc)}
                       aria-label={`Edit ${inc.description || 'income'}`}
@@ -519,8 +651,9 @@ const Income = () => {
         isOpen={isFormOpen}
         income={editingIncome}
         onClose={handleCloseForm}
-        onSave={async (data) => {
-          if (editingIncome) {
+        onSave={async (data, options = {}) => {
+          const isEditingExisting = Boolean(editingIncome?.id);
+          if (isEditingExisting) {
             const res = await updateIncome(editingIncome.id, data);
             if (res?.error) {
               showToast(`Failed to update income: ${res.error}`, 'error');
@@ -535,7 +668,9 @@ const Income = () => {
             }
             showToast('Income added', 'success');
           }
-          handleCloseForm();
+          if (!options?.keepOpen) {
+            handleCloseForm();
+          }
         }}
         wallets={wallets}
         sinkingFunds={sinkingFunds}

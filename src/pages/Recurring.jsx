@@ -2,6 +2,8 @@ import React, { useState, useMemo } from 'react';
 import { motion } from 'motion/react';
 import {
   Plus,
+  Search,
+  X,
   Pencil,
   Trash2,
   Repeat,
@@ -11,6 +13,9 @@ import {
   CalendarClock,
   Clock,
   CheckCircle2,
+  AlertCircle,
+  RefreshCw,
+  RotateCcw,
 } from 'lucide-react';
 import { useRecurring } from '../hooks/useRecurring';
 import { useWallets } from '../hooks/useWallets';
@@ -95,10 +100,20 @@ function describeSchedule(item) {
   return item.end_date ? `${baseText} • until ${formatDate(item.end_date, 'MMM d, yyyy')}` : baseText;
 }
 
+const FILTER_PILLS = [
+  { id: 'all', label: 'All' },
+  { id: 'active', label: 'Active' },
+  { id: 'paused', label: 'Paused' },
+  { id: 'expense', label: 'Expense' },
+  { id: 'income', label: 'Income' },
+];
+
 const Recurring = () => {
   const {
     recurring,
     loading,
+    error,
+    fetchRecurring,
     addRecurring,
     updateRecurring,
     deleteRecurring,
@@ -113,6 +128,8 @@ const Recurring = () => {
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingItem, setEditingItem] = useState(null);
   const [markingTarget, setMarkingTarget] = useState(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [filterPill, setFilterPill] = useState('all');
 
   const handleEdit = (item) => {
     setEditingItem(item);
@@ -188,6 +205,41 @@ const Recurring = () => {
 
   const todayYmd = todayLocalYmd();
 
+  const hasActiveFilters = Boolean(searchQuery.trim() || filterPill !== 'all');
+
+  const filteredRecurring = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    return recurring.filter((item) => {
+      const isActive = item.is_active !== false;
+      const isIncome = item.type === 'income';
+      if (filterPill === 'active' && !isActive) return false;
+      if (filterPill === 'paused' && isActive) return false;
+      if (filterPill === 'expense' && isIncome) return false;
+      if (filterPill === 'income' && !isIncome) return false;
+
+      if (!query) return true;
+      const haystack = [
+        item.description,
+        item.categories?.name,
+        item.type,
+        isActive ? 'active' : 'paused',
+        item.is_variable_bill ? 'variable bill cap' : '',
+        describeSchedule(item),
+        String(item.amount),
+        formatCurrency(item.amount),
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(query);
+    });
+  }, [recurring, searchQuery, filterPill]);
+
+  const handleResetFilters = () => {
+    setSearchQuery('');
+    setFilterPill('all');
+  };
+
   return (
     <div className="recurring-page">
       <header className="rec-header">
@@ -204,6 +256,22 @@ const Recurring = () => {
           <span>Add Recurring</span>
         </button>
       </header>
+
+      {error && (
+        <div className="rec-error-banner" role="alert">
+          <div className="rec-error-copy">
+            <AlertCircle size={18} aria-hidden="true" />
+            <div>
+              <strong>Unable to load recurring rules</strong>
+              <span>{error}</span>
+            </div>
+          </div>
+          <button type="button" className="rec-retry-btn" onClick={() => fetchRecurring()}>
+            <RefreshCw size={14} aria-hidden="true" />
+            <span>Retry</span>
+          </button>
+        </div>
+      )}
 
       <section className="rec-kpi-strip" aria-label="Recurring summary">
         <div className="rec-kpi-card">
@@ -244,6 +312,62 @@ const Recurring = () => {
         </div>
       </section>
 
+      {recurring.length > 0 && (
+        <section className="rec-filters-panel" aria-label="Recurring filters">
+          <div className="rec-controls-row">
+            <div className="rec-search-wrap">
+              <Search size={15} className="rec-search-icon" aria-hidden="true" />
+              <input
+                type="search"
+                className="rec-search-input"
+                placeholder="Search description, category, schedule..."
+                aria-label="Search recurring rules"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  className="rec-search-clear"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Clear search"
+                >
+                  <X size={14} />
+                </button>
+              )}
+            </div>
+
+            <div className="rec-filter-pills" role="group" aria-label="Filter recurring rules">
+              {FILTER_PILLS.map((pill) => {
+                const isActive = filterPill === pill.id;
+                return (
+                  <button
+                    key={pill.id}
+                    type="button"
+                    className={`rec-filter-pill ${isActive ? 'is-active' : ''}`}
+                    aria-pressed={isActive}
+                    onClick={() => setFilterPill(pill.id)}
+                  >
+                    {pill.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {hasActiveFilters && (
+              <button
+                type="button"
+                className="rec-reset-btn"
+                onClick={handleResetFilters}
+              >
+                <RotateCcw size={14} aria-hidden="true" />
+                <span>Reset</span>
+              </button>
+            )}
+          </div>
+        </section>
+      )}
+
       {loading && recurring.length === 0 ? (
         <div className="rec-grid" aria-busy="true" aria-label="Loading recurring rules">
           {[0, 1, 2].map((idx) => (
@@ -265,9 +389,21 @@ const Recurring = () => {
             <span>Create first automation</span>
           </button>
         </div>
+      ) : filteredRecurring.length === 0 ? (
+        <div className="rec-empty-card">
+          <div className="rec-empty-icon" aria-hidden="true">
+            <Search size={24} />
+          </div>
+          <h2>No matching recurring rules</h2>
+          <p>No rules match your current search or filter pill.</p>
+          <button type="button" className="rec-action-btn" onClick={handleResetFilters}>
+            <RotateCcw size={14} aria-hidden="true" />
+            <span>Clear filters</span>
+          </button>
+        </div>
       ) : (
         <div className="rec-grid">
-          {recurring.map((item, idx) => {
+          {filteredRecurring.map((item, idx) => {
             const isIncome = item.type === 'income';
             const isActive = item.is_active !== false;
             const expClass = resolveRecurringExpenseClass(item);

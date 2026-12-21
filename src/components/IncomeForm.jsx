@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useId, useMemo } from 'react';
+import React, { useState, useEffect, useId, useMemo, useRef } from 'react';
 import { format, subDays } from 'date-fns';
 import { motion, AnimatePresence } from 'motion/react';
 import { X, Calculator, AlertTriangle } from 'lucide-react';
@@ -84,6 +84,8 @@ const IncomeForm = ({
   const [sinkingFundId, setSinkingFundId] = useState('');
   const [splitDraft, setSplitDraft] = useState(EMPTY_SPLIT_DRAFT);
   const [showCalc, setShowCalc] = useState(false);
+  const amountInputRef = useRef(null);
+  const isEditing = Boolean(income?.id);
 
   const activeSinkingFunds = useMemo(
     () => (sinkingFunds || []).filter((f) => f.is_active !== false),
@@ -104,12 +106,14 @@ const IncomeForm = ({
         income.amount !== undefined && income.amount !== null ? String(income.amount) : '';
       setAmount(amtStr);
       setDescription(income.description || '');
-      setWalletId(income.wallet_id || '');
+      setWalletId(income.wallet_id || getPrimaryWalletId(wallets) || '');
       const rawDate = income.income_date || income.date;
       setDate(
         rawDate
           ? format(parseLocalDate(rawDate), 'yyyy-MM-dd')
-          : format(new Date(), 'yyyy-MM-dd'),
+          : defaultDate
+            ? format(parseLocalDate(defaultDate), 'yyyy-MM-dd')
+            : format(new Date(), 'yyyy-MM-dd'),
       );
       const activeFundIds = new Set(activeSinkingFunds.map((f) => f.id));
       const alloc = resolveIncomeAllocation(income);
@@ -215,12 +219,17 @@ const IncomeForm = ({
     });
   };
 
-  const handleSubmit = (e) => {
-    e.preventDefault();
+  const submitIncome = (keepOpen = false) => {
     const numericAmount = Number(amount);
-    if (!numericAmount || numericAmount <= 0) return;
+    if (!numericAmount || numericAmount <= 0) {
+      setWalletError('Enter an amount greater than zero.');
+      amountInputRef.current?.focus();
+      return;
+    }
 
-    const resolvedWalletId = income ? income.wallet_id : walletId || getPrimaryWalletId(wallets);
+    const resolvedWalletId = isEditing
+      ? income.wallet_id
+      : walletId || getPrimaryWalletId(wallets);
     if (!resolvedWalletId) {
       setWalletError('No active wallet is available. Please refresh and try again.');
       return;
@@ -265,7 +274,7 @@ const IncomeForm = ({
 
     setWalletError('');
 
-    onSave({
+    const payload = {
       amount: numericAmount,
       description,
       wallet_id: resolvedWalletId,
@@ -273,7 +282,30 @@ const IncomeForm = ({
       budget_allocation: budgetAllocation,
       sinking_fund_id: budgetAllocation === 'sinking' ? sinkingFundId || null : null,
       allocation_splits: budgetAllocation === 'split' ? allocationSplitsPayload : null,
-    });
+    };
+
+    if (keepOpen && !isEditing) {
+      onSave(payload, { keepOpen: true });
+      setAmount('');
+      setDescription('');
+      setShowCalc(false);
+      if (selectedPreset === 'split_custom') {
+        setSplitDraft((prev) => ({
+          ...EMPTY_SPLIT_DRAFT,
+          sinking_fund_id: prev.sinking_fund_id || activeSinkingFunds[0]?.id || '',
+        }));
+      }
+      requestAnimationFrame(() => {
+        amountInputRef.current?.focus();
+      });
+    } else {
+      onSave(payload);
+    }
+  };
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    submitIncome(false);
   };
 
   const handleOverlayClick = (e) => {
@@ -308,7 +340,7 @@ const IncomeForm = ({
             transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
           >
             <div className="ww-inc-header">
-              <h2 id={titleId}>{income ? 'Edit Income' : 'Add Income'}</h2>
+              <h2 id={titleId}>{isEditing ? 'Edit Income' : 'Add Income'}</h2>
               <button
                 type="button"
                 className="ww-inc-close"
@@ -326,6 +358,7 @@ const IncomeForm = ({
                   <span className="ww-inc-currency" aria-hidden="true">₱</span>
                   <div className="amount-with-calc">
                     <input
+                      ref={amountInputRef}
                       id={amountId}
                       type="number"
                       step="0.01"
@@ -602,12 +635,26 @@ const IncomeForm = ({
                 </p>
               )}
 
-              <div className="ww-inc-actions">
+              <div className="ww-inc-actions" style={{ flexWrap: 'wrap' }}>
                 <button type="button" onClick={onClose} className="ww-inc-cancel">
                   Cancel
                 </button>
+                {!isEditing && (
+                  <button
+                    type="button"
+                    onClick={() => submitIncome(true)}
+                    className="ww-inc-cancel"
+                    style={{
+                      borderColor: 'rgba(40, 201, 145, 0.4)',
+                      color: '#35D49A',
+                      background: 'rgba(40, 201, 145, 0.1)',
+                    }}
+                  >
+                    Save &amp; Add Another
+                  </button>
+                )}
                 <button type="submit" className="ww-inc-save">
-                  {income ? 'Save Changes' : 'Save Income'}
+                  {isEditing ? 'Save Changes' : 'Save Income'}
                 </button>
               </div>
             </form>

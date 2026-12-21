@@ -4,6 +4,7 @@ import com.moneytracker.app.data.local.BillReminderStore
 import com.moneytracker.app.data.local.KeyValueStorage
 import com.moneytracker.app.data.local.OfflineQueueStore
 import com.moneytracker.app.data.model.BillReminderSettings
+import com.moneytracker.app.data.model.Debt
 import com.moneytracker.app.data.model.Expense
 import com.moneytracker.app.data.model.ExpenseInsert
 import com.moneytracker.app.data.model.IncomeInsert
@@ -245,5 +246,110 @@ class OfflineQueueAndReminderTest {
 
         assertTrue(SupabaseClient.isMissingRpcException(SupabaseException("not found", 404, "PGRST202")))
         assertTrue(SupabaseClient.isMissingRpcException(SupabaseException("missing fn", 400, "42883")))
+    }
+
+    @Test
+    fun billReminders_includeOpenAndPartialDebtsInWindowAndOverdue_andExcludePaidOrFarFuture() {
+        val today = LocalDate.of(2027, 1, 13)
+        val debts = listOf(
+            Debt(
+                id = "d-upcoming",
+                borrowerName = "Alice",
+                amount = 1000.0,
+                paidAmount = 250.0,
+                lentDate = "2027-01-01",
+                dueDate = "2027-01-15",
+                status = "partial"
+            ),
+            Debt(
+                id = "d-overdue",
+                borrowerName = "Bob",
+                amount = 500.0,
+                paidAmount = 0.0,
+                lentDate = "2026-12-20",
+                dueDate = "2027-01-11",
+                status = "open"
+            ),
+            Debt(
+                id = "d-paid",
+                borrowerName = "Cara",
+                amount = 400.0,
+                paidAmount = 400.0,
+                lentDate = "2027-01-01",
+                dueDate = "2027-01-14",
+                status = "paid"
+            ),
+            Debt(
+                id = "d-far",
+                borrowerName = "Dan",
+                amount = 600.0,
+                paidAmount = 0.0,
+                lentDate = "2027-01-01",
+                dueDate = "2027-01-30",
+                status = "open"
+            ),
+            Debt(
+                id = "d-nodue",
+                borrowerName = "Eve",
+                amount = 300.0,
+                paidAmount = 0.0,
+                lentDate = "2027-01-01",
+                dueDate = null,
+                status = "open"
+            )
+        )
+
+        val reminders = FinanceMath.computeUpcomingBillReminders(
+            recurring = emptyList(),
+            paymentMethods = emptyList(),
+            monthExpenses = emptyList(),
+            today = today,
+            leadDays = 2,
+            includeFlexible = false,
+            debts = debts
+        )
+
+        assertEquals(2, reminders.size)
+        val bob = reminders[0]
+        assertEquals("debt:d-overdue:2027-01-11", bob.id)
+        assertEquals("debt_due", bob.kind)
+        assertEquals("Bob", bob.title)
+        assertEquals(500.0, bob.amount, 1e-6)
+        assertEquals(-2, bob.daysUntilDue)
+        assertTrue(bob.isOverdue)
+        assertEquals("d-overdue", bob.debtId)
+
+        val alice = reminders[1]
+        assertEquals("debt:d-upcoming:2027-01-15", alice.id)
+        assertEquals("debt_due", alice.kind)
+        assertEquals("Alice", alice.title)
+        assertEquals(750.0, alice.amount, 1e-6)
+        assertEquals(2, alice.daysUntilDue)
+        assertFalse(alice.isOverdue)
+        assertEquals("d-upcoming", alice.debtId)
+    }
+
+    @Test
+    fun billReminderStore_snoozesUntilDateAndPrunesExpiredSnoozes() {
+        val storage = InMemoryStorage()
+        val store = BillReminderStore(storage)
+
+        assertFalse(store.isSnoozedOnDate("debt:d1:2027-01-15", "2027-01-13"))
+
+        store.snoozeReminderUntil("debt:d1:2027-01-15", "2027-01-15")
+        store.snoozeReminderUntil("recurring-r1-2027-01-20", "2027-01-20")
+
+        // Suppressed before untilYmd, active again on untilYmd
+        assertTrue(store.isSnoozedOnDate("debt:d1:2027-01-15", "2027-01-13"))
+        assertTrue(store.isSnoozedOnDate("debt:d1:2027-01-15", "2027-01-14"))
+        assertFalse(store.isSnoozedOnDate("debt:d1:2027-01-15", "2027-01-15"))
+        assertFalse(store.isSnoozedOnDate("debt:d1:2027-01-15", "2027-01-16"))
+
+        // Prune expired snoozes on 2027-01-15: d1 removed, r1 kept
+        store.pruneExpiredSnoozes("2027-01-15")
+        val reloaded = BillReminderStore(storage)
+        assertFalse(reloaded.isSnoozedOnDate("debt:d1:2027-01-15", "2027-01-13"))
+        assertTrue(reloaded.isSnoozedOnDate("recurring-r1-2027-01-20", "2027-01-15"))
+        assertFalse(reloaded.isSnoozedOnDate("recurring-r1-2027-01-20", "2027-01-20"))
     }
 }

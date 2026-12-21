@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import { format, subMonths } from 'date-fns';
@@ -18,11 +18,13 @@ export const useDashboard = () => {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+  const lastArgsRef = useRef(null);
 
   const fetchDashboardData = useCallback(
-    async (month, year, timeframe = 'monthly') => {
+    async (month, year, timeframe = 'monthly', { silent = false } = {}) => {
       if (!user) return;
-      setLoading(true);
+      lastArgsRef.current = { month, year, timeframe };
+      if (!silent) setLoading(true);
       setError(null);
       try {
         const month1Based = Math.min(12, Math.max(1, Number(month) + 1));
@@ -283,11 +285,23 @@ export const useDashboard = () => {
       } catch (err) {
         setError(err.message);
       } finally {
-        setLoading(false);
+        if (!silent) setLoading(false);
       }
     },
     [user],
   );
+
+  useEffect(() => {
+    if (!user) return undefined;
+    const handleRefresh = () => {
+      const last = lastArgsRef.current;
+      if (last) {
+        fetchDashboardData(last.month, last.year, last.timeframe, { silent: true });
+      }
+    };
+    window.addEventListener('moneytracker:refresh-data', handleRefresh);
+    return () => window.removeEventListener('moneytracker:refresh-data', handleRefresh);
+  }, [user, fetchDashboardData]);
 
   return { fetchDashboardData, data, cashOnHand: data?.cashOnHand ?? null, loading, error };
 };

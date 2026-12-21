@@ -90,7 +90,6 @@ fun CreditCardStatementsSheet(
     statementsByCard: Map<String, List<CreditCardStatement>>,
     initialCardId: String? = null,
     categories: List<Category>,
-    isPrivacyMode: Boolean,
     onSaveDueOverride: (
         card: PaymentMethod,
         statementKey: String,
@@ -300,7 +299,7 @@ fun CreditCardStatementsSheet(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Column(horizontalAlignment = Alignment.End) {
                                     Text(
-                                        text = FinanceMath.formatPhpCurrency(stmt.totalAmount, masked = isPrivacyMode),
+                                        text = FinanceMath.formatPhpCurrency(stmt.totalAmount),
                                         style = MonoStyle.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold),
                                         color = ObsidianColors.TextPrimary
                                     )
@@ -552,7 +551,7 @@ fun CreditCardStatementsSheet(
                                                 }
                                                 Spacer(modifier = Modifier.width(8.dp))
                                                 Text(
-                                                    text = FinanceMath.formatPhpCurrency(tx.amount, masked = isPrivacyMode),
+                                                    text = FinanceMath.formatPhpCurrency(tx.amount),
                                                     style = MonoStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
                                                     color = ObsidianColors.TextPrimary
                                                 )

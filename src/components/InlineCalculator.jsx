@@ -103,8 +103,42 @@ const InlineCalculator = ({ onResult, onClose }) => {
   }, []);
 
   const handlePercent = useCallback(() => {
-    if (!expression) return;
-    const val = evaluateExpression(expression);
+    const trimmed = String(expression || '').trim();
+    if (!trimmed) return;
+    // Handle binary trailing operand expressions: A + B%, A - B%, A * B%, A / B%
+    const binMatch = trimmed.match(/^(.*?)([+\-*/])\s*([0-9]*\.?[0-9]+)$/);
+    if (binMatch) {
+      const leftExpr = binMatch[1].trim();
+      const op = binMatch[2];
+      const rightNum = Number(binMatch[3]);
+      const leftVal = evaluateExpression(leftExpr);
+      if (leftVal !== null && Number.isFinite(rightNum)) {
+        let computed;
+        if (op === '+') {
+          computed = leftVal + (leftVal * rightNum) / 100;
+        } else if (op === '-') {
+          computed = leftVal - (leftVal * rightNum) / 100;
+        } else if (op === '*') {
+          computed = leftVal * (rightNum / 100);
+        } else {
+          if (rightNum === 0) {
+            setDisplay('Error');
+            setExpression('');
+            setEvaluated(false);
+            return;
+          }
+          computed = leftVal / (rightNum / 100);
+        }
+        if (Number.isFinite(computed)) {
+          const rounded = Math.round(computed * 100) / 100;
+          setExpression(String(rounded));
+          setDisplay(String(rounded));
+          setEvaluated(true);
+          return;
+        }
+      }
+    }
+    const val = evaluateExpression(trimmed);
     if (val === null) return;
     const rounded = Math.round((val / 100) * 100) / 100;
     setExpression(String(rounded));
@@ -135,7 +169,15 @@ const InlineCalculator = ({ onResult, onClose }) => {
       } else if (key === '%') {
         e.preventDefault();
         handlePercent();
-      } else if (key === 'Enter' || key === '=') {
+      } else if (key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (evaluated) {
+          handleUse();
+        } else {
+          handleEquals();
+        }
+      } else if (key === '=') {
         e.preventDefault();
         e.stopPropagation();
         handleEquals();
@@ -146,7 +188,7 @@ const InlineCalculator = ({ onResult, onClose }) => {
     };
     document.addEventListener('keydown', handle, true);
     return () => document.removeEventListener('keydown', handle, true);
-  }, [press, handleEquals, handleBack, handlePercent, onClose]);
+  }, [press, handleEquals, handleUse, handleBack, handlePercent, evaluated, onClose]);
 
   const buttons = [
     ['C', 'BACK', '%', '/'],

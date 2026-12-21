@@ -56,7 +56,7 @@ function buildRoundedBarPath(x, y, w, h, topRadius = 10, bottomRadius = 4) {
   ].join(' ');
 }
 
-export default function TrendChart({ data = [], isPrivacyMode = false }) {
+export default function TrendChart({ data = [] }) {
   const containerRef = useRef(null);
   const shouldReduceMotion = useReducedMotion();
   const [size, setSize] = useState({ width: 580, height: 256 });
@@ -237,7 +237,7 @@ export default function TrendChart({ data = [], isPrivacyMode = false }) {
                 textAnchor="end"
                 className="trend-axis-y"
               >
-                {isPrivacyMode && tick > 0 ? '••••' : formatAxisTick(tick)}
+                {formatAxisTick(tick)}
               </text>
             </g>
           );
@@ -263,7 +263,7 @@ export default function TrendChart({ data = [], isPrivacyMode = false }) {
             className="trend-bar-group"
             tabIndex={0}
             role="button"
-            aria-label={`${bar.label}: ${formatCurrency(bar.value, { masked: isPrivacyMode })}`}
+            aria-label={`${bar.label}: ${formatCurrency(bar.value)}`}
             aria-pressed={bar.isActive}
             onMouseEnter={() => setHoveredIndex(bar.idx)}
             onClick={() => setSelectedIndex(bar.idx)}
@@ -362,7 +362,7 @@ export default function TrendChart({ data = [], isPrivacyMode = false }) {
         >
           <span className="trend-badge-period">{activeBar.label}</span>
           <span className="trend-badge-amount">
-            {formatCurrency(activeBar.value, { masked: isPrivacyMode })}
+            {formatCurrency(activeBar.value)}
           </span>
         </motion.div>
       )}

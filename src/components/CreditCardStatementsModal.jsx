@@ -115,7 +115,6 @@ export default function CreditCardStatementsModal({
   categories = [],
   anchorYear,
   anchorMonth,
-  isPrivacyMode = false,
   onUpdatePaymentMethod,
 }) {
   const uid = useId();
@@ -194,7 +193,7 @@ export default function CreditCardStatementsModal({
 
   if (!isOpen) return null;
 
-  const fmt = (val) => formatCurrency(val, { masked: isPrivacyMode });
+  const fmt = (val) => formatCurrency(val);
 
   const getExistingOverrides = (card) =>
     card?.statement_due_overrides &&

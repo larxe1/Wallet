@@ -11,6 +11,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,6 +28,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -40,6 +43,7 @@ import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDefaults
@@ -48,6 +52,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -59,24 +64,34 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 import com.moneytracker.app.domain.FinanceMath
 import com.moneytracker.app.ui.components.CategoryIcon
 import com.moneytracker.app.ui.components.EmeraldPrimaryButton
@@ -131,8 +146,9 @@ class QuickLogActivity : ComponentActivity() {
 
     private fun applyIntent(intent: Intent?) {
         val typeFromExtra = intent?.getStringExtra(EXTRA_TYPE)
-        val typeFromUri = intent?.data?.getQueryParameter("type")
-        val initialType = (typeFromExtra ?: typeFromUri ?: "expense")
+        val typeFromQuery = intent?.data?.getQueryParameter("type")
+        val typeFromPath = intent?.data?.pathSegments?.firstOrNull()?.takeIf { it.isNotBlank() }
+        val initialType = (typeFromExtra ?: typeFromQuery ?: typeFromPath ?: "expense")
 
         quickLogViewModel.initialize(initialType = initialType)
     }
@@ -151,21 +167,54 @@ private fun QuickLogOverlaySheet(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val dismissThresholdPx = remember(density) { with(density) { 96.dp.toPx() } }
+    val amountFocusRequester = remember { FocusRequester() }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
     var showCalculator by remember { mutableStateOf(false) }
     var showDatePicker by remember { mutableStateOf(false) }
     var showDueDatePicker by remember { mutableStateOf(false) }
 
-    LaunchedEffect(state.savedSuccess) {
-        if (state.savedSuccess) {
-            if (state.queuedOffline) {
-                Toast.makeText(
-                    context,
-                    "Saved offline — will sync automatically when connected",
-                    Toast.LENGTH_LONG
-                ).show()
-            }
-            onDismiss()
+    LaunchedEffect(state.isAuthenticated) {
+        if (state.isAuthenticated) {
+            delay(120)
+            runCatching { amountFocusRequester.requestFocus() }
         }
+    }
+
+    val handleSubmit: (Boolean) -> Unit = { addAnother ->
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        viewModel.submit(
+            onSaved = {
+                val latest = viewModel.uiState.value
+                if (latest.queuedOffline) {
+                    Toast.makeText(
+                        context,
+                        "Saved offline — will sync automatically when connected",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    val savedLabel = when (latest.type) {
+                        "debt" -> "Debt saved"
+                        "income" -> "Income saved"
+                        else -> "Expense saved"
+                    }
+                    Toast.makeText(context, savedLabel, Toast.LENGTH_SHORT).show()
+                }
+                if (addAnother) {
+                    viewModel.clearCalc()
+                    viewModel.setDescription("")
+                    if (latest.type == "debt") {
+                        viewModel.setBorrowerName("")
+                        viewModel.setDueDate("")
+                    }
+                    runCatching { amountFocusRequester.requestFocus() }
+                } else {
+                    onDismiss()
+                }
+            }
+        )
     }
 
     val isExpense = state.type == "expense"
@@ -191,6 +240,7 @@ private fun QuickLogOverlaySheet(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
+                .offset { IntOffset(0, dragOffsetY.roundToInt().coerceAtLeast(0)) }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -209,44 +259,66 @@ private fun QuickLogOverlaySheet(
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 14.dp)
             ) {
-                // Drag indicator
-                Box(
+                // Drag indicator + header (swipe down to dismiss)
+                Column(
                     modifier = Modifier
-                        .align(Alignment.CenterHorizontally)
-                        .width(40.dp)
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(ObsidianColors.HairlineHover)
-                )
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // Title + Close
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                        .fillMaxWidth()
+                        .pointerInput(dismissThresholdPx) {
+                            detectVerticalDragGestures(
+                                onVerticalDrag = { _, dragAmount ->
+                                    dragOffsetY = (dragOffsetY + dragAmount).coerceAtLeast(0f)
+                                },
+                                onDragEnd = {
+                                    if (dragOffsetY >= dismissThresholdPx) {
+                                        onDismiss()
+                                    } else {
+                                        dragOffsetY = 0f
+                                    }
+                                },
+                                onDragCancel = {
+                                    dragOffsetY = 0f
+                                }
+                            )
+                        }
                 ) {
-                    Text(
-                        text = when {
-                            isDebt -> "Quick Debt (IOU)"
-                            isIncome -> "Quick Income"
-                            else -> "Quick Expense"
-                        },
-                        style = MaterialTheme.typography.titleLarge,
-                        color = ObsidianColors.TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .width(40.dp)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(ObsidianColors.HairlineHover)
                     )
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.size(48.dp)
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // Title + Close
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Close",
-                            tint = ObsidianColors.TextSecondary
+                        Text(
+                            text = when {
+                                isDebt -> "Quick Debt (IOU)"
+                                isIncome -> "Quick Income"
+                                else -> "Quick Expense"
+                            },
+                            style = MaterialTheme.typography.titleLarge,
+                            color = ObsidianColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Close",
+                                tint = ObsidianColors.TextSecondary
+                            )
+                        }
                     }
                 }
 
@@ -333,7 +405,9 @@ private fun QuickLogOverlaySheet(
                                     keyboardType = KeyboardType.Decimal,
                                     imeAction = ImeAction.Next
                                 ),
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .focusRequester(amountFocusRequester)
                             )
                             IconButton(
                                 onClick = { showCalculator = !showCalculator },
@@ -391,6 +465,7 @@ private fun QuickLogOverlaySheet(
                                         isAccent = isOp,
                                         isBackspace = key == "BACK",
                                         onClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             when (key) {
                                                 "BACK" -> viewModel.backspaceCalc()
                                                 else -> viewModel.appendCalcToken(key)
@@ -409,14 +484,20 @@ private fun QuickLogOverlaySheet(
                                 label = "C",
                                 isAccent = false,
                                 isBackspace = false,
-                                onClick = { viewModel.clearCalc() },
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    viewModel.clearCalc()
+                                },
                                 modifier = Modifier.weight(1f)
                             )
                             QuickCalcKey(
                                 label = "%",
                                 isAccent = true,
                                 isBackspace = false,
-                                onClick = { viewModel.appendCalcToken("%") },
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    viewModel.appendCalcToken("%")
+                                },
                                 modifier = Modifier.weight(1f)
                             )
                             Surface(
@@ -424,7 +505,10 @@ private fun QuickLogOverlaySheet(
                                     .weight(2f)
                                     .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .clickable(role = Role.Button) { viewModel.evaluateAndApplyCalc() },
+                                    .clickable(role = Role.Button) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        viewModel.evaluateAndApplyCalc()
+                                    },
                                 shape = RoundedCornerShape(12.dp),
                                 color = ObsidianColors.EmeraldPrimary
                             ) {
@@ -1029,15 +1113,39 @@ private fun QuickLogOverlaySheet(
                         )
                     }
                 } else {
-                    EmeraldPrimaryButton(
-                        text = when {
-                            isDebt -> "Save Debt"
-                            isIncome -> "Save Income"
-                            else -> "Save Expense"
-                        },
-                        onClick = { viewModel.submit() },
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = { handleSubmit(true) },
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, ObsidianColors.HairlineHover),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = ObsidianColors.TextPrimary
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                            modifier = Modifier
+                                .weight(1.25f)
+                                .heightIn(min = 48.dp)
+                        ) {
+                            Text(
+                                text = "Save & Add Another",
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        EmeraldPrimaryButton(
+                            text = "Save",
+                            onClick = { handleSubmit(false) },
+                            modifier = Modifier.weight(0.95f)
+                        )
+                    }
                 }
             }
         }

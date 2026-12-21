@@ -6,17 +6,23 @@ import {
   Search,
   X,
   Pencil,
+  Copy,
   Trash2,
   Receipt,
   ArrowUpDown,
+  ArrowUp,
+  ArrowDown,
   ShieldCheck,
   Sparkles,
   RotateCcw,
   Globe,
+  AlertCircle,
+  RefreshCw,
 } from 'lucide-react';
 import { format, addMonths } from 'date-fns';
 import { useExpenses } from '../hooks/useExpenses';
 import { useRecurring } from '../hooks/useRecurring';
+import { useDebts } from '../hooks/useDebts';
 import { useWallets } from '../hooks/useWallets';
 import { useCategories } from '../hooks/useCategories';
 import { usePaymentMethods } from '../hooks/usePaymentMethods';
@@ -28,6 +34,7 @@ import {
   isGroceryBudgetExpense,
   isSinkingFundExpense,
   isUtilitiesBudgetExpense,
+  todayLocalYmd,
 } from '../utils/budgetMath';
 import {
   LEDGER_START_MONTH,
@@ -40,6 +47,17 @@ import MonthSelector from '../components/MonthSelector';
 import MultiSelectDropdown from '../components/MultiSelectDropdown';
 import CategoryIcon from '../components/CategoryIcon';
 import './Expenses.css';
+
+const BUCKET_FILTERS = [
+  { id: 'all', label: 'All' },
+  { id: 'essential', label: 'Essential' },
+  { id: 'wants', label: 'Wants' },
+  { id: 'grocery', label: 'Grocery' },
+  { id: 'utilities', label: 'Utilities' },
+  { id: 'emergency', label: 'Emergency' },
+  { id: 'sinking', label: 'Sinking' },
+  { id: 'installment', label: 'Installment' },
+];
 
 function getInstallmentBadgeText(expense) {
   if (expense?.installment_index && expense?.installment_total) {
@@ -85,6 +103,7 @@ const Expenses = () => {
   });
   const [selectedCategoryIds, setSelectedCategoryIds] = useState(new Set());
   const [selectedPaymentMethodIds, setSelectedPaymentMethodIds] = useState(new Set());
+  const [bucketFilter, setBucketFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState(urlQuery);
   const [sortOrder, setSortOrder] = useState('date_desc');
   const [isFormOpen, setIsFormOpen] = useState(false);
@@ -95,6 +114,8 @@ const Expenses = () => {
   const {
     expenses,
     loading,
+    error,
+    fetchExpenses,
     fetchAllExpenses,
     deleteExpense,
     addExpense,
@@ -104,6 +125,7 @@ const Expenses = () => {
     deleteFutureInstallments,
   } = useExpenses(selectedMonth, selectedYear);
   const { recurring } = useRecurring();
+  const { createDebtsBatch } = useDebts();
   const { wallets } = useWallets();
   const { categories, keywordStats, usageMap, recordKeywordUsage } = useCategories();
   const { paymentMethods } = usePaymentMethods();
@@ -181,25 +203,83 @@ const Expenses = () => {
     setIsFormOpen(true);
   };
 
+  const handleDuplicate = (expense) => {
+    setEditingExpense({
+      amount: expense.amount,
+      description: expense.description || '',
+      wallet_id: expense.wallet_id || '',
+      category_id: expense.category_id || '',
+      payment_method_id: expense.payment_method_id || '',
+      expense_date: todayLocalYmd(),
+      expense_class: 'non_essential',
+      variable_bill_id: expense.variable_bill_id || null,
+      use_emergency_fund: Boolean(expense.use_emergency_fund),
+      sinking_fund_id: expense.sinking_fund_id || null,
+      is_recurring: false,
+      recurring_id: null,
+    });
+    setIsFormOpen(true);
+  };
+
   const handleDelete = async (expense) => {
     const cat = categoryMap.get(expense.category_id);
     const label = expense.description || (cat ? cat.name : 'this expense');
-    const confirmed = await confirm({
-      title: 'Delete Expense',
-      message: `Remove "${label}" (${formatCurrency(expense.amount)})? This action cannot be undone.`,
-      confirmText: 'Delete',
-      cancelText: 'Cancel',
-      variant: 'danger',
-    });
-    if (!confirmed) return;
+    const isInstallmentRow = Boolean(expense.installment_group_id);
+
+    if (isInstallmentRow) {
+      const confirmed = await confirm({
+        title: 'Delete Installment Expense',
+        message: `Remove "${label}" (${formatCurrency(expense.amount)})? This action cannot be undone.`,
+        confirmText: 'Delete',
+        cancelText: 'Cancel',
+        variant: 'danger',
+      });
+      if (!confirmed) return;
+
+      const result = await deleteExpense(expense.id);
+      if (result?.error) {
+        showToast(`Failed to delete expense: ${result.error}`, 'error');
+      } else {
+        showToast('Expense deleted', 'success');
+        refreshAllExpenses();
+      }
+      return;
+    }
+
+    const snapshot = {
+      amount: expense.amount,
+      description: expense.description || '',
+      wallet_id: expense.wallet_id,
+      category_id: expense.category_id,
+      payment_method_id: expense.payment_method_id,
+      expense_date: expense.expense_date,
+      expense_class: expense.expense_class,
+      variable_bill_id: expense.variable_bill_id || null,
+      use_emergency_fund: Boolean(expense.use_emergency_fund),
+      sinking_fund_id: expense.sinking_fund_id || null,
+      is_recurring: Boolean(expense.is_recurring),
+      recurring_id: expense.recurring_id || null,
+      recurring_occurrence_date: expense.recurring_occurrence_date || null,
+    };
 
     const result = await deleteExpense(expense.id);
     if (result?.error) {
       showToast(`Failed to delete expense: ${result.error}`, 'error');
-    } else {
-      showToast('Expense deleted', 'success');
-      refreshAllExpenses();
+      return;
     }
+    refreshAllExpenses();
+    showToast('Expense deleted', 'info', {
+      actionLabel: 'Undo',
+      onAction: async () => {
+        const restoreRes = await addExpense(snapshot);
+        if (restoreRes?.error) {
+          showToast(`Could not restore expense: ${restoreRes.error}`, 'error');
+        } else {
+          showToast('Expense restored', 'success');
+          refreshAllExpenses();
+        }
+      },
+    });
   };
 
   const handleCloseForm = () => {
@@ -219,14 +299,38 @@ const Expenses = () => {
   const handleResetFilters = () => {
     setSelectedCategoryIds(new Set());
     setSelectedPaymentMethodIds(new Set());
+    setBucketFilter('all');
     handleClearSearch();
   };
 
   const hasActiveFilters = Boolean(
     selectedCategoryIds.size > 0 ||
       selectedPaymentMethodIds.size > 0 ||
+      bucketFilter !== 'all' ||
       searchQuery.trim(),
   );
+
+  const toggleHeaderSort = (field) => {
+    setSortOrder((prev) => {
+      if (field === 'date') return prev === 'date_desc' ? 'date_asc' : 'date_desc';
+      if (field === 'desc') return prev === 'desc_asc' ? 'desc_desc' : 'desc_asc';
+      if (field === 'cat') return prev === 'cat_asc' ? 'cat_desc' : 'cat_asc';
+      if (field === 'amount') return prev === 'amount_desc' ? 'amount_asc' : 'amount_desc';
+      return prev;
+    });
+  };
+
+  const getAriaSort = (field) => {
+    if (sortOrder === `${field}_asc`) return 'ascending';
+    if (sortOrder === `${field}_desc`) return 'descending';
+    return 'none';
+  };
+
+  const renderSortIcon = (field) => {
+    if (sortOrder === `${field}_asc`) return <ArrowUp size={13} aria-hidden="true" />;
+    if (sortOrder === `${field}_desc`) return <ArrowDown size={13} aria-hidden="true" />;
+    return <ArrowUpDown size={13} className="exp-th-sort-idle" aria-hidden="true" />;
+  };
 
   const filteredExpenses = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -239,8 +343,37 @@ const Expenses = () => {
 
       if (!matchCategory || !matchPaymentMethod) return false;
 
-      if (!query) return true;
       const cat = categoryMap.get(e.category_id);
+      const catName = cat?.name || e.categories?.name;
+      const isEmergencyFund = Boolean(e.use_emergency_fund);
+      const isSinkingFund = isSinkingFundExpense(e);
+      const isEssential =
+        !isEmergencyFund && !isSinkingFund && isEssentialExpense(e, catName);
+      const isGrocery =
+        !isEmergencyFund && !isSinkingFund && isGroceryBudgetExpense(e, catName);
+      const isUtilities =
+        !isEmergencyFund &&
+        !isSinkingFund &&
+        utilitiesBudgetActive &&
+        isUtilitiesBudgetExpense(e, catName);
+      const isInstallment = Boolean(e.installment_group_id || getInstallmentBadgeText(e));
+
+      if (bucketFilter !== 'all') {
+        if (bucketFilter === 'emergency' && !isEmergencyFund) return false;
+        if (bucketFilter === 'sinking' && !isSinkingFund) return false;
+        if (bucketFilter === 'essential' && !isEssential) return false;
+        if (bucketFilter === 'grocery' && !isGrocery) return false;
+        if (bucketFilter === 'utilities' && !isUtilities) return false;
+        if (bucketFilter === 'installment' && !isInstallment) return false;
+        if (
+          bucketFilter === 'wants' &&
+          (isEmergencyFund || isSinkingFund || isEssential || isGrocery || isUtilities)
+        ) {
+          return false;
+        }
+      }
+
+      if (!query) return true;
       const method = paymentMethodMap.get(e.payment_method_id);
       const haystack = [
         e.description,
@@ -263,6 +396,22 @@ const Expenses = () => {
       if (sortOrder === 'date_asc') {
         return (a.expense_date || '').localeCompare(b.expense_date || '');
       }
+      if (sortOrder === 'desc_asc') {
+        return String(a.description || '').localeCompare(String(b.description || ''));
+      }
+      if (sortOrder === 'desc_desc') {
+        return String(b.description || '').localeCompare(String(a.description || ''));
+      }
+      if (sortOrder === 'cat_asc') {
+        const ca = categoryMap.get(a.category_id)?.name || a.categories?.name || '';
+        const cb = categoryMap.get(b.category_id)?.name || b.categories?.name || '';
+        return ca.localeCompare(cb);
+      }
+      if (sortOrder === 'cat_desc') {
+        const ca = categoryMap.get(a.category_id)?.name || a.categories?.name || '';
+        const cb = categoryMap.get(b.category_id)?.name || b.categories?.name || '';
+        return cb.localeCompare(ca);
+      }
       if (sortOrder === 'amount_desc') return Number(b.amount) - Number(a.amount);
       if (sortOrder === 'amount_asc') return Number(a.amount) - Number(b.amount);
       return 0;
@@ -273,6 +422,8 @@ const Expenses = () => {
     expenses,
     selectedCategoryIds,
     selectedPaymentMethodIds,
+    bucketFilter,
+    utilitiesBudgetActive,
     searchQuery,
     sortOrder,
     categoryMap,
@@ -329,6 +480,29 @@ const Expenses = () => {
           </button>
         </div>
       </header>
+
+      {error && (
+        <div className="exp-error-banner" role="alert">
+          <div className="exp-error-copy">
+            <AlertCircle size={18} aria-hidden="true" />
+            <div>
+              <strong>Unable to load expenses</strong>
+              <span>{error}</span>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="exp-retry-btn"
+            onClick={() => {
+              fetchExpenses({ month: selectedMonth + 1, year: selectedYear });
+              refreshAllExpenses();
+            }}
+          >
+            <RefreshCw size={14} aria-hidden="true" />
+            <span>Retry</span>
+          </button>
+        </div>
+      )}
 
       <section className="exp-kpi-strip" aria-label="Expense summary">
         <div className="exp-kpi-card">
@@ -451,6 +625,10 @@ const Expenses = () => {
             >
               <option value="date_desc">Date (Newest First)</option>
               <option value="date_asc">Date (Oldest First)</option>
+              <option value="desc_asc">Description (A–Z)</option>
+              <option value="desc_desc">Description (Z–A)</option>
+              <option value="cat_asc">Category (A–Z)</option>
+              <option value="cat_desc">Category (Z–A)</option>
               <option value="amount_desc">Amount (Highest First)</option>
               <option value="amount_asc">Amount (Lowest First)</option>
             </select>
@@ -466,6 +644,23 @@ const Expenses = () => {
               <span>Reset filters</span>
             </button>
           )}
+        </div>
+
+        <div className="exp-bucket-chips" role="group" aria-label="Filter by budget bucket">
+          {BUCKET_FILTERS.map((bucket) => {
+            const isActive = bucketFilter === bucket.id;
+            return (
+              <button
+                key={bucket.id}
+                type="button"
+                className={`exp-bucket-chip ${isActive ? 'is-active' : ''}`}
+                aria-pressed={isActive}
+                onClick={() => setBucketFilter(bucket.id)}
+              >
+                {bucket.label}
+              </button>
+            );
+          })}
         </div>
       </section>
 
@@ -509,11 +704,47 @@ const Expenses = () => {
             <table className="exp-table">
               <thead>
                 <tr>
-                  <th>Date</th>
-                  <th>Description</th>
-                  <th>Category</th>
+                  <th aria-sort={getAriaSort('date')}>
+                    <button
+                      type="button"
+                      className="exp-th-sort-btn"
+                      onClick={() => toggleHeaderSort('date')}
+                    >
+                      <span>Date</span>
+                      {renderSortIcon('date')}
+                    </button>
+                  </th>
+                  <th aria-sort={getAriaSort('desc')}>
+                    <button
+                      type="button"
+                      className="exp-th-sort-btn"
+                      onClick={() => toggleHeaderSort('desc')}
+                    >
+                      <span>Description</span>
+                      {renderSortIcon('desc')}
+                    </button>
+                  </th>
+                  <th aria-sort={getAriaSort('cat')}>
+                    <button
+                      type="button"
+                      className="exp-th-sort-btn"
+                      onClick={() => toggleHeaderSort('cat')}
+                    >
+                      <span>Category</span>
+                      {renderSortIcon('cat')}
+                    </button>
+                  </th>
                   <th>Payment Method</th>
-                  <th className="exp-col-right">Amount</th>
+                  <th className="exp-col-right" aria-sort={getAriaSort('amount')}>
+                    <button
+                      type="button"
+                      className="exp-th-sort-btn is-right"
+                      onClick={() => toggleHeaderSort('amount')}
+                    >
+                      <span>Amount</span>
+                      {renderSortIcon('amount')}
+                    </button>
+                  </th>
                   <th className="exp-col-right">Actions</th>
                 </tr>
               </thead>
@@ -653,6 +884,15 @@ const Expenses = () => {
                       </td>
                       <td className="exp-col-right">
                         <div className="exp-row-actions">
+                          <button
+                            type="button"
+                            className="exp-icon-btn exp-icon-btn--dup"
+                            onClick={() => handleDuplicate(expense)}
+                            aria-label={`Duplicate ${expense.description || 'expense'}`}
+                            title="Duplicate expense"
+                          >
+                            <Copy size={14} />
+                          </button>
                           <button
                             type="button"
                             className="exp-icon-btn exp-icon-btn--edit"
@@ -809,6 +1049,15 @@ const Expenses = () => {
                     <div className="exp-row-actions">
                       <button
                         type="button"
+                        className="exp-icon-btn exp-icon-btn--dup"
+                        onClick={() => handleDuplicate(expense)}
+                        aria-label={`Duplicate ${expense.description || 'expense'}`}
+                        title="Duplicate expense"
+                      >
+                        <Copy size={14} />
+                      </button>
+                      <button
+                        type="button"
                         className="exp-icon-btn exp-icon-btn--edit"
                         onClick={() => handleEdit(expense)}
                         aria-label={`Edit ${expense.description || 'expense'}`}
@@ -841,34 +1090,40 @@ const Expenses = () => {
         isOpen={isFormOpen}
         expense={editingExpense}
         onClose={handleCloseForm}
-        onSave={async (data) => {
-          if (editingExpense) {
-            const { is_installment, installment_months, ...updateData } = data;
-            const res = await updateExpense(editingExpense.id, updateData);
+        onSave={async (data, options = {}) => {
+          const {
+            _groupSplitDebts,
+            is_installment,
+            installment_months,
+            ...cleanExpense
+          } = data || {};
+          const isEditingExisting = Boolean(editingExpense?.id);
+
+          if (isEditingExisting) {
+            const res = await updateExpense(editingExpense.id, cleanExpense);
             if (res?.error) {
               showToast(`Failed to update expense: ${res.error}`, 'error');
               return;
             }
             if (
-              updateData.description &&
-              updateData.category_id &&
-              (updateData.category_id !== editingExpense.category_id ||
-                updateData.description !== editingExpense.description)
+              cleanExpense.description &&
+              cleanExpense.category_id &&
+              (cleanExpense.category_id !== editingExpense.category_id ||
+                cleanExpense.description !== editingExpense.description)
             ) {
-              recordKeywordUsage(updateData.description, updateData.category_id);
+              recordKeywordUsage(cleanExpense.description, cleanExpense.category_id);
             }
             showToast('Expense updated', 'success');
-          } else if (data.is_installment && data.installment_months > 1) {
-            const { is_installment, installment_months, ...expenseData } = data;
-            const startDate = parseLocalDate(expenseData.expense_date);
+          } else if (is_installment && installment_months > 1) {
+            const startDate = parseLocalDate(cleanExpense.expense_date);
             const groupId = crypto.randomUUID();
-            const baseDesc = (expenseData.description || '').trim() || 'Installment';
+            const baseDesc = (cleanExpense.description || '').trim() || 'Installment';
             const expensesToCreate = [];
 
             for (let i = 0; i < installment_months; i++) {
               const installmentDate = format(addMonths(startDate, i), 'yyyy-MM-dd');
               expensesToCreate.push({
-                ...expenseData,
+                ...cleanExpense,
                 description: `${baseDesc} (${i + 1}/${installment_months})`,
                 expense_date: installmentDate,
                 installment_group_id: groupId,
@@ -882,21 +1137,40 @@ const Expenses = () => {
               showToast(`Failed to create installments: ${res.error}`, 'error');
               return;
             }
-            if (expenseData.description && expenseData.category_id) {
-              recordKeywordUsage(expenseData.description, expenseData.category_id);
+            if (cleanExpense.description && cleanExpense.category_id) {
+              recordKeywordUsage(cleanExpense.description, cleanExpense.category_id);
             }
             showToast(`Added ${installment_months} monthly installments`, 'success');
           } else {
-            const { is_installment, installment_months, ...expenseData } = data;
-            const res = await addExpense(expenseData);
+            const res = await addExpense(cleanExpense);
             if (res?.error) {
               showToast(`Failed to add expense: ${res.error}`, 'error');
               return;
             }
-            showToast('Expense added', 'success');
+            if (Array.isArray(_groupSplitDebts) && _groupSplitDebts.length > 0) {
+              const debtRes = await createDebtsBatch(_groupSplitDebts);
+              const createdCount = debtRes?.created?.length || 0;
+              const failedList = debtRes?.failed || [];
+              if (failedList.length > 0) {
+                const names = failedList.map((f) => f.borrower_name).join(', ');
+                showToast(
+                  `Expense saved, but ${failedList.length} split debt(s) failed: ${names}`,
+                  'warning',
+                );
+              } else {
+                showToast(
+                  `Expense saved + ${createdCount} split debt(s) created`,
+                  'success',
+                );
+              }
+            } else {
+              showToast('Expense added', 'success');
+            }
           }
           refreshAllExpenses();
-          handleCloseForm();
+          if (!options?.keepOpen) {
+            handleCloseForm();
+          }
         }}
         wallets={wallets}
         categories={categories}

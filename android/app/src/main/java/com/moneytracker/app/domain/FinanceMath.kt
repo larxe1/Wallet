@@ -1,6 +1,7 @@
 package com.moneytracker.app.domain
 
 import com.moneytracker.app.data.model.AutoSweepItem
+import com.moneytracker.app.data.model.BackupValidationResult
 import com.moneytracker.app.data.model.BucketTransfer
 import com.moneytracker.app.data.model.BudgetBreakdownItem
 import com.moneytracker.app.data.model.BudgetForecast
@@ -11,10 +12,13 @@ import com.moneytracker.app.data.model.CashOnHandPeriod
 import com.moneytracker.app.data.model.CashOnHandSummary
 import com.moneytracker.app.data.model.Category
 import com.moneytracker.app.data.model.CategoryAverage
+import com.moneytracker.app.data.model.CategoryKeywordStat
 import com.moneytracker.app.data.model.CategorySpend
 import com.moneytracker.app.data.model.CreditCardStatement
 import com.moneytracker.app.data.model.DashboardSummary
 import com.moneytracker.app.data.model.DashboardTimeframe
+import com.moneytracker.app.data.model.Debt
+import com.moneytracker.app.data.model.DebtPayment
 import com.moneytracker.app.data.model.EmergencyDirectItem
 import com.moneytracker.app.data.model.EmergencyFundSpentItem
 import com.moneytracker.app.data.model.EmergencySourceItem
@@ -25,6 +29,10 @@ import com.moneytracker.app.data.model.FlexiblePendingItem
 import com.moneytracker.app.data.model.ForecastMonth
 import com.moneytracker.app.data.model.GlobalSearchFilters
 import com.moneytracker.app.data.model.GlobalSearchResult
+import com.moneytracker.app.data.model.GroupSplitCalculation
+import com.moneytracker.app.data.model.GroupSplitDebtDraft
+import com.moneytracker.app.data.model.GroupSplitMode
+import com.moneytracker.app.data.model.GroupSplitParticipantInput
 import com.moneytracker.app.data.model.Income
 import com.moneytracker.app.data.model.IncomeAllocationSplits
 import com.moneytracker.app.data.model.InstallmentPlan
@@ -52,11 +60,14 @@ import com.moneytracker.app.data.model.WantsCategoryItem
 import com.moneytracker.app.data.model.WantsTodayItem
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import java.text.DecimalFormat
 import java.text.DecimalFormatSymbols
@@ -3780,7 +3791,7 @@ object FinanceMath {
 
 
     /**
-     * Computes upcoming bill & credit card due reminders ONLY (ZERO pacing warnings).
+     * Computes upcoming bill, credit card, & open debt due reminders ONLY (ZERO pacing warnings).
      * Exact parity with web `computeUpcomingBillReminders`.
      */
     fun computeUpcomingBillReminders(
@@ -3791,7 +3802,8 @@ object FinanceMath {
         variableBillMonths: List<VariableBillMonth> = emptyList(),
         today: LocalDate = LocalDate.now(),
         leadDays: Int = 2,
-        includeFlexible: Boolean = false
+        includeFlexible: Boolean = false,
+        debts: List<Debt> = emptyList()
     ): List<UpcomingBillReminder> {
         val todayStr = today.format(ISO_DATE)
         val safeLeadDays = max(0, leadDays)
@@ -4002,6 +4014,34 @@ object FinanceMath {
             }
         }
 
+        // Open/partial debts with due dates overdue or within [todayStr, windowEndYmd]
+        for (debt in debts) {
+            val statusLower = debt.status.trim().lowercase(Locale.US)
+            if (statusLower != "open" && statusLower != "partial") continue
+            val remainingCents = max(0L, toCents(debt.amount) - toCents(debt.paidAmount))
+            if (remainingCents <= 0L) continue
+            val dueDate = parseLocalDate(debt.dueDate) ?: continue
+            val dueDateYmd = dueDate.format(ISO_DATE)
+            if (dueDateYmd > windowEndYmd) continue
+
+            val title = debt.borrowerName.trim().ifEmpty {
+                debt.description?.trim()?.takeIf { it.isNotEmpty() } ?: "Debt"
+            }
+
+            reminders.add(
+                UpcomingBillReminder(
+                    id = "debt:${debt.id}:$dueDateYmd",
+                    kind = "debt_due",
+                    title = title,
+                    amount = fromCents(remainingCents),
+                    dueDateYmd = dueDateYmd,
+                    daysUntilDue = ChronoUnit.DAYS.between(today, dueDate).toInt(),
+                    isOverdue = dueDateYmd < todayStr,
+                    debtId = debt.id
+                )
+            )
+        }
+
         reminders.sortWith(
             compareBy<UpcomingBillReminder>({ it.dueDateYmd }, { it.kind }, { it.title })
         )
@@ -4141,7 +4181,7 @@ object FinanceMath {
      */
     fun buildFullBackupJson(
         exportedAt: String,
-        appVersion: String = "1.5.0",
+        appVersion: String = "",
         wallets: List<Wallet> = emptyList(),
         categories: List<Category> = emptyList(),
         paymentMethods: List<PaymentMethod> = emptyList(),
@@ -4151,7 +4191,10 @@ object FinanceMath {
         budgetSettings: BudgetSettings? = null,
         sinkingFunds: List<SinkingFund> = emptyList(),
         variableBillMonths: List<VariableBillMonth> = emptyList(),
-        bucketTransfers: List<BucketTransfer> = emptyList()
+        bucketTransfers: List<BucketTransfer> = emptyList(),
+        debts: List<Debt> = emptyList(),
+        debtPayments: List<DebtPayment> = emptyList(),
+        categoryKeywordStats: List<CategoryKeywordStat> = emptyList()
     ): String {
         val root: JsonObject = buildJsonObject {
             put("schema_version", BACKUP_SCHEMA_VERSION)
@@ -4170,6 +4213,9 @@ object FinanceMath {
                     put("sinking_funds", sinkingFunds.size)
                     put("variable_bill_months", variableBillMonths.size)
                     put("bucket_transfers", bucketTransfers.size)
+                    put("debts", debts.size)
+                    put("debt_payments", debtPayments.size)
+                    put("category_keyword_stats", categoryKeywordStats.size)
                 }
             )
             put(
@@ -4188,10 +4234,181 @@ object FinanceMath {
                     put("sinking_funds", backupJson.encodeToJsonElement(sinkingFunds))
                     put("variable_bill_months", backupJson.encodeToJsonElement(variableBillMonths))
                     put("bucket_transfers", backupJson.encodeToJsonElement(bucketTransfers))
+                    put("debts", backupJson.encodeToJsonElement(debts))
+                    put("debt_payments", backupJson.encodeToJsonElement(debtPayments))
+                    put("category_keyword_stats", backupJson.encodeToJsonElement(categoryKeywordStats))
                 }
             )
         }
         return backupJson.encodeToString(JsonObject.serializer(), root)
+    }
+
+    private val REQUIRED_BACKUP_COLLECTIONS = listOf(
+        "wallets",
+        "categories",
+        "payment_methods",
+        "expenses",
+        "income"
+    )
+
+    private val OPTIONAL_BACKUP_COLLECTIONS = listOf(
+        "recurring_transactions",
+        "sinking_funds",
+        "variable_bill_months",
+        "bucket_transfers",
+        "debts",
+        "debt_payments",
+        "category_keyword_stats"
+    )
+
+    private val NEWER_BACKUP_COLLECTIONS = setOf(
+        "debts",
+        "debt_payments",
+        "category_keyword_stats"
+    )
+
+    /**
+     * Validates a raw WalletWatch JSON backup string and returns structured counts, errors, and warnings.
+     * Older backups missing newer arrays (`debts`, `debt_payments`, `category_keyword_stats`) stay valid with count 0.
+     */
+    fun validateBackupJson(rawJson: String): BackupValidationResult {
+        val errors = mutableListOf<String>()
+        val warnings = mutableListOf<String>()
+
+        if (rawJson.isBlank()) {
+            return BackupValidationResult(
+                isValid = false,
+                errors = listOf("Backup JSON is empty.")
+            )
+        }
+
+        val parsed = runCatching { backupJson.parseToJsonElement(rawJson) }.getOrElse { err ->
+            return BackupValidationResult(
+                isValid = false,
+                errors = listOf("Invalid JSON syntax: ${err.message ?: "unable to parse"}")
+            )
+        }
+
+        val root = parsed as? JsonObject ?: return BackupValidationResult(
+            isValid = false,
+            errors = listOf("Backup root must be a JSON object.")
+        )
+
+        val schemaVersion = (root["schema_version"] as? JsonPrimitive)
+            ?.takeIf { it.isString }
+            ?.content
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        if (schemaVersion == null) {
+            errors.add("Missing or invalid schema_version.")
+        }
+
+        val appVersion = (root["app_version"] as? JsonPrimitive)
+            ?.takeIf { it.isString }
+            ?.content
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        val exportedAt = (root["exported_at"] as? JsonPrimitive)
+            ?.takeIf { it.isString }
+            ?.content
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+
+        val data = root["data"] as? JsonObject
+        if (data == null) {
+            errors.add("Missing or invalid top-level \"data\" object.")
+            return BackupValidationResult(
+                isValid = false,
+                schemaVersion = schemaVersion,
+                exportedAt = exportedAt,
+                appVersion = appVersion,
+                errors = errors,
+                warnings = warnings
+            )
+        }
+
+        val actualCounts = linkedMapOf<String, Int>()
+
+        for (key in REQUIRED_BACKUP_COLLECTIONS) {
+            val el = data[key]
+            if (el !is JsonArray) {
+                errors.add("Missing or invalid required array \"data.$key\".")
+                actualCounts[key] = 0
+            } else {
+                actualCounts[key] = el.size
+            }
+        }
+
+        for (key in OPTIONAL_BACKUP_COLLECTIONS) {
+            val el = data[key]
+            when {
+                el == null || el is JsonNull -> {
+                    actualCounts[key] = 0
+                    if (key in NEWER_BACKUP_COLLECTIONS) {
+                        warnings.add("Older backup format: missing optional \"data.$key\" (counted as 0).")
+                    }
+                }
+                el is JsonArray -> {
+                    actualCounts[key] = el.size
+                }
+                else -> {
+                    errors.add("Invalid collection \"data.$key\": expected an array.")
+                    actualCounts[key] = 0
+                }
+            }
+        }
+
+        val budgetSettingsEl = data["budget_settings"]
+        if (budgetSettingsEl != null && budgetSettingsEl !is JsonNull && budgetSettingsEl !is JsonObject) {
+            errors.add("Invalid \"data.budget_settings\": expected an object or null.")
+        }
+
+        // Spot-check expense and income row shapes
+        val expensesArr = data["expenses"] as? JsonArray
+        if (expensesArr != null) {
+            for ((idx, item) in expensesArr.withIndex()) {
+                val obj = item as? JsonObject
+                val amountNum = (obj?.get("amount") as? JsonPrimitive)?.doubleOrNull
+                val dateStr = (obj?.get("expense_date") as? JsonPrimitive)?.takeIf { it.isString }?.content
+                if (obj == null || amountNum == null || !amountNum.isFinite() || dateStr == null) {
+                    errors.add("Malformed expense row at index $idx: requires numeric amount and expense_date string.")
+                    break
+                }
+            }
+        }
+
+        val incomeArr = data["income"] as? JsonArray
+        if (incomeArr != null) {
+            for ((idx, item) in incomeArr.withIndex()) {
+                val obj = item as? JsonObject
+                val amountNum = (obj?.get("amount") as? JsonPrimitive)?.doubleOrNull
+                val dateStr = (obj?.get("income_date") as? JsonPrimitive)?.takeIf { it.isString }?.content
+                if (obj == null || amountNum == null || !amountNum.isFinite() || dateStr == null) {
+                    errors.add("Malformed income row at index $idx: requires numeric amount and income_date string.")
+                    break
+                }
+            }
+        }
+
+        val headerCounts = root["counts"] as? JsonObject
+        if (headerCounts != null) {
+            for ((key, actual) in actualCounts) {
+                val declared = (headerCounts[key] as? JsonPrimitive)?.intOrNull
+                if (declared != null && declared != actual) {
+                    warnings.add("Count mismatch for \"$key\": header says $declared, actual rows $actual.")
+                }
+            }
+        }
+
+        return BackupValidationResult(
+            isValid = errors.isEmpty(),
+            schemaVersion = schemaVersion,
+            exportedAt = exportedAt,
+            appVersion = appVersion,
+            counts = actualCounts,
+            errors = errors,
+            warnings = warnings
+        )
     }
 
     /**
@@ -4302,5 +4519,211 @@ object FinanceMath {
                 .thenBy { it.id }
         )
         return results
+    }
+
+    // =====================================================================
+    // v1.8.0 Group Split -> Auto-Debt Engine (Centavo-Exact Parity)
+    // =====================================================================
+
+    private val VALID_SPLIT_REFUND_ALLOCATIONS: Set<String> = setOf(
+        INCOME_ALLOC_EMERGENCY,
+        INCOME_ALLOC_SINKING,
+        INCOME_ALLOC_GROCERY,
+        INCOME_ALLOC_UTILITIES,
+        INCOME_ALLOC_WANTS
+    )
+
+    /**
+     * Infers the default income allocation bucket for repayments of a split expense.
+     * Exact parity with web `inferSplitRefundAllocation`.
+     */
+    fun inferSplitRefundAllocation(
+        expenseClass: String? = null,
+        categoryName: String? = null,
+        useEmergencyFund: Boolean = false,
+        useSinkingFund: Boolean = false,
+        isVariableBill: Boolean = false
+    ): String {
+        if (useEmergencyFund) return INCOME_ALLOC_EMERGENCY
+        if (useSinkingFund) return INCOME_ALLOC_SINKING
+        if (isGroceryCategory(categoryName)) return INCOME_ALLOC_GROCERY
+        if (isUtilitiesCategory(categoryName) || isVariableBill) return INCOME_ALLOC_UTILITIES
+        return INCOME_ALLOC_WANTS
+    }
+
+    /**
+     * Computes centavo-exact debt drafts for a group-split expense while keeping
+     * the full expense amount logged on the payer's ledger.
+     * Exact parity with web `computeGroupSplitDebts`.
+     */
+    fun computeGroupSplitDebts(
+        totalAmount: Double,
+        mode: GroupSplitMode = GroupSplitMode.GROUP,
+        totalPeople: Int = 2,
+        includeMe: Boolean = true,
+        groupName: String = "",
+        participants: List<GroupSplitParticipantInput> = emptyList(),
+        equalSplit: Boolean = true,
+        description: String? = null,
+        expenseDate: String,
+        dueDate: String? = null,
+        refundAllocation: String = INCOME_ALLOC_WANTS
+    ): GroupSplitCalculation {
+        fun invalid(error: String) = GroupSplitCalculation(
+            isValid = false,
+            error = error,
+            totalCents = 0L,
+            myShareCents = 0L,
+            othersTotalCents = 0L,
+            drafts = emptyList()
+        )
+
+        if (!totalAmount.isFinite()) {
+            return invalid("Total amount must be greater than zero.")
+        }
+        val totalCents = toCents(totalAmount)
+        if (totalCents <= 0L) {
+            return invalid("Total amount must be greater than zero.")
+        }
+
+        val lentDate = expenseDate.trim().take(10).ifBlank { LocalDate.now().format(ISO_DATE) }
+        val resolvedDueDate = dueDate?.trim()?.takeIf { it.isNotEmpty() }?.take(10)
+        val debtDescription = description?.trim()?.takeIf { it.isNotEmpty() }
+
+        val rawAlloc = refundAllocation.trim().lowercase(Locale.US)
+        val defaultIncomeAllocation = when {
+            rawAlloc in VALID_SPLIT_REFUND_ALLOCATIONS -> rawAlloc
+            rawAlloc in INCOME_ALLOCATIONS -> rawAlloc
+            else -> INCOME_ALLOC_WANTS
+        }
+
+        fun makeDraft(borrowerName: String, amountCents: Long) = GroupSplitDebtDraft(
+            borrowerName = borrowerName,
+            amount = fromCents(amountCents),
+            description = debtDescription,
+            lentDate = lentDate,
+            dueDate = resolvedDueDate,
+            defaultTrackAsIncome = true,
+            defaultIncomeAllocation = defaultIncomeAllocation
+        )
+
+        if (mode == GroupSplitMode.GROUP) {
+            if (totalPeople < 2) {
+                return invalid("Group split requires at least 2 people.")
+            }
+            val otherCount = if (includeMe) totalPeople - 1 else totalPeople
+            if (otherCount < 1) {
+                return invalid("Group split requires at least one other person.")
+            }
+
+            val othersTotalCents: Long
+            val myShareCents: Long
+            if (includeMe) {
+                val perPersonCents = totalCents / totalPeople.toLong()
+                othersTotalCents = perPersonCents * otherCount.toLong()
+                myShareCents = totalCents - othersTotalCents
+            } else {
+                othersTotalCents = totalCents
+                myShareCents = 0L
+            }
+
+            if (othersTotalCents <= 0L) {
+                return invalid("Split share per person must be greater than zero.")
+            }
+
+            val trimmedGroup = groupName.trim()
+            val defaultLabel = if (otherCount == 1) {
+                "Group Split (1 person)"
+            } else {
+                "Group Split ($otherCount people)"
+            }
+            val borrowerName = trimmedGroup.ifEmpty { defaultLabel }
+
+            return GroupSplitCalculation(
+                isValid = true,
+                error = null,
+                totalCents = totalCents,
+                myShareCents = myShareCents,
+                othersTotalCents = othersTotalCents,
+                drafts = listOf(makeDraft(borrowerName, othersTotalCents))
+            )
+        }
+
+        // PEOPLE mode
+        if (participants.isEmpty()) {
+            return invalid("Add at least one person to split with.")
+        }
+
+        val trimmedNames = participants.map { p ->
+            val name = p.name.trim()
+            if (name.isEmpty()) {
+                return invalid("Every participant needs a name.")
+            }
+            name
+        }
+
+        if (equalSplit) {
+            val denom = (participants.size + if (includeMe) 1 else 0).toLong()
+            val baseCents = totalCents / denom
+            val remainder = totalCents - baseCents * denom
+
+            if (baseCents <= 0L) {
+                return invalid("Split share per person must be greater than zero.")
+            }
+
+            val drafts = mutableListOf<GroupSplitDebtDraft>()
+            var othersTotalCents = 0L
+            for (i in participants.indices) {
+                val shareCents = if (includeMe) {
+                    baseCents
+                } else {
+                    baseCents + if (i.toLong() < remainder) 1L else 0L
+                }
+                othersTotalCents += shareCents
+                drafts.add(makeDraft(trimmedNames[i], shareCents))
+            }
+            val myShareCents = if (includeMe) totalCents - othersTotalCents else 0L
+
+            return GroupSplitCalculation(
+                isValid = true,
+                error = null,
+                totalCents = totalCents,
+                myShareCents = myShareCents,
+                othersTotalCents = othersTotalCents,
+                drafts = drafts
+            )
+        }
+
+        // Custom per-person amounts
+        val drafts = mutableListOf<GroupSplitDebtDraft>()
+        var sumCents = 0L
+        for (i in participants.indices) {
+            val rawAmt = participants[i].customAmount
+            if (rawAmt == null || !rawAmt.isFinite()) {
+                return invalid("Every participant needs an amount greater than zero.")
+            }
+            val amountCents = toCents(rawAmt)
+            if (amountCents <= 0L) {
+                return invalid("Every participant needs an amount greater than zero.")
+            }
+            sumCents += amountCents
+            drafts.add(makeDraft(trimmedNames[i], amountCents))
+        }
+
+        if (sumCents <= 0L) {
+            return invalid("Total split amount must be greater than zero.")
+        }
+        if (sumCents > totalCents) {
+            return invalid("Split amounts cannot exceed the total expense.")
+        }
+
+        return GroupSplitCalculation(
+            isValid = true,
+            error = null,
+            totalCents = totalCents,
+            myShareCents = totalCents - sumCents,
+            othersTotalCents = sumCents,
+            drafts = drafts
+        )
     }
 }

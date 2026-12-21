@@ -23,7 +23,6 @@ export default function CategoryPieChart({
   onToggleExcludeCategory,
   onResetFilter,
   title = 'Category Breakdown',
-  isPrivacyMode = false,
   hasActiveFilter = false,
 }) {
   const [hoveredIdx, setHoveredIdx] = useState(null);
@@ -180,7 +179,6 @@ export default function CategoryPieChart({
                           <span className="pie-filter-option-amt">
                             {formatCurrency(cat.value, {
                               compact: true,
-                              masked: isPrivacyMode,
                             })}
                           </span>
                         </label>
@@ -217,7 +215,7 @@ export default function CategoryPieChart({
         <div className="pie-empty-state">
           <div className="pie-empty-ring" aria-hidden="true">
             <span className="pie-empty-total">
-              {formatCurrency(0, { masked: isPrivacyMode })}
+              {formatCurrency(0)}
             </span>
           </div>
           <div className="pie-empty-text-col">
@@ -248,7 +246,6 @@ export default function CategoryPieChart({
               <div className="pie-center-value">
                 <AnimatedNumber
                   value={centerValue}
-                  masked={isPrivacyMode}
                   compact={centerValue >= 100000}
                 />
               </div>
@@ -321,7 +318,7 @@ export default function CategoryPieChart({
                 </div>
                 <div className="pie-legend-right">
                   <span className="pie-legend-amount">
-                    {formatCurrency(entry.value, { masked: isPrivacyMode })}
+                    {formatCurrency(entry.value)}
                   </span>
                   <span className="pie-legend-pct">{entry.sharePct}%</span>
                   {typeof onToggleExcludeCategory === 'function' && (

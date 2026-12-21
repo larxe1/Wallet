@@ -2,5 +2,11 @@
 <resources>
     <string name="app_name">Money Tracker</string>
     <string name="widget_name">Wallet Balance &amp; Quick Log</string>
-    <string name="widget_description">Glanceable PHP wallet balance with privacy mask and one-tap quick expense/income logger.</string>
+    <string name="widget_description">Glanceable PHP spending summary with wants allowance, upcoming bill, and one-tap quick logger.</string>
+    <string name="shortcut_expense_short">Log Expense</string>
+    <string name="shortcut_expense_long">Quick Log Expense</string>
+    <string name="shortcut_income_short">Log Income</string>
+    <string name="shortcut_income_long">Quick Log Income</string>
+    <string name="shortcut_debt_short">Log Debt</string>
+    <string name="shortcut_debt_long">Quick Log Debt (IOU)</string>
 </resources>

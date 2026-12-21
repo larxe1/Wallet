@@ -3051,6 +3051,7 @@ export function computeUpcomingBillReminders({
   monthExpenses = [],
   allExpenses = null,
   variableBillMonths = [],
+  debts = [],
   todayYmd = todayLocalYmd(),
   leadDays = 2,
   includeFlexible = false,
@@ -3253,6 +3254,29 @@ export function computeUpcomingBillReminders({
         isDueEstimated: stmt.isDueEstimated,
       });
     }
+  }
+
+  // 5. Open/partial debts with due dates overdue or within [todayStr, windowEndYmd]
+  for (const debt of debts || []) {
+    if (!debt || !debt.due_date) continue;
+    const status = String(debt.status || '').trim().toLowerCase();
+    if (status !== 'open' && status !== 'partial') continue;
+    const remainingCents = Math.max(0, toCents(debt.amount) - toCents(debt.paid_amount));
+    if (remainingCents <= 0) continue;
+    const dueDateYmd = String(debt.due_date).slice(0, 10);
+    if (!parseYmd(dueDateYmd)) continue;
+    if (dueDateYmd > windowEndYmd) continue;
+
+    reminders.push({
+      id: `debt:${debt.id}:${dueDateYmd}`,
+      kind: 'debt_due',
+      title: debt.borrower_name || debt.description || 'Debt',
+      amount: fromCents(remainingCents),
+      dueDateYmd,
+      daysUntilDue: diffDaysYmd(todayStr, dueDateYmd),
+      isOverdue: dueDateYmd < todayStr,
+      debtId: debt.id,
+    });
   }
 
   reminders.sort((a, b) => {
@@ -3680,4 +3704,206 @@ export function computeBudgetForecast({
         ? months[months.length - 1].projectedEfBalance
         : fromCents(runningEfBalanceCents),
   };
+}
+
+// =====================================================================
+// v1.8.0 Core Math: Group Split -> Auto-Debt Engine
+// =====================================================================
+
+const VALID_SPLIT_REFUND_ALLOCATIONS = new Set([
+  'emergency',
+  'sinking',
+  'grocery',
+  'utilities',
+  'wants',
+]);
+
+/**
+ * Infers the default income allocation bucket for repayments of a split expense.
+ */
+export function inferSplitRefundAllocation({
+  expenseClass: _expenseClass,
+  categoryName,
+  useEmergencyFund = false,
+  useSinkingFund = false,
+  isVariableBill = false,
+} = {}) {
+  if (useEmergencyFund) return 'emergency';
+  if (useSinkingFund) return 'sinking';
+  if (isGroceryCategory(categoryName)) return 'grocery';
+  if (isUtilitiesCategory(categoryName) || Boolean(isVariableBill)) return 'utilities';
+  return 'wants';
+}
+
+/**
+ * Computes centavo-exact debt drafts for a group-split expense while keeping
+ * the full expense amount logged on the payer's ledger.
+ */
+export function computeGroupSplitDebts({
+  totalAmount,
+  mode = 'group',
+  totalPeople = 2,
+  includeMe = true,
+  groupName = '',
+  participants = [],
+  equalSplit = true,
+  description = '',
+  expenseDate,
+  dueDate = null,
+  refundAllocation = 'wants',
+} = {}) {
+  const invalid = (error) => ({
+    valid: false,
+    error,
+    totalCents: 0,
+    myShareCents: 0,
+    othersTotalCents: 0,
+    debts: [],
+  });
+
+  const parsedTotal = Number(totalAmount);
+  const totalCents = toCents(parsedTotal);
+  if (!Number.isFinite(parsedTotal) || totalCents <= 0) {
+    return invalid('Total amount must be greater than zero.');
+  }
+
+  const normalizedMode = String(mode || 'group').trim().toLowerCase();
+  const lentDate = expenseDate ? String(expenseDate).slice(0, 10) : todayLocalYmd();
+  const resolvedDueDate = dueDate ? String(dueDate).slice(0, 10) : null;
+  const trimmedDesc = description ? String(description).trim() : '';
+  const debtDescription = trimmedDesc || null;
+
+  const rawAlloc = String(refundAllocation || '').trim().toLowerCase();
+  const defaultIncomeAllocation = VALID_SPLIT_REFUND_ALLOCATIONS.has(rawAlloc)
+    ? rawAlloc
+    : INCOME_ALLOCATIONS.includes(rawAlloc)
+      ? rawAlloc
+      : 'wants';
+
+  const makeDebt = (borrowerName, amountCents) => ({
+    borrower_name: borrowerName,
+    amount: fromCents(amountCents),
+    description: debtDescription,
+    lent_date: lentDate,
+    due_date: resolvedDueDate,
+    default_track_as_income: true,
+    default_income_allocation: defaultIncomeAllocation,
+  });
+
+  if (normalizedMode === 'group') {
+    const count = Math.floor(Number(totalPeople));
+    if (!Number.isFinite(count) || count < 2) {
+      return invalid('Group split requires at least 2 people.');
+    }
+
+    const otherCount = includeMe ? count - 1 : count;
+    if (otherCount < 1) {
+      return invalid('Group split requires at least one other person.');
+    }
+
+    let othersTotalCents;
+    let myShareCents;
+    if (includeMe) {
+      const perPersonCents = Math.floor(totalCents / count);
+      othersTotalCents = perPersonCents * otherCount;
+      myShareCents = totalCents - othersTotalCents;
+    } else {
+      othersTotalCents = totalCents;
+      myShareCents = 0;
+    }
+
+    if (othersTotalCents <= 0) {
+      return invalid('Split share per person must be greater than zero.');
+    }
+
+    const trimmedGroup = String(groupName || '').trim();
+    const defaultLabel =
+      otherCount === 1 ? 'Group Split (1 person)' : `Group Split (${otherCount} people)`;
+    const borrowerName = trimmedGroup || defaultLabel;
+
+    return {
+      valid: true,
+      error: null,
+      totalCents,
+      myShareCents,
+      othersTotalCents,
+      debts: [makeDebt(borrowerName, othersTotalCents)],
+    };
+  }
+
+  if (normalizedMode === 'people') {
+    const list = Array.isArray(participants) ? participants : [];
+    if (list.length === 0) {
+      return invalid('Add at least one person to split with.');
+    }
+
+    const trimmedNames = [];
+    for (const p of list) {
+      const name = String(p?.name || '').trim();
+      if (!name) {
+        return invalid('Every participant needs a name.');
+      }
+      trimmedNames.push(name);
+    }
+
+    if (equalSplit) {
+      const denom = list.length + (includeMe ? 1 : 0);
+      const baseCents = Math.floor(totalCents / denom);
+      const remainder = totalCents - baseCents * denom;
+
+      if (baseCents <= 0) {
+        return invalid('Split share per person must be greater than zero.');
+      }
+
+      const debts = [];
+      let othersTotalCents = 0;
+      for (let i = 0; i < list.length; i++) {
+        const shareCents = includeMe ? baseCents : baseCents + (i < remainder ? 1 : 0);
+        othersTotalCents += shareCents;
+        debts.push(makeDebt(trimmedNames[i], shareCents));
+      }
+      const myShareCents = includeMe ? totalCents - othersTotalCents : 0;
+
+      return {
+        valid: true,
+        error: null,
+        totalCents,
+        myShareCents,
+        othersTotalCents,
+        debts,
+      };
+    }
+
+    // Custom per-person split
+    const debts = [];
+    let sumCents = 0;
+    for (let i = 0; i < list.length; i++) {
+      const rawAmt = list[i]?.amount ?? list[i]?.customAmount;
+      const parsedAmt = Number(rawAmt);
+      const amountCents = toCents(parsedAmt);
+      if (rawAmt === '' || rawAmt === null || rawAmt === undefined || !Number.isFinite(parsedAmt) || amountCents <= 0) {
+        return invalid('Every participant needs an amount greater than zero.');
+      }
+      sumCents += amountCents;
+      debts.push(makeDebt(trimmedNames[i], amountCents));
+    }
+
+    if (sumCents <= 0) {
+      return invalid('Total split amount must be greater than zero.');
+    }
+    if (sumCents > totalCents) {
+      return invalid('Split amounts cannot exceed the total expense.');
+    }
+
+    return {
+      valid: true,
+      error: null,
+      totalCents,
+      myShareCents: totalCents - sumCents,
+      othersTotalCents: sumCents,
+      debts,
+    };
+  }
+
+  return invalid(`Unsupported split mode: ${mode}`);
 }

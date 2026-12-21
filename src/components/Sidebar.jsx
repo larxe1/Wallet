@@ -13,6 +13,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import versionInfo from '../../version.json';
 import ChangelogModal from './ChangelogModal';
 import './Sidebar.css';
 
@@ -151,11 +152,11 @@ const Sidebar = ({ onOpenChangelog }) => {
             type="button"
             className="rail-item"
             onClick={handleOpenChangelog}
-            aria-label="Release Notes v1.3.0"
+            aria-label={`Release Notes v${versionInfo.version}`}
           >
             <Sparkles className="rail-icon" size={19} strokeWidth={1.85} aria-hidden="true" />
             <span className="rail-tooltip" role="tooltip">
-              Release Notes (v1.3.0)
+              Release Notes (v{versionInfo.version})
             </span>
           </button>
         </div>

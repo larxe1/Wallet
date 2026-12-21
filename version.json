@@ -1,6 +1,6 @@
 {
-  "version": "1.7.1",
-  "build": 13,
-  "releasedAt": "2026-12-14T22:42:00Z",
-  "releaseNotes": "Fixed narrow-phone layout crowding, mid-word wrapping, and text truncation across the Android app, including the Overview Budget header and action pills, Today/This Week pacing tiles, Emergency Fund row, Sinking Funds cards, segmented controls, and modal action buttons."
+  "version": "1.8.0",
+  "build": 14,
+  "releasedAt": "2026-12-21T06:45:00Z",
+  "releaseNotes": "Added Group Split to Auto-Debt across Web and Android, removed Privacy Mode everywhere so balances stay visible, added Web Upcoming Bill Alerts and throttled cross-device auto-refresh, added Undo Delete, Duplicate, and Save & Add Another workflows, and shipped Android swipe actions, sticky headers, large widget mode, app shortcuts, notification actions, backup verification, and JSON/HTML AI export."
 }

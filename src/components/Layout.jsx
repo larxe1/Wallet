@@ -3,7 +3,9 @@ import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowRight,
+  Bell,
   CalendarDays,
+  CheckCircle2,
   HandCoins,
   LayoutGrid,
   LogOut,
@@ -24,6 +26,11 @@ import { useAutoPost } from '../hooks/useAutoPost';
 import { useAuth } from '../context/AuthContext';
 import { useExpenses } from '../hooks/useExpenses';
 import { useIncome } from '../hooks/useIncome';
+import { useRecurring } from '../hooks/useRecurring';
+import { usePaymentMethods } from '../hooks/usePaymentMethods';
+import { useDebts } from '../hooks/useDebts';
+import { useBudgetPlan } from '../hooks/useBudgetPlan';
+import { computeUpcomingBillReminders, todayLocalYmd } from '../utils/budgetMath';
 import { formatCurrency, formatDate } from '../utils/format';
 import { clampToLedgerStart } from '../utils/ledgerStart';
 import './Layout.css';
@@ -51,6 +58,50 @@ function deriveGreetingName(email) {
   return { name: formattedName, initials };
 }
 
+const REFRESH_COOLDOWN_MS = 20000;
+const WEB_NOTIF_PREF_KEY = 'mt_web_bill_notifications';
+
+function isMacPlatform() {
+  if (typeof navigator === 'undefined') return false;
+  return /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
+}
+
+function readJsonArrayStorage(key) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeJsonArrayStorage(key, list) {
+  try {
+    localStorage.setItem(key, JSON.stringify(list));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function getReminderRoute(reminder) {
+  if (reminder?.kind === 'credit_card_due') return '/dashboard';
+  if (reminder?.kind === 'debt_due') return '/debts';
+  return '/recurring';
+}
+
+function formatDueBadge(reminder) {
+  if (reminder?.isOverdue) {
+    const days = Math.abs(Number(reminder.daysUntilDue) || 0);
+    return days === 1 ? '1d overdue' : `${days}d overdue`;
+  }
+  const d = Number(reminder?.daysUntilDue);
+  if (d === 0) return 'Due today';
+  if (d === 1) return 'Due tomorrow';
+  return `In ${d}d`;
+}
+
 const Layout = () => {
   useAutoPost();
 
@@ -64,8 +115,16 @@ const Layout = () => {
     [now]
   );
 
+  const todayYmd = todayLocalYmd();
+  const dismissedStorageKey = `mt_dismissed_reminders_${todayYmd}`;
+  const notifiedStorageKey = `mt_notified_reminders_${todayYmd}`;
+
   const { expenses, fetchExpenses, fetchAllExpenses } = useExpenses(currentMonth, currentYear);
   const { income, fetchIncome, fetchAllIncome } = useIncome(currentMonth, currentYear);
+  const { recurring } = useRecurring();
+  const { paymentMethods } = usePaymentMethods();
+  const { debts } = useDebts();
+  const { variableBillMonths } = useBudgetPlan(currentMonth, currentYear);
 
   const [isChangelogOpen, setIsChangelogOpen] = useState(false);
   const [isGlobalSearchOpen, setIsGlobalSearchOpen] = useState(false);
@@ -73,10 +132,115 @@ const Layout = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
+  const [isAlertsOpen, setIsAlertsOpen] = useState(false);
+  const [dismissedReminderIds, setDismissedReminderIds] = useState(() =>
+    readJsonArrayStorage(dismissedStorageKey),
+  );
+  const [webNotifEnabled, setWebNotifEnabled] = useState(() => {
+    try {
+      return localStorage.getItem(WEB_NOTIF_PREF_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
 
   const searchContainerRef = useRef(null);
   const searchInputRef = useRef(null);
+  const alertsContainerRef = useRef(null);
   const hasRefreshedOnFocusRef = useRef(false);
+  const lastRefreshDispatchRef = useRef(0);
+
+  const shortcutLabel = useMemo(() => (isMacPlatform() ? '⌘K' : 'Ctrl K'), []);
+
+  const upcomingReminders = useMemo(
+    () =>
+      computeUpcomingBillReminders({
+        recurring,
+        paymentMethods,
+        monthExpenses: expenses,
+        variableBillMonths,
+        debts,
+        todayYmd,
+      }),
+    [recurring, paymentMethods, expenses, variableBillMonths, debts, todayYmd],
+  );
+
+  const activeReminders = useMemo(() => {
+    const dismissedSet = new Set(dismissedReminderIds);
+    return upcomingReminders.filter((r) => !dismissedSet.has(r.id));
+  }, [upcomingReminders, dismissedReminderIds]);
+
+  useEffect(() => {
+    setDismissedReminderIds(readJsonArrayStorage(dismissedStorageKey));
+  }, [dismissedStorageKey]);
+
+  // Optional browser notifications (once per day per reminder ID)
+  useEffect(() => {
+    if (
+      !webNotifEnabled ||
+      typeof Notification === 'undefined' ||
+      Notification.permission !== 'granted' ||
+      activeReminders.length === 0
+    ) {
+      return;
+    }
+    const alreadyNotified = new Set(readJsonArrayStorage(notifiedStorageKey));
+    let changed = false;
+    for (const r of activeReminders) {
+      if (alreadyNotified.has(r.id)) continue;
+      try {
+        // eslint-disable-next-line no-new
+        new Notification(`Money Tracker: ${r.title}`, {
+          body: `${formatCurrency(r.amount)} · ${formatDueBadge(r)}`,
+          tag: r.id,
+        });
+        alreadyNotified.add(r.id);
+        changed = true;
+      } catch {
+        // ignore notification errors in restricted contexts
+      }
+    }
+    if (changed) {
+      writeJsonArrayStorage(notifiedStorageKey, Array.from(alreadyNotified));
+    }
+  }, [webNotifEnabled, activeReminders, notifiedStorageKey]);
+
+  const handleDismissReminder = (reminderId) => {
+    setDismissedReminderIds((prev) => {
+      if (prev.includes(reminderId)) return prev;
+      const next = [...prev, reminderId];
+      writeJsonArrayStorage(dismissedStorageKey, next);
+      return next;
+    });
+  };
+
+  const handleToggleWebNotifications = async () => {
+    if (typeof Notification === 'undefined') return;
+    if (webNotifEnabled) {
+      setWebNotifEnabled(false);
+      try {
+        localStorage.setItem(WEB_NOTIF_PREF_KEY, 'false');
+      } catch {
+        // ignore
+      }
+      return;
+    }
+    let perm = Notification.permission;
+    if (perm === 'default') {
+      try {
+        perm = await Notification.requestPermission();
+      } catch {
+        perm = 'denied';
+      }
+    }
+    const nextEnabled = perm === 'granted';
+    setWebNotifEnabled(nextEnabled);
+    try {
+      localStorage.setItem(WEB_NOTIF_PREF_KEY, nextEnabled ? 'true' : 'false');
+    } catch {
+      // ignore
+    }
+  };
 
   const { name: greetingName, initials } = useMemo(
     () => deriveGreetingName(user?.email),
@@ -97,9 +261,17 @@ const Layout = () => {
     }
   };
 
-  // Global Cmd/Ctrl+K or '/' search shortcut
+  // Global Cmd/Ctrl+K or '/' search shortcut (guarded when any modal/dialog is open)
   useEffect(() => {
+    const hasOpenDialog = () =>
+      Boolean(
+        isGlobalSearchOpen ||
+          isChangelogOpen ||
+          document.querySelector('dialog[open], [role="dialog"]'),
+      );
+
     const handleGlobalKeyDown = (e) => {
+      if (hasOpenDialog()) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         searchInputRef.current?.focus();
@@ -116,6 +288,29 @@ const Layout = () => {
     };
     window.addEventListener('keydown', handleGlobalKeyDown);
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+  }, [isGlobalSearchOpen, isChangelogOpen]);
+
+  // Cross-device auto-refresh on focus / visible (throttled to 20s cooldown)
+  useEffect(() => {
+    const dispatchRefresh = () => {
+      const nowMs = Date.now();
+      if (nowMs - lastRefreshDispatchRef.current < REFRESH_COOLDOWN_MS) return;
+      lastRefreshDispatchRef.current = nowMs;
+      window.dispatchEvent(new CustomEvent('moneytracker:refresh-data'));
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        dispatchRefresh();
+      }
+    };
+
+    window.addEventListener('focus', dispatchRefresh);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('focus', dispatchRefresh);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
   }, []);
 
   // CustomEvent listener to launch All-Time Global Search from anywhere (e.g. Expenses page)
@@ -131,7 +326,7 @@ const Layout = () => {
     return () => window.removeEventListener('moneytracker:open-global-search', handleOpenGlobalSearch);
   }, []);
 
-  // Outside click closes search popover
+  // Outside click / Escape closes search & alerts popovers
   useEffect(() => {
     const handleClickOutside = (e) => {
       if (searchContainerRef.current && !searchContainerRef.current.contains(e.target)) {
@@ -139,10 +334,22 @@ const Layout = () => {
         setActiveIndex(-1);
         hasRefreshedOnFocusRef.current = false;
       }
+      if (alertsContainerRef.current && !alertsContainerRef.current.contains(e.target)) {
+        setIsAlertsOpen(false);
+      }
+    };
+    const handleEsc = (e) => {
+      if (e.key === 'Escape' && isAlertsOpen) {
+        setIsAlertsOpen(false);
+      }
     };
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [isAlertsOpen]);
 
   const handleSearchFocus = () => {
     setIsSearchOpen(true);
@@ -326,7 +533,7 @@ const Layout = () => {
                   </button>
                 ) : (
                   <kbd className="topbar-search-kbd" aria-hidden="true">
-                    Ctrl K
+                    {shortcutLabel}
                   </kbd>
                 )}
                 <button
@@ -465,8 +672,98 @@ const Layout = () => {
               </AnimatePresence>
             </div>
 
-            {/* Right: User Greeting + Avatar + Mobile Sign Out */}
+            {/* Right: Bill Alerts + User Greeting + Avatar + Mobile Sign Out */}
             <div className="topbar-user">
+              <div className="topbar-alerts-wrap" ref={alertsContainerRef}>
+                <button
+                  type="button"
+                  className={`topbar-alerts-btn ${isAlertsOpen ? 'is-open' : ''}`}
+                  onClick={() => setIsAlertsOpen((prev) => !prev)}
+                  aria-label={
+                    activeReminders.length > 0
+                      ? `Upcoming bill alerts, ${activeReminders.length} active`
+                      : 'Upcoming bill alerts'
+                  }
+                  aria-expanded={isAlertsOpen}
+                  aria-haspopup="true"
+                  title="Upcoming bill alerts"
+                >
+                  <Bell size={17} aria-hidden="true" />
+                  {activeReminders.length > 0 && (
+                    <span className="topbar-alerts-badge tabular-nums" aria-hidden="true">
+                      {activeReminders.length > 9 ? '9+' : activeReminders.length}
+                    </span>
+                  )}
+                </button>
+
+                <AnimatePresence>
+                  {isAlertsOpen && (
+                    <motion.div
+                      className="topbar-alerts-popover"
+                      role="region"
+                      aria-label="Upcoming bill alerts"
+                      initial={{ opacity: 0, y: 6, scale: 0.98 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: 4, scale: 0.98 }}
+                      transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+                    >
+                      <div className="topbar-alerts-head">
+                        <span>Upcoming Alerts</span>
+                        {typeof Notification !== 'undefined' && (
+                          <button
+                            type="button"
+                            className={`topbar-alerts-notif-toggle ${webNotifEnabled ? 'active' : ''}`}
+                            onClick={handleToggleWebNotifications}
+                          >
+                            {webNotifEnabled ? 'Alerts On' : 'Notify Me'}
+                          </button>
+                        )}
+                      </div>
+
+                      {activeReminders.length === 0 ? (
+                        <div className="topbar-alerts-empty">
+                          <CheckCircle2 size={18} aria-hidden="true" />
+                          <span>No upcoming bills or overdue debts right now.</span>
+                        </div>
+                      ) : (
+                        <div className="topbar-alerts-list">
+                          {activeReminders.map((rem) => (
+                            <div key={rem.id} className="topbar-alert-item">
+                              <button
+                                type="button"
+                                className="topbar-alert-main"
+                                onClick={() => {
+                                  setIsAlertsOpen(false);
+                                  navigateWithTransition(getReminderRoute(rem));
+                                }}
+                              >
+                                <span className="topbar-alert-title">{rem.title}</span>
+                                <span className="topbar-alert-meta tabular-nums">
+                                  <span className={rem.isOverdue ? 'is-overdue' : ''}>
+                                    {formatDueBadge(rem)}
+                                  </span>
+                                  <span aria-hidden="true">·</span>
+                                  <span>{formatCurrency(rem.amount)}</span>
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                className="topbar-alert-dismiss"
+                                onClick={() => handleDismissReminder(rem.id)}
+                                title="Dismiss today"
+                                aria-label={`Dismiss ${rem.title} for today`}
+                              >
+                                Dismiss today
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
+
               <div className="topbar-greeting">
                 <span className="topbar-greeting-text">Hi, {greetingName}</span>
                 <span className="topbar-avatar" aria-hidden="true">

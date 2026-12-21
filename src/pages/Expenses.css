@@ -523,6 +523,12 @@
   transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
 }
 
+.exp-icon-btn--dup:hover {
+  background: rgba(142, 124, 248, 0.14);
+  border-color: rgba(142, 124, 248, 0.3);
+  color: #bcb0ff;
+}
+
 .exp-icon-btn--edit:hover {
   background: rgba(40, 201, 145, 0.12);
   border-color: rgba(40, 201, 145, 0.25);
@@ -711,4 +717,117 @@
     font-weight: 700;
     color: var(--accent-danger, #F06478);
   }
+}
+
+/* Error Banner */
+.exp-error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 13px 16px;
+  border-radius: 14px;
+  background: rgba(240, 100, 120, 0.12);
+  border: 1px solid rgba(240, 100, 120, 0.34);
+  color: #ffb0bc;
+  font-size: 0.85rem;
+}
+
+.exp-error-copy {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.exp-error-copy strong {
+  display: block;
+  color: #ffcad2;
+  margin-bottom: 2px;
+}
+
+.exp-retry-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 13px;
+  border-radius: 9px;
+  background: rgba(240, 100, 120, 0.18);
+  border: 1px solid rgba(240, 100, 120, 0.4);
+  color: #ffe0e5;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.exp-retry-btn:hover {
+  background: rgba(240, 100, 120, 0.28);
+}
+
+/* Bucket Filter Chips */
+.exp-bucket-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.exp-bucket-chip {
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: var(--bg-surface-elevated, #172622);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: var(--text-secondary, #9bb8a9);
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+
+.exp-bucket-chip:hover {
+  border-color: rgba(255, 255, 255, 0.18);
+  color: var(--text-primary, #eef6f1);
+}
+
+.exp-bucket-chip.is-active {
+  background: rgba(40, 201, 145, 0.16);
+  border-color: rgba(40, 201, 145, 0.36);
+  color: #35D49A;
+}
+
+.exp-bucket-chip:focus-visible,
+.exp-th-sort-btn:focus-visible,
+.exp-retry-btn:focus-visible {
+  outline: 2px solid var(--accent-emerald, #28C991);
+  outline-offset: 2px;
+}
+
+/* Sortable Table Headers */
+.exp-th-sort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+  transition: color 140ms ease;
+}
+
+.exp-th-sort-btn:hover {
+  color: var(--text-primary, #eef6f1);
+}
+
+.exp-th-sort-btn.is-right {
+  margin-left: auto;
+}
+
+.exp-th-sort-idle {
+  opacity: 0.45;
 }

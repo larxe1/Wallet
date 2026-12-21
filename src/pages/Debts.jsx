@@ -6,6 +6,8 @@ import {
   Clock,
   CheckCircle2,
   AlertTriangle,
+  AlertCircle,
+  RefreshCw,
   Pencil,
   Trash2,
   ChevronDown,
@@ -51,6 +53,8 @@ const Debts = () => {
     paymentsByDebt,
     loading,
     schemaMissing,
+    error,
+    fetchDebts,
     addDebt,
     updateDebt,
     deleteDebt,
@@ -185,6 +189,42 @@ const Debts = () => {
             <strong>Database migration required for Debts</strong>
             <span>{V2_8_MIGRATION_REQUIRED_ERROR}</span>
           </div>
+        </div>
+      )}
+
+      {error && !schemaMissing && (
+        <div
+          className="debts-migration-banner"
+          role="alert"
+          style={{
+            background: 'rgba(240, 100, 120, 0.12)',
+            borderColor: 'rgba(240, 100, 120, 0.34)',
+            color: '#ffb0bc',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10, minWidth: 0, flex: '1 1 220px' }}>
+            <AlertCircle size={18} aria-hidden="true" style={{ flexShrink: 0, marginTop: 2 }} />
+            <div>
+              <strong style={{ color: '#ffcad2' }}>Unable to load debts</strong>
+              <span>{error}</span>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="debts-action-btn"
+            onClick={() => fetchDebts()}
+            style={{
+              background: 'rgba(240, 100, 120, 0.18)',
+              borderColor: 'rgba(240, 100, 120, 0.4)',
+              color: '#ffe0e5',
+            }}
+          >
+            <RefreshCw size={14} aria-hidden="true" />
+            <span>Retry</span>
+          </button>
         </div>
       )}
 

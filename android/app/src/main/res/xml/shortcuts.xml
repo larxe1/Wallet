@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="quick_log_expense"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_expense_short"
+        android:shortcutLongLabel="@string/shortcut_expense_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.moneytracker.app"
+            android:targetClass="com.moneytracker.app.QuickLogActivity"
+            android:data="moneytracker://quicklog/expense">
+            <extra
+                android:name="extra_quick_log_type"
+                android:value="expense" />
+        </intent>
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="quick_log_income"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_income_short"
+        android:shortcutLongLabel="@string/shortcut_income_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.moneytracker.app"
+            android:targetClass="com.moneytracker.app.QuickLogActivity"
+            android:data="moneytracker://quicklog/income">
+            <extra
+                android:name="extra_quick_log_type"
+                android:value="income" />
+        </intent>
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="quick_log_debt"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_debt_short"
+        android:shortcutLongLabel="@string/shortcut_debt_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.moneytracker.app"
+            android:targetClass="com.moneytracker.app.QuickLogActivity"
+            android:data="moneytracker://quicklog/debt">
+            <extra
+                android:name="extra_quick_log_type"
+                android:value="debt" />
+        </intent>
+    </shortcut>
+</shortcuts>

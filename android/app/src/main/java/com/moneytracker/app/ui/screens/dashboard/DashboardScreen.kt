@@ -32,7 +32,6 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Edit
@@ -49,10 +48,7 @@ import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SwapHoriz
-import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.TrendingUp
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -68,6 +64,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -210,37 +207,16 @@ fun DashboardScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    PullToRefreshBox(
+        isRefreshing = state.isLoading && state.summary != null,
+        onRefresh = { viewModel.refresh() },
+        modifier = Modifier.fillMaxSize()
+    ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Compact Privacy Toggle + Refresh bar
-            item(key = "header") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    PrivacyTogglePill(
-                        isPrivacyMode = state.isPrivacyMode,
-                        onToggle = { viewModel.togglePrivacyMode() }
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    IconButton(
-                        onClick = { viewModel.refresh() },
-                        modifier = Modifier.size(48.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Refresh dashboard",
-                            tint = ObsidianColors.TextSecondary
-                        )
-                    }
-                }
-            }
-
             if (state.isLoading) {
                 item(key = "loading") {
                     LinearProgressIndicator(
@@ -257,15 +233,6 @@ fun DashboardScreen(
             if (state.schemaMigrationRequired) {
                 item(key = "migration_banner") {
                     SchemaMigrationBanner()
-                }
-            }
-
-            if (state.pendingOfflineCount > 0) {
-                item(key = "offline_queue_banner") {
-                    OfflineQueueBanner(
-                        pendingCount = state.pendingOfflineCount,
-                        onSyncNow = { viewModel.syncOfflineQueueNow() }
-                    )
                 }
             }
 
@@ -308,7 +275,7 @@ fun DashboardScreen(
             item(key = "balance_card") {
                 CashOnHandCard(
                     cashOnHand = state.cashOnHand,
-                    isPrivacyMode = state.isPrivacyMode,
+                    isPrivacyMode = false,
                     onQuickAdd = { type -> quickAddType = type }
                 )
             }
@@ -316,7 +283,7 @@ fun DashboardScreen(
             // Selected-period Income & Spent KPI Tiles (no duplicated cumulative figures)
             item(key = "kpi_row") {
                 val incomeSubtitle = if (!isAnnual && scheduledPeriodIncome > 0.0) {
-                    "${FinanceMath.formatPhpCurrency(postedPeriodIncome, compact = true, masked = state.isPrivacyMode)} posted · ${FinanceMath.formatPhpCurrency(scheduledPeriodIncome, compact = true, masked = state.isPrivacyMode)} sched."
+                    "${FinanceMath.formatPhpCurrency(postedPeriodIncome, compact = true)} posted · ${FinanceMath.formatPhpCurrency(scheduledPeriodIncome, compact = true)} sched."
                 } else {
                     null
                 }
@@ -328,8 +295,7 @@ fun DashboardScreen(
                         label = if (isAnnual) "Annual Income" else "Monthly Income",
                         value = FinanceMath.formatPhpCurrency(
                             amount = displayedPeriodIncome,
-                            compact = displayedPeriodIncome >= 1_000_000.0,
-                            masked = state.isPrivacyMode
+                            compact = displayedPeriodIncome >= 1_000_000.0
                         ),
                         valueColor = ObsidianColors.EmeraldPrimary,
                         badge = incomeBadge,
@@ -342,8 +308,7 @@ fun DashboardScreen(
                         label = if (isAnnual) "Annual Spent" else "Monthly Spent",
                         value = FinanceMath.formatPhpCurrency(
                             amount = periodExpenses,
-                            compact = periodExpenses >= 1_000_000.0,
-                            masked = state.isPrivacyMode
+                            compact = periodExpenses >= 1_000_000.0
                         ),
                         valueColor = ObsidianColors.Danger,
                         badge = expenseBadge,
@@ -359,7 +324,7 @@ fun DashboardScreen(
                 item(key = "wants_hero") {
                     WantsBudgetHeroCard(
                         plan = budgetPlan,
-                        isPrivacyMode = state.isPrivacyMode
+                        isPrivacyMode = false
                     )
                 }
 
@@ -367,7 +332,7 @@ fun DashboardScreen(
                 item(key = "money_left_card") {
                     MoneyLeftBreakdownCard(
                         plan = budgetPlan,
-                        isPrivacyMode = state.isPrivacyMode,
+                        isPrivacyMode = false,
                         onConfigureEmergency = { showEmergencySheet = true },
                         onOpenTransfer = { showTransferSheet = true },
                         onOpenForecast = { showForecastSheet = true },
@@ -387,7 +352,7 @@ fun DashboardScreen(
                     item(key = "extra_windfall_card") {
                         ExtraWindfallIncomeCard(
                             plan = budgetPlan,
-                            isPrivacyMode = state.isPrivacyMode,
+                            isPrivacyMode = false,
                             onAssignIncome = { itemId ->
                                 val target = state.monthIncome.find { it.id == itemId }
                                     ?: state.allIncome.find { it.id == itemId }
@@ -404,7 +369,7 @@ fun DashboardScreen(
                     item(key = "variable_bills") {
                         VariableBillsCard(
                             bills = budgetPlan.variableBills,
-                            isPrivacyMode = state.isPrivacyMode,
+                            isPrivacyMode = false,
                             onToggleSettled = { ruleId, nextSettled ->
                                 viewModel.toggleVariableBillSettled(ruleId, nextSettled)
                             }
@@ -419,7 +384,7 @@ fun DashboardScreen(
                         allFunds = state.sinkingFunds,
                         totalMonthly = budgetPlan.sinkingFundMonthly,
                         monthSinkingSpent = budgetPlan.monthSinkingFundSpent,
-                        isPrivacyMode = state.isPrivacyMode,
+                        isPrivacyMode = false,
                         onAddFund = {
                             editingSinkingFund = null
                             showSinkingForm = true
@@ -440,7 +405,7 @@ fun DashboardScreen(
                     item(key = "flexible_monthly") {
                         FlexibleMonthlyCard(
                             items = budgetPlan.flexiblePendingItems,
-                            isPrivacyMode = state.isPrivacyMode,
+                            isPrivacyMode = false,
                             onLogItem = { item -> loggingFlexibleItem = item }
                         )
                     }
@@ -453,7 +418,7 @@ fun DashboardScreen(
                 item(key = "credit_card_cycles") {
                     CreditCardBillingCyclesCard(
                         statements = state.currentCardStatements,
-                        isPrivacyMode = state.isPrivacyMode,
+                        isPrivacyMode = false,
                         onOpenStatements = { cardId ->
                             selectedStatementCardId = cardId ?: creditCards.firstOrNull()?.id
                             showStatementsSheet = true
@@ -571,15 +536,15 @@ fun DashboardScreen(
                     when (state.activeChartTab) {
                         DashboardChartTab.TREND -> TrendBarChart(
                             trendData = summary?.trendData.orEmpty(),
-                            isPrivacyMode = state.isPrivacyMode
+                            isPrivacyMode = false
                         )
                         DashboardChartTab.CATEGORIES -> CategoryDonutChart(
                             categories = summary?.filteredCategorySpends.orEmpty(),
-                            isPrivacyMode = state.isPrivacyMode
+                            isPrivacyMode = false
                         )
                         DashboardChartTab.AVERAGES -> CategoryAveragesList(
                             averages = summary?.averages.orEmpty(),
-                            isPrivacyMode = state.isPrivacyMode
+                            isPrivacyMode = false
                         )
                     }
                 }
@@ -612,7 +577,7 @@ fun DashboardScreen(
                             )
                             Text(
                                 text = if ((rec?.monthlyIncome ?: 0.0) > 0.0) {
-                                    "In ${FinanceMath.formatPhpCurrency(rec?.monthlyIncome ?: 0.0, compact = true, masked = state.isPrivacyMode)}"
+                                    "In ${FinanceMath.formatPhpCurrency(rec?.monthlyIncome ?: 0.0, compact = true)}"
                                 } else {
                                     "Ess + Wants"
                                 },
@@ -636,8 +601,7 @@ fun DashboardScreen(
                         Text(
                             text = FinanceMath.formatPhpCurrency(
                                 amount = rec?.monthlyExpenses ?: 0.0,
-                                compact = true,
-                                masked = state.isPrivacyMode
+                                compact = true
                             ),
                             style = MonoStyle.copy(fontSize = 17.sp, fontWeight = FontWeight.Bold),
                             color = ObsidianColors.TextPrimary,
@@ -709,8 +673,7 @@ fun DashboardScreen(
                         Text(
                             text = FinanceMath.formatPhpCurrency(
                                 amount = pace?.latest ?: 0.0,
-                                compact = true,
-                                masked = state.isPrivacyMode
+                                compact = true
                             ),
                             style = MonoStyle.copy(fontSize = 17.sp, fontWeight = FontWeight.Bold),
                             color = ObsidianColors.TextPrimary,
@@ -788,8 +751,7 @@ fun DashboardScreen(
                             Text(
                                 text = FinanceMath.formatPhpCurrency(
                                     amount = state.activeDebtsTotalOwed,
-                                    compact = state.activeDebtsTotalOwed >= 1_000_000.0,
-                                    masked = state.isPrivacyMode
+                                    compact = state.activeDebtsTotalOwed >= 1_000_000.0
                                 ),
                                 style = MonoStyle.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold),
                                 color = if (state.activeDebtsCount > 0) ObsidianColors.Warning else ObsidianColors.EmeraldBright,
@@ -862,7 +824,7 @@ fun DashboardScreen(
                         state.recentTransactions.take(5).forEachIndexed { idx, item ->
                             RecentTxRow(
                                 item = item,
-                                isPrivacyMode = state.isPrivacyMode
+                                isPrivacyMode = false
                             )
                             if (idx < state.recentTransactions.take(5).lastIndex) {
                                 HorizontalDivider(
@@ -898,7 +860,6 @@ fun DashboardScreen(
         EmergencyFundSheet(
             settings = state.budgetSettings,
             moneyLeftToAllocate = budgetPlan?.moneyLeftToAllocate ?: 0.0,
-            isPrivacyMode = state.isPrivacyMode,
             onDismiss = { showEmergencySheet = false },
             onSave = { mode, value, balance, target, spilloverPct, groceryBudget, utilitiesBudget, onComplete ->
                 viewModel.saveBudgetSettings(
@@ -921,7 +882,6 @@ fun DashboardScreen(
             plan = budgetPlan,
             sinkingFunds = state.sinkingFunds,
             recentTransfers = budgetPlan.monthBucketTransfers,
-            isPrivacyMode = state.isPrivacyMode,
             onDismiss = { showTransferSheet = false },
             onAddTransfer = { transferDate, fromBucket, fromFundId, toBucket, toFundId, amount, note, onComplete ->
                 viewModel.addBucketTransfer(
@@ -987,7 +947,6 @@ fun DashboardScreen(
     topUpFund?.let { fund ->
         SinkingFundTopUpSheet(
             fund = fund,
-            isPrivacyMode = state.isPrivacyMode,
             onDismiss = { topUpFund = null },
             onConfirm = { newSavedAmount, onComplete ->
                 viewModel.updateSinkingFund(
@@ -1057,6 +1016,40 @@ fun DashboardScreen(
                 ) { ok ->
                     if (ok) quickAddType = null
                 }
+            },
+            onSaveAnother = { walletId, categoryId, paymentMethodId, amount, description, expenseDate, installmentMonths, expenseClass, variableBillId, useEmergencyFund, sinkingFundId ->
+                viewModel.quickAddExpense(
+                    walletId = walletId,
+                    categoryId = categoryId,
+                    paymentMethodId = paymentMethodId,
+                    amount = amount,
+                    description = description,
+                    expenseDate = expenseDate,
+                    installmentMonths = installmentMonths,
+                    expenseClass = expenseClass,
+                    variableBillId = variableBillId,
+                    useEmergencyFund = useEmergencyFund,
+                    sinkingFundId = sinkingFundId
+                )
+            },
+            onSaveGroupSplit = { walletId, categoryId, paymentMethodId, amount, description, expenseDate, expenseClass, variableBillId, useEmergencyFund, sinkingFundId, splitDrafts, keepOpen ->
+                viewModel.createExpenseWithGroupSplit(
+                    walletId = walletId,
+                    categoryId = categoryId,
+                    paymentMethodId = paymentMethodId,
+                    amount = amount,
+                    description = description,
+                    expenseDate = expenseDate,
+                    expenseClass = expenseClass,
+                    variableBillId = variableBillId,
+                    useEmergencyFund = useEmergencyFund,
+                    sinkingFundId = sinkingFundId,
+                    splitDrafts = splitDrafts
+                ) { result ->
+                    if (result.expenseSaved && !keepOpen) {
+                        quickAddType = null
+                    }
+                }
             }
         )
     }
@@ -1101,6 +1094,17 @@ fun DashboardScreen(
                         if (ok) quickAddType = null
                     }
                 }
+            },
+            onSaveAnother = { walletId, amount, description, incomeDate, budgetAllocation, sinkingFundId, allocationSplits ->
+                viewModel.quickAddIncome(
+                    walletId = walletId,
+                    amount = amount,
+                    description = description,
+                    incomeDate = incomeDate,
+                    budgetAllocation = budgetAllocation,
+                    sinkingFundId = sinkingFundId,
+                    allocationSplits = allocationSplits
+                )
             }
         )
     }
@@ -1112,7 +1116,6 @@ fun DashboardScreen(
             statementsByCard = state.creditCardStatements,
             initialCardId = selectedStatementCardId,
             categories = state.categories,
-            isPrivacyMode = state.isPrivacyMode,
             onSaveDueOverride = { card, key, dueYmd, paid, estimated, onComplete ->
                 viewModel.saveStatementDueOverride(
                     card = card,
@@ -1164,7 +1167,6 @@ fun DashboardScreen(
         MonthCloseoutSheet(
             summary = closeoutSummary,
             sinkingFunds = state.sinkingFunds,
-            isPrivacyMode = state.isPrivacyMode,
             onToggleVariableBillSettled = { ruleId, nextSettled ->
                 viewModel.toggleVariableBillSettled(ruleId, nextSettled)
             },
@@ -1194,7 +1196,6 @@ fun DashboardScreen(
         BudgetForecastSheet(
             planYear = budgetPlan.year,
             planMonth = budgetPlan.month,
-            isPrivacyMode = state.isPrivacyMode,
             onComputeForecast = { startY, startM, count ->
                 viewModel.computeForecast(startY, startM, count)
             },
@@ -3387,44 +3388,6 @@ private fun FlexibleMonthlyCard(
 }
 
 @Composable
-private fun PrivacyTogglePill(
-    isPrivacyMode: Boolean,
-    onToggle: () -> Unit
-) {
-    Surface(
-        modifier = Modifier
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(999.dp))
-            .clickable(role = Role.Switch, onClick = onToggle),
-        shape = RoundedCornerShape(999.dp),
-        color = if (isPrivacyMode) ObsidianColors.JadeElevated else ObsidianColors.EmeraldPrimary.copy(alpha = 0.16f),
-        border = BorderStroke(
-            1.dp,
-            if (isPrivacyMode) ObsidianColors.HairlineHover else ObsidianColors.EmeraldPrimary.copy(alpha = 0.4f)
-        )
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Icon(
-                imageVector = if (isPrivacyMode) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                contentDescription = if (isPrivacyMode) "Show balances" else "Hide balances",
-                tint = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.EmeraldPrimary,
-                modifier = Modifier.size(16.dp)
-            )
-            Text(
-                text = if (isPrivacyMode) "Private" else "Visible",
-                style = MaterialTheme.typography.labelLarge,
-                color = if (isPrivacyMode) ObsidianColors.TextPrimary else ObsidianColors.EmeraldPrimary,
-                maxLines = 1
-            )
-        }
-    }
-}
-
-@Composable
 private fun CategoryExclusionTrigger(
     excludedCount: Int,
     onClick: () -> Unit
@@ -3879,75 +3842,6 @@ private fun ExtraWindfallIncomeCard(
                             }
                         }
                     }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun OfflineQueueBanner(
-    pendingCount: Int,
-    onSyncNow: () -> Unit
-) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = ObsidianColors.JadeElevated,
-        border = BorderStroke(1.dp, ObsidianColors.Warning.copy(alpha = 0.5f))
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.CloudOff,
-                    contentDescription = null,
-                    tint = ObsidianColors.Warning,
-                    modifier = Modifier.size(18.dp)
-                )
-                Text(
-                    text = "$pendingCount offline ${if (pendingCount == 1) "log" else "logs"} waiting to sync",
-                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = ObsidianColors.TextPrimary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Spacer(modifier = Modifier.width(8.dp))
-            Surface(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .clickable(role = Role.Button, onClick = onSyncNow),
-                shape = RoundedCornerShape(999.dp),
-                color = ObsidianColors.EmeraldPrimary,
-                border = BorderStroke(1.dp, ObsidianColors.EmeraldBright)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Sync,
-                        contentDescription = null,
-                        tint = ObsidianColors.TextOnAccent,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = "Sync Now",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = ObsidianColors.TextOnAccent,
-                        maxLines = 1
-                    )
                 }
             }
         }

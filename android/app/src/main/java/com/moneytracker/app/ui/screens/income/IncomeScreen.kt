@@ -1,6 +1,7 @@
 package com.moneytracker.app.ui.screens.income
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.RestartAlt
@@ -43,8 +45,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -54,6 +59,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -88,23 +95,31 @@ private fun TransactionSortOrder.incomeMenuLabel(): String = when (this) {
     TransactionSortOrder.AMOUNT_ASC -> "Amount (Lowest First)"
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun IncomeScreen(
     viewModel: IncomeViewModel,
-    onSnackbar: (String) -> Unit
+    onSnackbar: (String) -> Unit,
+    onUndoSnackbar: (message: String, actionLabel: String, onAction: () -> Unit) -> Unit = { msg, _, _ -> onSnackbar(msg) }
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val haptics = LocalHapticFeedback.current
+    val groupedIncome = remember(uiState.filteredIncome) {
+        uiState.filteredIncome.groupBy { it.incomeDate.take(10) }
+    }
 
     var isFormOpen by remember { mutableStateOf(false) }
     var editingIncome by remember { mutableStateOf<Income?>(null) }
+    var isDuplicating by remember { mutableStateOf(false) }
     var pendingDeleteIncome by remember { mutableStateOf<Income?>(null) }
     var showSortMenu by remember { mutableStateOf(false) }
 
     LaunchedEffect(uiState.message, uiState.error) {
         val msg = uiState.error ?: uiState.message
         if (msg != null) {
-            onSnackbar(msg)
+            if (!(uiState.error == null && msg == "Income deleted")) {
+                onSnackbar(msg)
+            }
             viewModel.clearMessage()
         }
     }
@@ -348,16 +363,110 @@ fun IncomeScreen(
                     )
                 }
             } else {
-                items(uiState.filteredIncome, key = { it.id }) { inc ->
-                    IncomeLedgerCard(
-                        income = inc,
-                        sinkingFunds = uiState.sinkingFunds,
-                        onEdit = {
-                            editingIncome = inc
-                            isFormOpen = true
-                        },
-                        onDelete = { pendingDeleteIncome = inc }
-                    )
+                groupedIncome.forEach { (dateKey, dateItems) ->
+                    stickyHeader(key = "hdr-$dateKey") {
+                        Surface(
+                            color = ObsidianColors.ObsidianCanvas.copy(alpha = 0.96f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 6.dp, horizontal = 2.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = FinanceMath.formatDateDisplay(dateKey, "EEE, MMM dd, yyyy").ifBlank { dateKey },
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = ObsidianColors.TextSecondary
+                                )
+                                Text(
+                                    text = "+${FinanceMath.formatPhpCurrency(dateItems.sumOf { it.amount })}",
+                                    style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                                    color = ObsidianColors.EmeraldPrimary
+                                )
+                            }
+                        }
+                    }
+
+                    items(dateItems, key = { it.id }) { inc ->
+                        val dismissState = rememberSwipeToDismissBoxState(
+                            confirmValueChange = { value ->
+                                when (value) {
+                                    SwipeToDismissBoxValue.StartToEnd -> {
+                                        editingIncome = inc
+                                        isDuplicating = false
+                                        isFormOpen = true
+                                        false
+                                    }
+                                    SwipeToDismissBoxValue.EndToStart -> {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        viewModel.deleteIncome(inc.id)
+                                        val label = inc.description?.takeIf { it.isNotBlank() } ?: "Income"
+                                        onUndoSnackbar("Deleted \"$label\"", "Undo") {
+                                            viewModel.restoreIncome(inc)
+                                        }
+                                        true
+                                    }
+                                    else -> false
+                                }
+                            }
+                        )
+                        SwipeToDismissBox(
+                            state = dismissState,
+                            backgroundContent = {
+                                val direction = dismissState.dismissDirection
+                                val bgColor = when (direction) {
+                                    SwipeToDismissBoxValue.StartToEnd -> ObsidianColors.EmeraldPrimary.copy(alpha = 0.2f)
+                                    SwipeToDismissBoxValue.EndToStart -> ObsidianColors.Danger.copy(alpha = 0.2f)
+                                    else -> ObsidianColors.ObsidianCanvas
+                                }
+                                val align = when (direction) {
+                                    SwipeToDismissBoxValue.StartToEnd -> Alignment.CenterStart
+                                    else -> Alignment.CenterEnd
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(bgColor)
+                                        .padding(horizontal = 20.dp),
+                                    contentAlignment = align
+                                ) {
+                                    if (direction == SwipeToDismissBoxValue.StartToEnd) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Edit,
+                                            contentDescription = "Edit",
+                                            tint = ObsidianColors.EmeraldBright
+                                        )
+                                    } else if (direction == SwipeToDismissBoxValue.EndToStart) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DeleteOutline,
+                                            contentDescription = "Delete",
+                                            tint = ObsidianColors.Danger
+                                        )
+                                    }
+                                }
+                            }
+                        ) {
+                            IncomeLedgerCard(
+                                income = inc,
+                                sinkingFunds = uiState.sinkingFunds,
+                                onDuplicate = {
+                                    editingIncome = inc
+                                    isDuplicating = true
+                                    isFormOpen = true
+                                },
+                                onEdit = {
+                                    editingIncome = inc
+                                    isDuplicating = false
+                                    isFormOpen = true
+                                },
+                                onDelete = { pendingDeleteIncome = inc }
+                            )
+                        }
+                    }
                 }
 
                 item(key = "footer_total") {
@@ -396,6 +505,7 @@ fun IncomeScreen(
         FloatingActionButton(
             onClick = {
                 editingIncome = null
+                isDuplicating = false
                 isFormOpen = true
             },
             containerColor = ObsidianColors.EmeraldPrimary,
@@ -416,10 +526,14 @@ fun IncomeScreen(
         val label = target.description?.takeIf { it.isNotBlank() } ?: "Income"
         ConfirmDeleteDialog(
             title = "Delete Income Record",
-            message = "Remove \"$label\" (${FinanceMath.formatPhpCurrency(target.amount)})? This action cannot be undone.",
+            message = "Remove \"$label\" (${FinanceMath.formatPhpCurrency(target.amount)})?",
             onConfirm = {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 viewModel.deleteIncome(target.id)
                 pendingDeleteIncome = null
+                onUndoSnackbar("Deleted \"$label\"", "Undo") {
+                    viewModel.restoreIncome(target)
+                }
             },
             onDismiss = { pendingDeleteIncome = null }
         )
@@ -428,14 +542,16 @@ fun IncomeScreen(
     if (isFormOpen) {
         IncomeFormSheet(
             editingIncome = editingIncome,
+            isDuplicate = isDuplicating,
             wallets = uiState.wallets,
             sinkingFunds = uiState.sinkingFunds,
             onDismiss = {
                 isFormOpen = false
                 editingIncome = null
+                isDuplicating = false
             },
             onSave = { walletId, amount, description, incomeDate, budgetAllocation, sinkingFundId, allocationSplits ->
-                val currentEditing = editingIncome
+                val currentEditing = if (isDuplicating) null else editingIncome
                 if (currentEditing != null) {
                     viewModel.updateIncome(
                         id = currentEditing.id,
@@ -451,6 +567,7 @@ fun IncomeScreen(
                         if (success) {
                             isFormOpen = false
                             editingIncome = null
+                            isDuplicating = false
                         }
                     }
                 } else {
@@ -466,9 +583,21 @@ fun IncomeScreen(
                         if (success) {
                             isFormOpen = false
                             editingIncome = null
+                            isDuplicating = false
                         }
                     }
                 }
+            },
+            onSaveAnother = { walletId, amount, description, incomeDate, budgetAllocation, sinkingFundId, allocationSplits ->
+                viewModel.addIncome(
+                    walletId = walletId,
+                    amount = amount,
+                    description = description,
+                    incomeDate = incomeDate,
+                    budgetAllocation = budgetAllocation,
+                    sinkingFundId = sinkingFundId,
+                    allocationSplits = allocationSplits
+                )
             }
         )
     }
@@ -479,6 +608,7 @@ fun IncomeScreen(
 private fun IncomeLedgerCard(
     income: Income,
     sinkingFunds: List<SinkingFund>,
+    onDuplicate: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -593,6 +723,18 @@ private fun IncomeLedgerCard(
             horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            IconButton(
+                onClick = onDuplicate,
+                modifier = Modifier.size(48.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ContentCopy,
+                    contentDescription = "Duplicate income",
+                    tint = ObsidianColors.TextSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(4.dp))
             IconButton(
                 onClick = onEdit,
                 modifier = Modifier.size(48.dp)

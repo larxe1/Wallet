@@ -1,19 +1,22 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Plus,
   X,
+  Pencil,
   Trash2,
   Repeat,
   TrendingUp,
-  Receipt,
   CalendarDays,
   CalendarCheck2,
   Check,
+  AlertCircle,
+  RefreshCw,
 } from 'lucide-react';
 import { format, addMonths } from 'date-fns';
 import { useExpenses } from '../hooks/useExpenses';
 import { useIncome } from '../hooks/useIncome';
+import { useDebts } from '../hooks/useDebts';
 import { useWallets } from '../hooks/useWallets';
 import { useCategories } from '../hooks/useCategories';
 import { usePaymentMethods } from '../hooks/usePaymentMethods';
@@ -57,6 +60,8 @@ const Calendar = () => {
 
   const [showExpenseForm, setShowExpenseForm] = useState(false);
   const [showIncomeForm, setShowIncomeForm] = useState(false);
+  const [editingExpense, setEditingExpense] = useState(null);
+  const [editingIncome, setEditingIncome] = useState(null);
   const [markingTarget, setMarkingTarget] = useState(null);
   const [confirmFlexId, setConfirmFlexId] = useState(null);
   const [flexAmount, setFlexAmount] = useState('');
@@ -64,16 +69,26 @@ const Calendar = () => {
 
   const {
     expenses,
+    loading: expensesLoading,
+    error: expensesError,
     fetchExpenses,
     fetchAllExpenses,
     addExpense,
     addMultipleExpenses,
+    updateExpense,
     deleteExpense,
   } = useExpenses(selectedMonth, selectedYear);
-  const { income, fetchIncome, fetchAllIncome, addIncome, deleteIncome } = useIncome(
-    selectedMonth,
-    selectedYear,
-  );
+  const {
+    income,
+    loading: incomeLoading,
+    error: incomeError,
+    fetchIncome,
+    fetchAllIncome,
+    addIncome,
+    updateIncome,
+    deleteIncome,
+  } = useIncome(selectedMonth, selectedYear);
+  const { createDebtsBatch } = useDebts();
   const { recurring, updateRecurring, markRecurringPaid } = useRecurring();
   const { wallets } = useWallets();
   const { budgetSettings, sinkingFunds } = useBudgetPlan(selectedMonth, selectedYear);
@@ -85,6 +100,14 @@ const Calendar = () => {
   const [suppressionIncome, setSuppressionIncome] = useState(null);
 
   const utilitiesBudgetActive = Number(budgetSettings?.utilities_budget) > 0;
+  const pageError = expensesError || incomeError;
+  const isInitialLoading = (expensesLoading || incomeLoading) && expenses.length === 0 && income.length === 0;
+
+  const refreshSuppression = useCallback(async () => {
+    const [expRes, incRes] = await Promise.all([fetchAllExpenses(), fetchAllIncome()]);
+    if (Array.isArray(expRes?.data)) setSuppressionExpenses(expRes.data);
+    if (Array.isArray(incRes?.data)) setSuppressionIncome(incRes.data);
+  }, [fetchAllExpenses, fetchAllIncome]);
 
   useEffect(() => {
     let active = true;
@@ -96,7 +119,23 @@ const Calendar = () => {
     return () => {
       active = false;
     };
-  }, [fetchAllExpenses, fetchAllIncome, expenses, income]);
+  }, [fetchAllExpenses, fetchAllIncome]);
+
+  useEffect(() => {
+    const handleRefresh = () => {
+      refreshSuppression();
+    };
+    window.addEventListener('moneytracker:refresh-data', handleRefresh);
+    return () => window.removeEventListener('moneytracker:refresh-data', handleRefresh);
+  }, [refreshSuppression]);
+
+  const handleJumpToday = () => {
+    const now = new Date();
+    const clamped = clampToLedgerStart(now.getMonth(), now.getFullYear());
+    setSelectedMonth(clamped.month);
+    setSelectedYear(clamped.year);
+    setSelectedDate(todayLocalYmd(now));
+  };
 
   useEffect(() => {
     const handleKeyDown = (e) => {
@@ -190,6 +229,7 @@ const Calendar = () => {
       showToast(`Failed to delete income: ${res.error}`, 'error');
     } else {
       showToast('Income deleted', 'success');
+      refreshSuppression();
     }
   };
 
@@ -209,6 +249,7 @@ const Calendar = () => {
       showToast(`Failed to delete expense: ${res.error}`, 'error');
     } else {
       showToast('Expense deleted', 'success');
+      refreshSuppression();
     }
   };
 
@@ -256,6 +297,7 @@ const Calendar = () => {
         await updateRecurring(rule.id, { last_posted_date: targetDate });
       }
       showToast('Income logged', 'success');
+      refreshSuppression();
     } else {
       const res = await addExpense({
         amount: amt,
@@ -277,6 +319,7 @@ const Calendar = () => {
         await updateRecurring(rule.id, { last_posted_date: targetDate });
       }
       showToast('Expense logged', 'success');
+      refreshSuppression();
     }
     setConfirmFlexId(null);
     setFlexAmount('');
@@ -298,11 +341,24 @@ const Calendar = () => {
             }}
           />
 
+          <button
+            type="button"
+            className="cal-today-btn"
+            onClick={handleJumpToday}
+            title="Jump to today"
+          >
+            <CalendarDays size={14} aria-hidden="true" />
+            <span>Today</span>
+          </button>
+
           <div className="calendar-page-actions">
             <button
               type="button"
               className="cal-action-btn cal-action-btn--expense"
-              onClick={() => setShowExpenseForm(true)}
+              onClick={() => {
+                setEditingExpense(null);
+                setShowExpenseForm(true);
+              }}
             >
               <Plus size={15} strokeWidth={2.4} aria-hidden="true" />
               <span>Expense</span>
@@ -310,7 +366,10 @@ const Calendar = () => {
             <button
               type="button"
               className="cal-action-btn cal-action-btn--income"
-              onClick={() => setShowIncomeForm(true)}
+              onClick={() => {
+                setEditingIncome(null);
+                setShowIncomeForm(true);
+              }}
             >
               <Plus size={15} strokeWidth={2.4} aria-hidden="true" />
               <span>Income</span>
@@ -318,6 +377,30 @@ const Calendar = () => {
           </div>
         </div>
       </header>
+
+      {pageError && (
+        <div className="cal-error-banner" role="alert">
+          <div className="cal-error-copy">
+            <AlertCircle size={18} aria-hidden="true" />
+            <div>
+              <strong>Unable to load calendar transactions</strong>
+              <span>{pageError}</span>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="cal-retry-btn"
+            onClick={() => {
+              fetchExpenses({ month: selectedMonth + 1, year: selectedYear });
+              fetchIncome({ month: selectedMonth + 1, year: selectedYear });
+              refreshSuppression();
+            }}
+          >
+            <RefreshCw size={14} aria-hidden="true" />
+            <span>Retry</span>
+          </button>
+        </div>
+      )}
 
       {flexibleItems.length > 0 && (
         <section className="cal-flexible-strip" aria-label="Anytime this month checklist">
@@ -411,14 +494,25 @@ const Calendar = () => {
 
       <div className="calendar-page-layout">
         <div className="calendar-page-main">
-          <CalendarView
-            month={selectedMonth + 1}
-            year={selectedYear}
-            expenses={allExpenses}
-            income={allIncome}
-            onDayClick={(dateStr) => setSelectedDate(dateStr)}
-            selectedDate={selectedDate}
-          />
+          {isInitialLoading ? (
+            <div className="cal-skeleton-shell" aria-busy="true" aria-label="Loading calendar">
+              <div className="cal-skeleton-header skeleton" />
+              <div className="cal-skeleton-grid">
+                {Array.from({ length: 35 }).map((_, i) => (
+                  <div key={i} className="cal-skeleton-cell skeleton" />
+                ))}
+              </div>
+            </div>
+          ) : (
+            <CalendarView
+              month={selectedMonth + 1}
+              year={selectedYear}
+              expenses={allExpenses}
+              income={allIncome}
+              onDayClick={(dateStr) => setSelectedDate(dateStr)}
+              selectedDate={selectedDate}
+            />
+          )}
         </div>
 
         <AnimatePresence>
@@ -469,7 +563,10 @@ const Calendar = () => {
                 <button
                   type="button"
                   className="cal-drawer-quick-btn cal-drawer-quick-btn--expense"
-                  onClick={() => setShowExpenseForm(true)}
+                  onClick={() => {
+                    setEditingExpense(null);
+                    setShowExpenseForm(true);
+                  }}
                 >
                   <Plus size={14} aria-hidden="true" />
                   <span>Add Expense</span>
@@ -477,7 +574,10 @@ const Calendar = () => {
                 <button
                   type="button"
                   className="cal-drawer-quick-btn cal-drawer-quick-btn--income"
-                  onClick={() => setShowIncomeForm(true)}
+                  onClick={() => {
+                    setEditingIncome(null);
+                    setShowIncomeForm(true);
+                  }}
                 >
                   <Plus size={14} aria-hidden="true" />
                   <span>Add Income</span>
@@ -540,15 +640,29 @@ const Calendar = () => {
                               ) : null;
                             })()
                           ) : (
-                            <button
-                              type="button"
-                              className="cal-tx-delete"
-                              onClick={() => handleDeleteIncome(inc)}
-                              aria-label={`Delete ${inc.description || 'income'}`}
-                              title="Delete income"
-                            >
-                              <Trash2 size={14} />
-                            </button>
+                            <div className="cal-tx-actions">
+                              <button
+                                type="button"
+                                className="cal-tx-edit"
+                                onClick={() => {
+                                  setEditingIncome(inc);
+                                  setShowIncomeForm(true);
+                                }}
+                                aria-label={`Edit ${inc.description || 'income'}`}
+                                title="Edit income"
+                              >
+                                <Pencil size={13} />
+                              </button>
+                              <button
+                                type="button"
+                                className="cal-tx-delete"
+                                onClick={() => handleDeleteIncome(inc)}
+                                aria-label={`Delete ${inc.description || 'income'}`}
+                                title="Delete income"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </div>
                           )}
                         </div>
                       </div>
@@ -670,17 +784,33 @@ const Calendar = () => {
                                 ) : null;
                               })()
                             ) : (
-                              <button
-                                type="button"
-                                className="cal-tx-delete"
-                                onClick={() => handleDeleteExpense(exp)}
-                                aria-label={`Delete ${
-                                  exp.description || exp.categories?.name || 'expense'
-                                }`}
-                                title="Delete expense"
-                              >
-                                <Trash2 size={14} />
-                              </button>
+                              <div className="cal-tx-actions">
+                                <button
+                                  type="button"
+                                  className="cal-tx-edit"
+                                  onClick={() => {
+                                    setEditingExpense(exp);
+                                    setShowExpenseForm(true);
+                                  }}
+                                  aria-label={`Edit ${
+                                    exp.description || exp.categories?.name || 'expense'
+                                  }`}
+                                  title="Edit expense"
+                                >
+                                  <Pencil size={13} />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="cal-tx-delete"
+                                  onClick={() => handleDeleteExpense(exp)}
+                                  aria-label={`Delete ${
+                                    exp.description || exp.categories?.name || 'expense'
+                                  }`}
+                                  title="Delete expense"
+                                >
+                                  <Trash2 size={14} />
+                                </button>
+                              </div>
                             )}
                           </div>
                         </div>
@@ -696,20 +826,38 @@ const Calendar = () => {
 
       <ExpenseForm
         isOpen={showExpenseForm}
+        expense={editingExpense}
         defaultDate={selectedDate || undefined}
-        onClose={() => setShowExpenseForm(false)}
-        onSave={async (data) => {
-          if (data.is_installment && data.installment_months > 1) {
-            const { is_installment, installment_months, ...expenseData } = data;
-            const startDate = parseLocalDate(expenseData.expense_date);
+        onClose={() => {
+          setShowExpenseForm(false);
+          setEditingExpense(null);
+        }}
+        onSave={async (data, options = {}) => {
+          const {
+            _groupSplitDebts,
+            is_installment,
+            installment_months,
+            ...cleanExpense
+          } = data || {};
+          const isEditingExisting = Boolean(editingExpense?.id);
+
+          if (isEditingExisting) {
+            const res = await updateExpense(editingExpense.id, cleanExpense);
+            if (res?.error) {
+              showToast(`Failed to update expense: ${res.error}`, 'error');
+              return;
+            }
+            showToast('Expense updated', 'success');
+          } else if (is_installment && installment_months > 1) {
+            const startDate = parseLocalDate(cleanExpense.expense_date);
             const groupId = crypto.randomUUID();
-            const baseDesc = (expenseData.description || '').trim() || 'Installment';
+            const baseDesc = (cleanExpense.description || '').trim() || 'Installment';
             const expensesToCreate = [];
 
             for (let i = 0; i < installment_months; i++) {
               const installmentDate = format(addMonths(startDate, i), 'yyyy-MM-dd');
               expensesToCreate.push({
-                ...expenseData,
+                ...cleanExpense,
                 description: `${baseDesc} (${i + 1}/${installment_months})`,
                 expense_date: installmentDate,
                 installment_group_id: groupId,
@@ -723,20 +871,41 @@ const Calendar = () => {
               showToast(`Failed to add installments: ${res.error}`, 'error');
               return;
             }
-            if (expenseData.description && expenseData.category_id) {
-              recordKeywordUsage(expenseData.description, expenseData.category_id);
+            if (cleanExpense.description && cleanExpense.category_id) {
+              recordKeywordUsage(cleanExpense.description, cleanExpense.category_id);
             }
             showToast(`Added ${installment_months} monthly installments`, 'success');
           } else {
-            const { is_installment, installment_months, ...expenseData } = data;
-            const res = await addExpense(expenseData);
+            const res = await addExpense(cleanExpense);
             if (res?.error) {
               showToast(`Failed to add expense: ${res.error}`, 'error');
               return;
             }
-            showToast('Expense added', 'success');
+            if (Array.isArray(_groupSplitDebts) && _groupSplitDebts.length > 0) {
+              const debtRes = await createDebtsBatch(_groupSplitDebts);
+              const createdCount = debtRes?.created?.length || 0;
+              const failedList = debtRes?.failed || [];
+              if (failedList.length > 0) {
+                const names = failedList.map((f) => f.borrower_name).join(', ');
+                showToast(
+                  `Expense saved, but ${failedList.length} split debt(s) failed: ${names}`,
+                  'warning',
+                );
+              } else {
+                showToast(
+                  `Expense saved + ${createdCount} split debt(s) created`,
+                  'success',
+                );
+              }
+            } else {
+              showToast('Expense added', 'success');
+            }
           }
-          setShowExpenseForm(false);
+          refreshSuppression();
+          if (!options?.keepOpen) {
+            setShowExpenseForm(false);
+            setEditingExpense(null);
+          }
         }}
         wallets={wallets}
         categories={categories}
@@ -751,16 +920,34 @@ const Calendar = () => {
 
       <IncomeForm
         isOpen={showIncomeForm}
+        income={editingIncome}
         defaultDate={selectedDate || undefined}
-        onClose={() => setShowIncomeForm(false)}
-        onSave={async (data) => {
-          const res = await addIncome(data);
-          if (res?.error) {
-            showToast(`Failed to add income: ${res.error}`, 'error');
-            return;
-          }
-          showToast('Income added', 'success');
+        onClose={() => {
           setShowIncomeForm(false);
+          setEditingIncome(null);
+        }}
+        onSave={async (data, options = {}) => {
+          const isEditingExisting = Boolean(editingIncome?.id);
+          if (isEditingExisting) {
+            const res = await updateIncome(editingIncome.id, data);
+            if (res?.error) {
+              showToast(`Failed to update income: ${res.error}`, 'error');
+              return;
+            }
+            showToast('Income updated', 'success');
+          } else {
+            const res = await addIncome(data);
+            if (res?.error) {
+              showToast(`Failed to add income: ${res.error}`, 'error');
+              return;
+            }
+            showToast('Income added', 'success');
+          }
+          refreshSuppression();
+          if (!options?.keepOpen) {
+            setShowIncomeForm(false);
+            setEditingIncome(null);
+          }
         }}
         wallets={wallets}
         sinkingFunds={sinkingFunds}
@@ -784,6 +971,7 @@ const Calendar = () => {
             isInc
               ? fetchIncome({ month: selectedMonth + 1, year: selectedYear })
               : fetchExpenses({ month: selectedMonth + 1, year: selectedYear }),
+            refreshSuppression(),
           ]);
           showToast(
             isInc ? 'Recurring income recorded' : 'Recurring bill marked paid',

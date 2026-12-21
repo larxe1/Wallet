@@ -81,9 +81,9 @@ export const useBudgetPlan = (month, year) => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
-  const refreshBudgetPlan = useCallback(async () => {
+  const refreshBudgetPlan = useCallback(async ({ silent = false } = {}) => {
     if (!user) return;
-    setLoading(true);
+    if (!silent) setLoading(true);
     setError(null);
     let missingSchema = false;
 
@@ -175,13 +175,22 @@ export const useBudgetPlan = (month, year) => {
         setError(err.message);
       }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
-  }, [user, targetYear, targetMonth1Based]);
+  }, [user]);
 
   useEffect(() => {
     refreshBudgetPlan();
   }, [refreshBudgetPlan]);
+
+  useEffect(() => {
+    if (!user) return undefined;
+    const handleRefresh = () => {
+      refreshBudgetPlan({ silent: true });
+    };
+    window.addEventListener('moneytracker:refresh-data', handleRefresh);
+    return () => window.removeEventListener('moneytracker:refresh-data', handleRefresh);
+  }, [user, refreshBudgetPlan]);
 
   const saveBudgetSettings = async (updates) => {
     if (!user) return { data: null, error: 'Not signed in' };

@@ -304,8 +304,13 @@ const GlobalSearchModalContent = ({
       onClose();
       onNavigate?.(target);
     } else {
+      const incomeQ = encodeURIComponent(row.raw?.description || '');
+      const target =
+        Number.isInteger(yearNum) && Number.isInteger(month0)
+          ? `/income?month=${month0}&year=${yearNum}&q=${incomeQ}`
+          : `/income?q=${incomeQ}`;
       onClose();
-      onNavigate?.(`/income?q=${encodeURIComponent(row.raw?.description || '')}`);
+      onNavigate?.(target);
     }
   };
 

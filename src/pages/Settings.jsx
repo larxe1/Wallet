@@ -18,8 +18,12 @@ import {
   FileJson,
   CheckCircle2,
   AlertTriangle,
+  Bell,
+  BellOff,
   X,
 } from 'lucide-react';
+import { supabase } from '../lib/supabase';
+import { useAuth } from '../context/AuthContext';
 import { useCategories } from '../hooks/useCategories';
 import { usePaymentMethods } from '../hooks/usePaymentMethods';
 import { useWallets } from '../hooks/useWallets';
@@ -35,6 +39,7 @@ import {
   computeInstallmentPlans,
   computeMonthCloseoutSummary,
   computeUpcomingBillReminders,
+  isSchemaMissingError,
   listCreditCardStatements,
   todayLocalYmd,
 } from '../utils/budgetMath';
@@ -94,7 +99,10 @@ const DEFAULT_CATEGORIES = [
   { name: 'Clothing', icon: 'clothing', sort_order: 12 }
 ];
 
+const WEB_NOTIF_STORAGE_KEY = 'mt_web_bill_notifications';
+
 const Settings = () => {
+  const { user } = useAuth();
   const {
     categories,
     addCategory,
@@ -162,6 +170,21 @@ const Settings = () => {
     exportYear,
   );
   const [savingAutoSort, setSavingAutoSort] = useState(false);
+
+  // Web Bill Reminder Notifications state
+  const notificationsSupported =
+    typeof window !== 'undefined' && typeof window.Notification !== 'undefined';
+  const [notifPermission, setNotifPermission] = useState(() =>
+    notificationsSupported ? window.Notification.permission : 'unsupported',
+  );
+  const [webBillNotifsEnabled, setWebBillNotifsEnabled] = useState(() => {
+    try {
+      return window.localStorage.getItem(WEB_NOTIF_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [togglingNotifs, setTogglingNotifs] = useState(false);
 
   useEffect(() => {
     fetchDashboardData(exportMonth, exportYear, 'monthly');
@@ -537,6 +560,24 @@ const Settings = () => {
         showToast(expRes?.error || incRes?.error || 'Failed to fetch full ledger data.', 'error');
         return;
       }
+
+      let categoryKeywordStats = [];
+      if (user?.id) {
+        try {
+          const statsRes = await supabase
+            .from('category_keyword_stats')
+            .select('*')
+            .eq('user_id', user.id);
+          if (!statsRes.error && Array.isArray(statsRes.data)) {
+            categoryKeywordStats = statsRes.data;
+          } else if (statsRes.error && !isSchemaMissingError(statsRes.error)) {
+            categoryKeywordStats = [];
+          }
+        } catch {
+          categoryKeywordStats = [];
+        }
+      }
+
       const jsonStr = buildFullBackupJson({
         exportedAt: new Date().toISOString(),
         appVersion: versionInfo.version,
@@ -552,6 +593,7 @@ const Settings = () => {
         bucketTransfers,
         debts,
         debtPayments: Object.values(paymentsByDebt || {}).flat(),
+        categoryKeywordStats,
       });
       const today = todayLocalYmd();
       downloadTextFile(
@@ -708,6 +750,70 @@ const Settings = () => {
       setSavingAutoSort(false);
     }
   };
+
+  const handleToggleWebBillNotifs = async () => {
+    if (togglingNotifs) return;
+    const next = !webBillNotifsEnabled;
+
+    if (!next) {
+      setWebBillNotifsEnabled(false);
+      try {
+        window.localStorage.setItem(WEB_NOTIF_STORAGE_KEY, 'false');
+      } catch {
+        // Ignore storage errors
+      }
+      showToast('Web bill reminder notifications turned off', 'info');
+      return;
+    }
+
+    if (!notificationsSupported) {
+      showToast('This browser does not support desktop notifications.', 'warning');
+      return;
+    }
+
+    setTogglingNotifs(true);
+    try {
+      let currentPerm = window.Notification.permission;
+      if (currentPerm === 'default' && typeof window.Notification.requestPermission === 'function') {
+        currentPerm = await window.Notification.requestPermission();
+      }
+      setNotifPermission(currentPerm);
+
+      if (currentPerm === 'granted') {
+        setWebBillNotifsEnabled(true);
+        try {
+          window.localStorage.setItem(WEB_NOTIF_STORAGE_KEY, 'true');
+        } catch {
+          // Ignore storage errors
+        }
+        showToast('Web bill reminder notifications enabled', 'success');
+      } else if (currentPerm === 'denied') {
+        setWebBillNotifsEnabled(false);
+        try {
+          window.localStorage.setItem(WEB_NOTIF_STORAGE_KEY, 'false');
+        } catch {
+          // Ignore storage errors
+        }
+        showToast(
+          'Notifications are blocked in your browser settings. Allow notifications for this site to enable alerts.',
+          'warning',
+        );
+      } else {
+        setWebBillNotifsEnabled(false);
+        showToast('Notification permission was not granted.', 'info');
+      }
+    } finally {
+      setTogglingNotifs(false);
+    }
+  };
+
+  const webNotifStatusText = !notificationsSupported
+    ? 'Not supported in this browser. Upcoming alerts still appear in the topbar bell.'
+    : notifPermission === 'denied'
+      ? 'Blocked by your browser settings. Re-enable notifications for this site to receive alerts.'
+      : webBillNotifsEnabled && notifPermission === 'granted'
+        ? 'Active. You will get up to one browser notification per due bill or debt each day.'
+        : 'Off. Turn on to allow browser alerts when upcoming bills, credit card statements, or debts are due.';
 
   return (
     <div className="settings-page">
@@ -1119,6 +1225,84 @@ const Settings = () => {
                   {cat.is_default && <span className="set-cat-default-tag">Default</span>}
                 </motion.div>
               ))}
+            </div>
+          </div>
+        </section>
+
+        {/* Web Bill Reminder Notifications Section */}
+        <section
+          className="set-section set-section--full"
+          aria-labelledby="settings-web-notif-heading"
+        >
+          <div className="set-section-head">
+            <div className="set-section-title">
+              <span className="set-section-icon set-section-icon--emerald" aria-hidden="true">
+                {webBillNotifsEnabled && notifPermission === 'granted' ? (
+                  <Bell size={17} />
+                ) : (
+                  <BellOff size={17} />
+                )}
+              </span>
+              <h2 id="settings-web-notif-heading">Bill Reminder Notifications</h2>
+            </div>
+          </div>
+
+          <div className="set-card">
+            <div className="set-list-item">
+              <div className="set-pm-label-stack">
+                <label
+                  htmlFor="settings-web-bill-notif-switch"
+                  className="set-item-name"
+                  style={{ cursor: notificationsSupported ? 'pointer' : 'default' }}
+                >
+                  Web Bill Reminder Notifications
+                </label>
+                <span className="set-pm-cycle-pill">{webNotifStatusText}</span>
+              </div>
+              <button
+                id="settings-web-bill-notif-switch"
+                type="button"
+                role="switch"
+                aria-checked={Boolean(webBillNotifsEnabled && notifPermission === 'granted')}
+                disabled={!notificationsSupported || togglingNotifs}
+                onClick={handleToggleWebBillNotifs}
+                style={{
+                  width: '44px',
+                  height: '24px',
+                  padding: '3px',
+                  borderRadius: '999px',
+                  background:
+                    webBillNotifsEnabled && notifPermission === 'granted'
+                      ? 'linear-gradient(135deg, #35D49A 0%, #17A376 100%)'
+                      : 'var(--bg-surface-muted, #1D2E2A)',
+                  border:
+                    webBillNotifsEnabled && notifPermission === 'granted'
+                      ? '1px solid rgba(40, 201, 145, 0.5)'
+                      : '1px solid rgba(255, 255, 255, 0.14)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent:
+                    webBillNotifsEnabled && notifPermission === 'granted'
+                      ? 'flex-end'
+                      : 'flex-start',
+                  cursor: !notificationsSupported || togglingNotifs ? 'not-allowed' : 'pointer',
+                  flexShrink: 0,
+                  opacity: !notificationsSupported || togglingNotifs ? 0.55 : 1,
+                }}
+              >
+                <span
+                  style={{
+                    width: '16px',
+                    height: '16px',
+                    borderRadius: '50%',
+                    background:
+                      webBillNotifsEnabled && notifPermission === 'granted'
+                        ? '#03130D'
+                        : '#EEF6F1',
+                    boxShadow: '0 1px 4px rgba(0, 0, 0, 0.35)',
+                  }}
+                />
+              </button>
             </div>
           </div>
         </section>

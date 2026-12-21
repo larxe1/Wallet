@@ -2,13 +2,17 @@ package com.moneytracker.app.ui.navigation
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -18,11 +22,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.Handshake
 import androidx.compose.material.icons.rounded.ReceiptLong
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -40,22 +48,28 @@ import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -66,6 +80,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.moneytracker.app.ui.components.GlobalSearchSheet
 import com.moneytracker.app.ui.components.MoneyTrackerLogoMark
 import com.moneytracker.app.ui.screens.calendar.CalendarScreen
 import com.moneytracker.app.ui.screens.dashboard.DashboardScreen
@@ -85,7 +100,21 @@ import com.moneytracker.app.viewmodel.ExpensesViewModel
 import com.moneytracker.app.viewmodel.IncomeViewModel
 import com.moneytracker.app.viewmodel.RecurringViewModel
 import com.moneytracker.app.viewmodel.SettingsViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+
+private val EMPTY_NAV_ROUTE_FLOW: StateFlow<String?> = MutableStateFlow(null)
+
+private val VALID_NAV_ROUTES = setOf(
+    Routes.DASHBOARD,
+    Routes.EXPENSES,
+    Routes.INCOME,
+    Routes.CALENDAR,
+    Routes.RECURRING,
+    Routes.DEBTS,
+    Routes.SETTINGS
+)
 
 private object Routes {
     const val DASHBOARD = "dashboard"
@@ -112,7 +141,11 @@ private val PRIMARY_DESTINATIONS = listOf(
 )
 
 @Composable
-fun MoneyTrackerRoot(container: AppContainer) {
+fun MoneyTrackerRoot(
+    container: AppContainer,
+    pendingNavRoute: StateFlow<String?> = EMPTY_NAV_ROUTE_FLOW,
+    onRouteConsumed: () -> Unit = {}
+) {
     val authViewModel: AuthViewModel = viewModel(factory = container.viewModelFactory)
     val authState by authViewModel.uiState.collectAsStateWithLifecycle()
 
@@ -126,6 +159,8 @@ fun MoneyTrackerRoot(container: AppContainer) {
         } else {
             AuthenticatedShell(
                 container = container,
+                pendingNavRoute = pendingNavRoute,
+                onRouteConsumed = onRouteConsumed,
                 onSignOut = { authViewModel.signOut() }
             )
         }
@@ -136,22 +171,35 @@ fun MoneyTrackerRoot(container: AppContainer) {
 @Composable
 private fun AuthenticatedShell(
     container: AppContainer,
+    pendingNavRoute: StateFlow<String?>,
+    onRouteConsumed: () -> Unit,
     onSignOut: () -> Unit
 ) {
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
+    var showGlobalSearchSheet by remember { mutableStateOf(false) }
 
-    val showSnackbar: (String) -> Unit = remember(snackbarHostState, coroutineScope) {
-        { message ->
+    val showSnackbar: (String, String?, (() -> Unit)?) -> Unit = remember(snackbarHostState, coroutineScope) {
+        { message, actionLabel, onAction ->
             coroutineScope.launch {
                 snackbarHostState.currentSnackbarData?.dismiss()
-                snackbarHostState.showSnackbar(
+                val result = snackbarHostState.showSnackbar(
                     message = message,
-                    duration = SnackbarDuration.Short
+                    actionLabel = actionLabel,
+                    duration = if (actionLabel != null) SnackbarDuration.Long else SnackbarDuration.Short
                 )
+                if (result == SnackbarResult.ActionPerformed) {
+                    onAction?.invoke()
+                }
             }
         }
+    }
+    val showSimpleSnackbar: (String) -> Unit = remember(showSnackbar) {
+        { message -> showSnackbar(message, null, null) }
+    }
+    val showUndoSnackbar: (String, String, () -> Unit) -> Unit = remember(showSnackbar) {
+        { message, actionLabel, onAction -> showSnackbar(message, actionLabel, onAction) }
     }
 
     // Scope feature ViewModels to the authenticated shell so tab switches retain state smoothly.
@@ -162,12 +210,45 @@ private fun AuthenticatedShell(
     val recurringViewModel: RecurringViewModel = viewModel(factory = container.viewModelFactory)
     val debtsViewModel: DebtsViewModel = viewModel(factory = container.viewModelFactory)
     val settingsViewModel: SettingsViewModel = viewModel(factory = container.viewModelFactory)
+    val dashboardState by dashboardViewModel.uiState.collectAsStateWithLifecycle()
+    val expensesState by expensesViewModel.uiState.collectAsStateWithLifecycle()
+    val requestedRoute by pendingNavRoute.collectAsStateWithLifecycle()
 
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route ?: Routes.DASHBOARD
     val isSettingsRoute = currentRoute == Routes.SETTINGS
     val isDebtsRoute = currentRoute == Routes.DEBTS
     val isSubRoute = isSettingsRoute || isDebtsRoute
+
+    LaunchedEffect(requestedRoute) {
+        val target = requestedRoute
+        if (!target.isNullOrBlank()) {
+            if (target in VALID_NAV_ROUTES) {
+                if (target == Routes.DEBTS || target == Routes.SETTINGS) {
+                    navController.navigate(target) { launchSingleTop = true }
+                } else {
+                    navController.navigate(target) {
+                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
+                }
+            }
+            onRouteConsumed()
+        }
+    }
+
+    fun refreshCurrentRoute() {
+        when (currentRoute) {
+            Routes.DASHBOARD -> dashboardViewModel.refresh()
+            Routes.EXPENSES -> expensesViewModel.refresh()
+            Routes.INCOME -> incomeViewModel.refresh()
+            Routes.CALENDAR -> calendarViewModel.refresh()
+            Routes.RECURRING -> recurringViewModel.refresh()
+            Routes.DEBTS -> debtsViewModel.refresh()
+            Routes.SETTINGS -> settingsViewModel.refresh()
+        }
+    }
 
     fun navigateToTab(route: String) {
         navController.navigate(route) {
@@ -350,26 +431,49 @@ private fun AuthenticatedShell(
                             }
                         },
                         actions = {
-                            if (!isSubRoute && !useNavRail) {
+                            if (!isSubRoute) {
+                                val actionBtnSize = if (useNavRail) 48.dp else 42.dp
                                 IconButton(
-                                    onClick = { navigateToDebts() },
-                                    modifier = Modifier.size(48.dp)
+                                    onClick = { showGlobalSearchSheet = true },
+                                    modifier = Modifier.size(actionBtnSize)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Handshake,
-                                        contentDescription = "Debts",
-                                        tint = ObsidianColors.Warning
+                                        imageVector = Icons.Rounded.Search,
+                                        contentDescription = "Global Search",
+                                        tint = ObsidianColors.TextSecondary
                                     )
                                 }
                                 IconButton(
-                                    onClick = { navigateToSettings() },
-                                    modifier = Modifier.size(48.dp)
+                                    onClick = { refreshCurrentRoute() },
+                                    modifier = Modifier.size(actionBtnSize)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Settings,
-                                        contentDescription = "Settings",
+                                        imageVector = Icons.Rounded.Refresh,
+                                        contentDescription = "Refresh",
                                         tint = ObsidianColors.TextSecondary
                                     )
+                                }
+                                if (!useNavRail) {
+                                    IconButton(
+                                        onClick = { navigateToDebts() },
+                                        modifier = Modifier.size(actionBtnSize)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Handshake,
+                                            contentDescription = "Debts",
+                                            tint = ObsidianColors.Warning
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { navigateToSettings() },
+                                        modifier = Modifier.size(actionBtnSize)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Settings,
+                                            contentDescription = "Settings",
+                                            tint = ObsidianColors.TextSecondary
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -445,9 +549,7 @@ private fun AuthenticatedShell(
                     }
                 }
             ) { innerPadding ->
-                NavHost(
-                    navController = navController,
-                    startDestination = Routes.DASHBOARD,
+                Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
@@ -456,52 +558,147 @@ private fun AuthenticatedShell(
                             else Modifier
                         )
                 ) {
-                    composable(Routes.DASHBOARD) {
-                        DashboardScreen(
-                            viewModel = dashboardViewModel,
-                            onNavigateToRecurring = { navigateToTab(Routes.RECURRING) },
-                            onNavigateToExpenses = { navigateToTab(Routes.EXPENSES) },
-                            onNavigateToDebts = { navigateToDebts() },
-                            onSnackbar = showSnackbar
+                    if (dashboardState.pendingOfflineCount > 0) {
+                        ShellOfflineQueueBanner(
+                            pendingCount = dashboardState.pendingOfflineCount,
+                            onSyncNow = { dashboardViewModel.syncOfflineQueueNow() },
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                         )
                     }
-                    composable(Routes.EXPENSES) {
-                        ExpensesScreen(
-                            viewModel = expensesViewModel,
-                            onSnackbar = showSnackbar
-                        )
+                    NavHost(
+                        navController = navController,
+                        startDestination = Routes.DASHBOARD,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        composable(Routes.DASHBOARD) {
+                            DashboardScreen(
+                                viewModel = dashboardViewModel,
+                                onNavigateToRecurring = { navigateToTab(Routes.RECURRING) },
+                                onNavigateToExpenses = { navigateToTab(Routes.EXPENSES) },
+                                onNavigateToDebts = { navigateToDebts() },
+                                onSnackbar = showSimpleSnackbar
+                            )
+                        }
+                        composable(Routes.EXPENSES) {
+                            ExpensesScreen(
+                                viewModel = expensesViewModel,
+                                onSnackbar = showSimpleSnackbar,
+                                onUndoSnackbar = showUndoSnackbar
+                            )
+                        }
+                        composable(Routes.INCOME) {
+                            IncomeScreen(
+                                viewModel = incomeViewModel,
+                                onSnackbar = showSimpleSnackbar,
+                                onUndoSnackbar = showUndoSnackbar
+                            )
+                        }
+                        composable(Routes.CALENDAR) {
+                            CalendarScreen(
+                                viewModel = calendarViewModel,
+                                onSnackbar = showSimpleSnackbar
+                            )
+                        }
+                        composable(Routes.RECURRING) {
+                            RecurringScreen(
+                                viewModel = recurringViewModel,
+                                onSnackbar = showSimpleSnackbar
+                            )
+                        }
+                        composable(Routes.DEBTS) {
+                            DebtsScreen(
+                                viewModel = debtsViewModel,
+                                onSnackbar = showSimpleSnackbar
+                            )
+                        }
+                        composable(Routes.SETTINGS) {
+                            SettingsScreen(
+                                viewModel = settingsViewModel,
+                                onSignOut = onSignOut,
+                                onSnackbar = showSimpleSnackbar
+                            )
+                        }
                     }
-                    composable(Routes.INCOME) {
-                        IncomeScreen(
-                            viewModel = incomeViewModel,
-                            onSnackbar = showSnackbar
-                        )
-                    }
-                    composable(Routes.CALENDAR) {
-                        CalendarScreen(
-                            viewModel = calendarViewModel,
-                            onSnackbar = showSnackbar
-                        )
-                    }
-                    composable(Routes.RECURRING) {
-                        RecurringScreen(
-                            viewModel = recurringViewModel,
-                            onSnackbar = showSnackbar
-                        )
-                    }
-                    composable(Routes.DEBTS) {
-                        DebtsScreen(
-                            viewModel = debtsViewModel,
-                            onSnackbar = showSnackbar
-                        )
-                    }
-                    composable(Routes.SETTINGS) {
-                        SettingsScreen(
-                            viewModel = settingsViewModel,
-                            onSignOut = onSignOut,
-                            onSnackbar = showSnackbar
-                        )
-                    }
+                }
+            }
+        }
+    }
+
+    if (showGlobalSearchSheet) {
+        GlobalSearchSheet(
+            categories = expensesState.categories.ifEmpty { dashboardState.categories },
+            paymentMethods = expensesState.paymentMethods.ifEmpty { dashboardState.paymentMethods },
+            wallets = expensesState.wallets.ifEmpty { dashboardState.wallets },
+            onSearch = { q, filters -> expensesViewModel.searchAllTransactions(q, filters) },
+            onSnackbar = showSimpleSnackbar,
+            onDismiss = { showGlobalSearchSheet = false }
+        )
+    }
+}
+
+@Composable
+private fun ShellOfflineQueueBanner(
+    pendingCount: Int,
+    onSyncNow: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = ObsidianColors.JadeElevated,
+        border = BorderStroke(1.dp, ObsidianColors.Warning.copy(alpha = 0.5f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.CloudOff,
+                    contentDescription = null,
+                    tint = ObsidianColors.Warning,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "$pendingCount offline ${if (pendingCount == 1) "log" else "logs"} waiting to sync",
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = ObsidianColors.TextPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Surface(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable(role = Role.Button, onClick = onSyncNow),
+                shape = RoundedCornerShape(999.dp),
+                color = ObsidianColors.EmeraldPrimary
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Sync,
+                        contentDescription = null,
+                        tint = ObsidianColors.TextOnAccent,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "Sync Now",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = ObsidianColors.TextOnAccent,
+                        maxLines = 1
+                    )
                 }
             }
         }

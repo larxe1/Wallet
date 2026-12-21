@@ -131,21 +131,24 @@ export const useIncome = (month, year) => {
     [user],
   );
 
-  const fetchIncome = async (filters = {}) => {
-    if (!user) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const { data: income, error: err } = await fetchAllPages(buildIncomeQuery(filters));
+  const fetchIncome = useCallback(
+    async (filters = {}, { silent = false } = {}) => {
+      if (!user) return;
+      if (!silent) setLoading(true);
+      setError(null);
+      try {
+        const { data: income, error: err } = await fetchAllPages(buildIncomeQuery(filters));
 
-      if (err) throw err;
-      setData(income || []);
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  };
+        if (err) throw err;
+        setData(income || []);
+      } catch (err) {
+        setError(err.message);
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [user, buildIncomeQuery],
+  );
 
   const fetchAllIncome = useCallback(
     async (filters = {}) => {
@@ -167,7 +170,20 @@ export const useIncome = (month, year) => {
     } else {
       fetchIncome();
     }
-  }, [user, month, year]);
+  }, [user, month, year, fetchIncome]);
+
+  useEffect(() => {
+    if (!user) return undefined;
+    const handleRefresh = () => {
+      if (month !== undefined && year !== undefined) {
+        fetchIncome({ month: month + 1, year }, { silent: true });
+      } else {
+        fetchIncome({}, { silent: true });
+      }
+    };
+    window.addEventListener('moneytracker:refresh-data', handleRefresh);
+    return () => window.removeEventListener('moneytracker:refresh-data', handleRefresh);
+  }, [user, month, year, fetchIncome]);
 
   const addIncome = async (income) => {
     setLoading(true);

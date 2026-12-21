@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import {
@@ -9,6 +9,10 @@ import {
   todayLocalYmd,
   V2_7_MIGRATION_REQUIRED_ERROR,
 } from '../utils/budgetMath';
+import {
+  claimKeywordUsageRecord,
+  notifyKeywordUsageRecorded,
+} from '../utils/smartCategories';
 
 const RECURRING_SELECT = `
   *,
@@ -85,29 +89,41 @@ export const useRecurring = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
-  const fetchRecurring = async () => {
-    if (!user) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const { data: recurring, error: err } = await supabase
-        .from('recurring_transactions')
-        .select(RECURRING_SELECT)
-        .eq('user_id', user.id)
-        .order('day_of_month', { ascending: true });
+  const fetchRecurring = useCallback(
+    async ({ silent = false } = {}) => {
+      if (!user) return;
+      if (!silent) setLoading(true);
+      setError(null);
+      try {
+        const { data: recurring, error: err } = await supabase
+          .from('recurring_transactions')
+          .select(RECURRING_SELECT)
+          .eq('user_id', user.id)
+          .order('day_of_month', { ascending: true });
 
-      if (err) throw err;
-      setData((recurring || []).map(normalizeRecurringRow));
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  };
+        if (err) throw err;
+        setData((recurring || []).map(normalizeRecurringRow));
+      } catch (err) {
+        setError(err.message);
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [user],
+  );
 
   useEffect(() => {
     fetchRecurring();
-  }, [user]);
+  }, [fetchRecurring]);
+
+  useEffect(() => {
+    if (!user) return undefined;
+    const handleRefresh = () => {
+      fetchRecurring({ silent: true });
+    };
+    window.addEventListener('moneytracker:refresh-data', handleRefresh);
+    return () => window.removeEventListener('moneytracker:refresh-data', handleRefresh);
+  }, [user, fetchRecurring]);
 
   const addRecurring = async (recurring) => {
     setLoading(true);
@@ -289,6 +305,20 @@ export const useRecurring = () => {
           return { data: null, error: dupMsg };
         }
         throw insertErr;
+      }
+
+      if (!isIncome && insertedRow?.description && insertedRow?.category_id && user?.id) {
+        if (claimKeywordUsageRecord(user.id, insertedRow.description, insertedRow.category_id)) {
+          notifyKeywordUsageRecorded(user.id, insertedRow.description, insertedRow.category_id);
+          Promise.resolve(
+            supabase.rpc('record_category_keyword_usage', {
+              p_description: insertedRow.description,
+              p_category_id: insertedRow.category_id,
+            }),
+          )
+            .then(() => {})
+            .catch(() => {});
+        }
       }
 
       let updatedRule = rule;

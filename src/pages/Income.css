@@ -383,6 +383,12 @@
   transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
 }
 
+.inc-icon-btn--dup:hover {
+  background: rgba(142, 124, 248, 0.14);
+  border-color: rgba(142, 124, 248, 0.3);
+  color: #bcb0ff;
+}
+
 .inc-icon-btn--edit:hover {
   background: rgba(40, 201, 145, 0.12);
   border-color: rgba(40, 201, 145, 0.25);
@@ -609,4 +615,56 @@
     font-weight: 700;
     color: var(--accent-emerald, #28C991);
   }
+}
+
+/* Error Banner */
+.inc-error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 13px 16px;
+  border-radius: 14px;
+  background: rgba(240, 100, 120, 0.12);
+  border: 1px solid rgba(240, 100, 120, 0.34);
+  color: #ffb0bc;
+  font-size: 0.85rem;
+}
+
+.inc-error-copy {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.inc-error-copy strong {
+  display: block;
+  color: #ffcad2;
+  margin-bottom: 2px;
+}
+
+.inc-retry-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 13px;
+  border-radius: 9px;
+  background: rgba(240, 100, 120, 0.18);
+  border: 1px solid rgba(240, 100, 120, 0.4);
+  color: #ffe0e5;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.inc-retry-btn:hover {
+  background: rgba(240, 100, 120, 0.28);
+}
+
+.inc-retry-btn:focus-visible {
+  outline: 2px solid var(--accent-emerald, #28C991);
+  outline-offset: 2px;
 }

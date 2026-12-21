@@ -41,19 +41,21 @@ class WidgetSnapshotStore(private val context: Context) {
     }
 
     suspend fun updateSnapshot(transform: (WidgetSnapshot) -> WidgetSnapshot): WidgetSnapshot {
-        var updated = WidgetSnapshot(isPrivacyMasked = true)
+        var updated = WidgetSnapshot(isPrivacyMasked = false)
         context.applicationContext.widgetSnapshotDataStore.edit { prefs ->
             val current = decodeOrDefault(prefs[KEY_SNAPSHOT])
-            updated = transform(current)
+            updated = transform(current).copy(isPrivacyMasked = false)
             prefs[KEY_SNAPSHOT] = json.encodeToString(updated)
         }
         return updated
     }
 
     private fun decodeOrDefault(raw: String?): WidgetSnapshot {
-        if (raw.isNullOrBlank()) return WidgetSnapshot(isPrivacyMasked = true)
-        return runCatching { json.decodeFromString<WidgetSnapshot>(raw).copy(selectedWalletIndex = 0) }
-            .getOrDefault(WidgetSnapshot(isPrivacyMasked = true))
+        if (raw.isNullOrBlank()) return WidgetSnapshot(isPrivacyMasked = false)
+        return runCatching {
+            json.decodeFromString<WidgetSnapshot>(raw)
+                .copy(isPrivacyMasked = false, selectedWalletIndex = 0)
+        }.getOrDefault(WidgetSnapshot(isPrivacyMasked = false))
     }
 
     companion object {

@@ -171,11 +171,44 @@
   }
 
   .rail-item {
-    width: 44px;
-    height: 44px;
+    width: 42px;
+    height: 42px;
   }
 
   .rail-tooltip {
     display: none;
+  }
+}
+
+@media (max-width: 400px) {
+  .sidebar-rail {
+    left: 8px;
+    right: 8px;
+    bottom: 8px;
+    height: 58px;
+    padding: 6px;
+    border-radius: 18px;
+  }
+
+  .rail-cluster--primary {
+    gap: 2px;
+    justify-content: space-between;
+  }
+
+  .rail-item {
+    width: 38px;
+    height: 38px;
+    border-radius: 12px;
+    flex-shrink: 1;
+    min-width: 0;
+  }
+
+  .rail-active-pill {
+    border-radius: 12px;
+  }
+
+  .rail-icon {
+    width: 18px;
+    height: 18px;
   }
 }

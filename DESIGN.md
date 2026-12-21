@@ -153,10 +153,10 @@ Money Tracker uses a persistent floating navigation shell enclosing responsive s
 
 - **Desktop Navigation Rail (`>= 900px`):** Fixed slim left floating icon rail (`76px` wide, inset `16px` from top/left/bottom) dividing primary workspace destinations (`Dashboard`, `Expenses`, `Income`, `Calendar`, `Recurring`) from utility controls (`Settings`, `Release Notes`) and bottom `Sign Out`. Content reserves `margin-left: 108px` and centers inside a `1480px` max-width container.
 - **Top Header Bar:** Three-zone grid (`auto minmax(260px, 470px) auto`) anchored above `<Outlet />`:
-  - *Left:* Geometric emerald SVG brand mark, `Money Tracker` wordmark, and clickable `v1.4.0` changelog trigger pill.
-  - *Center:* Global Quick Search pill (`Ctrl K` / `/` shortcut) querying pages and current-month transactions.
-  - *Right:* Email-derived greeting pill (`Hi, <Name>`) + gradient monogram avatar (plus compact mobile sign-out button below `900px`).
-- **Dashboard Executive Grid:** Two-column desktop grid (`minmax(0, 1fr) 380px`, `24px` gap) pairing left analytical controls (header bar with Visible-by-default privacy toggle, `Spending Trend` primary chart card, and `1.15fr / 0.85fr` bottom split for donut chart + stacked Monthly Income/Monthly Spent KPIs) with the right-hand `Cash on Hand` card, overlapping frosted Transactions tray, and 2-column mini insight widgets (`Recurring` peso commitments + `Spending Pace`), followed by the full-width `BudgetPlanPanel` (`Wants Budget`, `Monthly Money Left` waterfall, `Variable Bills`, `Sinking Funds`, and `Due This Month` flexible checklist).
+  - *Left:* Geometric emerald SVG brand mark, `Money Tracker` wordmark, and clickable `v1.8.0` (build `14`) changelog trigger pill.
+  - *Center:* Global Quick Search pill (`⌘K` on macOS, `Ctrl K` elsewhere, or `/` shortcut) querying pages and current-month transactions.
+  - *Right:* Upcoming Bill Alerts bell popover (with overdue debt badge and optional browser notifications), email-derived greeting pill (`Hi, <Name>`) + gradient monogram avatar, and compact mobile sign-out button below `900px`.
+- **Dashboard Executive Grid:** Two-column desktop grid (`minmax(0, 1fr) 380px`, `24px` gap) pairing left analytical controls (`Spending Trend` primary chart card and `1.15fr / 0.85fr` bottom split for donut chart + stacked Monthly Income/Monthly Spent KPIs) with the right-hand `Cash on Hand` card, overlapping frosted Transactions tray, and 2-column mini insight widgets (`Recurring` peso commitments + `Spending Pace`), followed by the full-width `BudgetPlanPanel` (`Wants Budget`, `Monthly Money Left` waterfall, `Variable Bills`, `Sinking Funds`, and `Due This Month` flexible checklist). Privacy Mode was intentionally removed across Web, Android, and the Home Widget so figures stay always visible.
 - **Mobile & Tablet Adaptation (`< 900px` / `< 768px`):**
   - Left rail transforms into a fixed bottom floating dock bar (`height: 64px`, `12px` inset) with `96px` bottom content padding so dock controls never obscure ledger totals.
   - Top bar wraps cleanly into two rows below `720px` (brand + user on row 1, full-width quick search on row 2).
@@ -191,12 +191,12 @@ Depth uses a strict two-tier separation: **solid tonal layering** for resting su
 
 ### Chips, Toggles & Filters
 - **Segmented Pill Switches:** Capsule wells (`--bg-canvas` or `--bg-surface`) housing animated `motion.span` `layoutId` indicator thumbs (Login Sign-In/Create Account, Dashboard Monthly/Annual & chart view tabs, Recurring type/frequency toggles).
-- **Accessible Switches:** Real `<button role="switch" aria-checked>` controls with animated thumb translation for Recurring active/paused state and Expense installment splitting.
+- **Accessible Switches:** Real `<button role="switch" aria-checked>` controls with animated thumb translation for Recurring active/paused state, Expense installment splitting, and Group Split -> Auto-Debt tracking (`1 Group Debt` / `Per Person`, refund bucket auto-inference, and live share preview).
 - **Dropdown Popovers:** `MonthSelector` and `MultiSelectDropdown` render frosted elevated popovers with `AnimatePresence`, Escape/click-outside dismissal, and `aria-expanded` attributes.
 
 ### Cards & Balance Card
 - **Sculpted Surface Card (`.surface-card`):** `20px` radius, `#121E1B` solid fill, `1px` `rgba(255,255,255,0.07)` border, inner specular top highlight. Used by `BudgetPlanPanel` (`Wants Budget`, `Monthly Money Left`, `Variable Bills`, `Sinking Funds`, `Due This Month`) with zero nested `.glass-card` containers.
-- **Balance Card (`BalanceCard`):** Signature emerald-mesh card (`224px` height, `22px` radius) featuring decorative light-wave SVG, cumulative **Cash on Hand** (`AnimatedNumber`, opening Visible by default on Web with optional `••••••` privacy masking), all-time inflow/outflow summary, and circular white `+` quick-add trigger.
+- **Balance Card (`BalanceCard`):** Signature emerald-mesh card (`224px` height, `22px` radius) featuring decorative light-wave SVG, cumulative **Cash on Hand** (`AnimatedNumber`, always visible with Privacy Mode intentionally removed in `v1.8.0`), all-time inflow/outflow summary, and circular white `+` quick-add trigger.
 - **Overlapping Transactions Tray:** Positioned seamlessly over the lower margin of the Balance Card using `rgba(18, 32, 28, 0.72)` frosted glass (`blur(22px)`) and top specular highlight.
 
 ### Inputs & Native Browser Integration

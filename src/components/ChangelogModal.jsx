@@ -5,6 +5,50 @@ import './ChangelogModal.css';
 
 const CHANGELOG = [
   {
+    version: 'v1.8.0',
+    date: '2026-12-21',
+    changes: [
+      'Added Group Split to Auto-Debt across Web and Android (1 Group Debt or Per Person, equal or custom, centavo-exact math, and auto-inferred refund bucket)',
+      'Removed Privacy Mode across Web, Android, and Home Widget so balances stay visible by default',
+      'Added Web Upcoming Bill Alerts bell with per-day dismiss, overdue debt alerts, optional browser notifications, and 20-second throttled cross-device auto-refresh',
+      'Added Undo Delete toasts/snackbars, Duplicate Expense/Income actions, and Save & Add Another on Web forms',
+      'Added Android swipe-to-delete/duplicate, sticky date headers, large widget mode, app shortcuts, notification snooze/mark-paid actions, backup JSON verifier, and AI export in JSON and HTML',
+    ],
+  },
+  {
+    version: 'v1.7.1',
+    date: '2026-12-14',
+    changes: [
+      'Fixed narrow-phone layout crowding, mid-word wrapping, and text truncation across the Android app',
+      'Improved Overview Budget header, pacing tiles, Emergency Fund row, Sinking Funds cards, segmented controls, and modal action buttons',
+    ],
+  },
+  {
+    version: 'v1.7.0',
+    date: '2026-12-12',
+    changes: [
+      'Added smart category auto-sorting backed by keyword stats and past expense memory',
+      'Added inline budget forecast modeling across Web and Android',
+    ],
+  },
+  {
+    version: 'v1.6.0',
+    date: '2026-12-08',
+    changes: [
+      'Added Debts & Repayments tracking with optional linked income deposits and allocation routing',
+      'Included debts and debt payments in full JSON backups',
+    ],
+  },
+  {
+    version: 'v1.5.0',
+    date: '2026-12-05',
+    changes: [
+      'Added Credit Card billing cycle statements with cutoff coverage windows, due-date overrides, and paid status toggles',
+      'Added All-Time Global Search with multi-filters and formula-safe CSV export',
+      'Added Data Safety backup export and validation tooling',
+    ],
+  },
+  {
     version: 'v1.4.2',
     date: '2026-12-02',
     changes: [

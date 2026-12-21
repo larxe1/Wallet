@@ -44,7 +44,6 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.CallMerge
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
@@ -57,9 +56,12 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlaylistAddCheck
+import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Tag
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -81,10 +83,12 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -97,10 +101,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.moneytracker.app.BuildConfig
+import com.moneytracker.app.data.model.AiExportFormat
 import com.moneytracker.app.data.model.BillReminderSettings
 import com.moneytracker.app.data.model.Category
 import com.moneytracker.app.data.model.EntityUsageCount
@@ -117,6 +124,7 @@ import com.moneytracker.app.ui.theme.MonoStyle
 import com.moneytracker.app.ui.theme.ObsidianColors
 import com.moneytracker.app.viewmodel.SettingsViewModel
 import com.moneytracker.app.widget.WalletGlanceWidgetReceiver
+import com.moneytracker.app.worker.BillReminderWorker
 import java.time.LocalDate
 import java.util.Locale
 
@@ -144,6 +152,7 @@ fun SettingsScreen(
     var mergingCategory by remember { mutableStateOf<Category?>(null) }
     var editingBillingCard by remember { mutableStateOf<PaymentMethod?>(null) }
     var showAiExportSheet by remember { mutableStateOf(false) }
+    var showReminderTimeDialog by remember { mutableStateOf(false) }
 
     var pendingDeletePm by remember { mutableStateOf<PaymentMethod?>(null) }
     var pendingDeletePmUsage by remember { mutableStateOf<EntityUsageCount?>(null) }
@@ -198,6 +207,44 @@ fun SettingsScreen(
         }
     }
 
+    val saveAiReportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("*/*")
+    ) { uri ->
+        val content = pendingExportText
+        pendingExportText = null
+        if (uri != null && content != null) {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(content.toByteArray(Charsets.UTF_8))
+                }
+            }.onSuccess {
+                onSnackbar("AI report saved")
+            }.onFailure { err ->
+                onSnackbar(err.message ?: "Failed to save AI report")
+            }
+        }
+    }
+
+    val verifyBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                    ?: ""
+            }.onSuccess { rawJson ->
+                val result = viewModel.verifyBackupJson(rawJson)
+                if (result.isValid) {
+                    onSnackbar("Backup JSON is valid")
+                } else {
+                    onSnackbar("Backup JSON has ${result.errors.size} error(s)")
+                }
+            }.onFailure { err ->
+                onSnackbar(err.message ?: "Failed to read backup file")
+            }
+        }
+    }
+
     LaunchedEffect(state.message, state.error) {
         val msg = state.message ?: state.error
         if (msg != null) {
@@ -216,10 +263,15 @@ fun SettingsScreen(
         cursorColor = ObsidianColors.EmeraldPrimary
     )
 
-    LazyColumn(
+    PullToRefreshBox(
+        isRefreshing = state.isLoading,
+        onRefresh = { viewModel.refresh() },
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianColors.ObsidianCanvas),
+            .background(ObsidianColors.ObsidianCanvas)
+    ) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -233,67 +285,6 @@ fun SettingsScreen(
                     color = ObsidianColors.EmeraldPrimary,
                     trackColor = ObsidianColors.JadeElevated
                 )
-            }
-        }
-
-        if (state.pendingOfflineCount > 0) {
-            item {
-                ObsidianSurfaceCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    containerColor = ObsidianColors.JadeElevated
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.CloudOff,
-                                contentDescription = null,
-                                tint = ObsidianColors.Warning,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = "${state.pendingOfflineCount} offline ${if (state.pendingOfflineCount == 1) "log" else "logs"} waiting to sync",
-                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = ObsidianColors.TextPrimary
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Surface(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .clickable(enabled = !state.isSyncingOffline, role = Role.Button) {
-                                    viewModel.syncOfflineQueueNow()
-                                },
-                            shape = RoundedCornerShape(999.dp),
-                            color = ObsidianColors.EmeraldPrimary
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Sync,
-                                    contentDescription = null,
-                                    tint = ObsidianColors.TextOnAccent,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = if (state.isSyncingOffline) "Syncing..." else "Sync Now",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = ObsidianColors.TextOnAccent
-                                )
-                            }
-                        }
-                    }
-                }
             }
         }
 
@@ -380,31 +371,130 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(modifier = Modifier.height(10.dp))
-                OutlinedButton(
-                    onClick = { showAiExportSheet = true },
-                    enabled = !state.aiExportMarkdown.isNullOrBlank(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, ObsidianColors.ElectricViolet.copy(alpha = 0.5f)),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = ObsidianColors.ElectricViolet.copy(alpha = 0.14f),
-                        contentColor = ObsidianColors.TextPrimary
-                    )
+                Text(
+                    text = "Export Format",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ObsidianColors.TextSecondary
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                ObsidianSegmentedPill(
+                    options = listOf(
+                        AiExportFormat.MARKDOWN to "Markdown",
+                        AiExportFormat.JSON to "JSON",
+                        AiExportFormat.PRINT_HTML to "HTML"
+                    ),
+                    selected = state.aiExportFormat,
+                    onSelect = { viewModel.setAiExportFormat(it) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                if (state.aiExportFormat == AiExportFormat.MARKDOWN) {
+                    OutlinedButton(
+                        onClick = { showAiExportSheet = true },
+                        enabled = !state.aiExportMarkdown.isNullOrBlank(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, ObsidianColors.ElectricViolet.copy(alpha = 0.5f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = ObsidianColors.ElectricViolet.copy(alpha = 0.14f),
+                            contentColor = ObsidianColors.TextPrimary
+                        )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = ObsidianColors.ElectricViolet,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (state.aiExportMarkdown.isNullOrBlank()) "Loading snapshot..." else "Preview Markdown Report",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
-                        tint = ObsidianColors.ElectricViolet,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = if (state.aiExportMarkdown.isNullOrBlank()) "Loading snapshot..." else "Export for AI",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    OutlinedButton(
+                        onClick = {
+                            val fmt = state.aiExportFormat
+                            viewModel.exportAiReport(fmt) { content ->
+                                if (!content.isNullOrBlank()) {
+                                    pendingExportText = content
+                                    val stamp = LocalDate.now().format(FinanceMath.ISO_DATE)
+                                    val ext = when (fmt) {
+                                        AiExportFormat.MARKDOWN -> "md"
+                                        AiExportFormat.JSON -> "json"
+                                        AiExportFormat.PRINT_HTML -> "html"
+                                    }
+                                    saveAiReportLauncher.launch("wallet-watch-ai-report-$stamp.$ext")
+                                }
+                            }
+                        },
+                        enabled = !state.isExporting,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, ObsidianColors.ElectricViolet.copy(alpha = 0.5f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = ObsidianColors.ElectricViolet.copy(alpha = 0.12f),
+                            contentColor = ObsidianColors.TextPrimary
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = null,
+                            tint = ObsidianColors.ElectricViolet,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Save File", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val fmt = state.aiExportFormat
+                            viewModel.exportAiReport(fmt) { content ->
+                                if (!content.isNullOrBlank()) {
+                                    val mime = when (fmt) {
+                                        AiExportFormat.MARKDOWN -> "text/markdown"
+                                        AiExportFormat.JSON -> "application/json"
+                                        AiExportFormat.PRINT_HTML -> "text/html"
+                                    }
+                                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = mime
+                                        putExtra(Intent.EXTRA_SUBJECT, "Wallet Watch — AI Finance Report")
+                                        putExtra(Intent.EXTRA_TEXT, content)
+                                    }
+                                    context.startActivity(Intent.createChooser(sendIntent, "Share AI Report"))
+                                }
+                            }
+                        },
+                        enabled = !state.isExporting,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, ObsidianColors.HairlineHover),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = ObsidianColors.TextPrimary),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Share,
+                            contentDescription = null,
+                            tint = ObsidianColors.ElectricViolet,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Share", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
         }
@@ -523,6 +613,80 @@ fun SettingsScreen(
                             uncheckedTrackColor = ObsidianColors.JadeElevated
                         )
                     )
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+                HorizontalDivider(color = ObsidianColors.Hairline)
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val formattedTime = remember(reminderSettings.hourOfDay, reminderSettings.minute) {
+                        val h24 = reminderSettings.hourOfDay.coerceIn(0, 23)
+                        val m = reminderSettings.minute.coerceIn(0, 59)
+                        val amPm = if (h24 < 12) "AM" else "PM"
+                        val h12 = when {
+                            h24 == 0 -> 12
+                            h24 > 12 -> h24 - 12
+                            else -> h24
+                        }
+                        String.format(Locale.US, "%d:%02d %s", h12, m, amPm)
+                    }
+                    OutlinedButton(
+                        onClick = { showReminderTimeDialog = true },
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, ObsidianColors.HairlineHover),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = ObsidianColors.TextPrimary),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 46.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Schedule,
+                            contentDescription = null,
+                            tint = ObsidianColors.EmeraldPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(formattedTime, style = MonoStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold), maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val needsPermission = Build.VERSION.SDK_INT >= 33 &&
+                                ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.POST_NOTIFICATIONS
+                                ) != PackageManager.PERMISSION_GRANTED
+                            if (needsPermission) {
+                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                BillReminderWorker.postTestNotification(context)
+                                onSnackbar("Test bill reminder notification sent")
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, ObsidianColors.EmeraldPrimary.copy(alpha = 0.5f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = ObsidianColors.EmeraldPrimary.copy(alpha = 0.1f),
+                            contentColor = ObsidianColors.EmeraldBright
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1.25f)
+                            .defaultMinSize(minHeight = 46.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.NotificationsActive,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Test Notification", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
         }
@@ -986,6 +1150,116 @@ fun SettingsScreen(
                         Text("Share JSON", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                HorizontalDivider(color = ObsidianColors.Hairline)
+                Spacer(modifier = Modifier.height(10.dp))
+
+                OutlinedButton(
+                    onClick = { verifyBackupLauncher.launch(arrayOf("application/json", "*/*")) },
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, ObsidianColors.EmeraldPrimary.copy(alpha = 0.45f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = ObsidianColors.EmeraldPrimary.copy(alpha = 0.08f),
+                        contentColor = ObsidianColors.EmeraldBright
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.VerifiedUser,
+                        contentDescription = null,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Verify Backup JSON", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+
+                state.backupValidation?.let { validation ->
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (validation.isValid) {
+                            ObsidianColors.EmeraldPrimary.copy(alpha = 0.1f)
+                        } else {
+                            ObsidianColors.Danger.copy(alpha = 0.1f)
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (validation.isValid) ObsidianColors.EmeraldPrimary.copy(alpha = 0.45f)
+                            else ObsidianColors.Danger.copy(alpha = 0.45f)
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (validation.isValid) "Valid Backup" else "Invalid Backup",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = if (validation.isValid) ObsidianColors.EmeraldBright else ObsidianColors.Danger
+                                )
+                                TextButton(onClick = { viewModel.clearBackupValidation() }) {
+                                    Text("Dismiss", color = ObsidianColors.TextSecondary)
+                                }
+                            }
+                            val metaParts = buildList {
+                                validation.schemaVersion?.takeIf { it.isNotBlank() }?.let { add("Schema $it") }
+                                validation.appVersion?.takeIf { it.isNotBlank() }?.let { add("App v$it") }
+                                validation.exportedAt?.takeIf { it.isNotBlank() }?.let { add(it.take(10)) }
+                            }
+                            if (metaParts.isNotEmpty()) {
+                                Text(
+                                    text = metaParts.joinToString(" · "),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ObsidianColors.TextSecondary
+                                )
+                            }
+                            if (validation.counts.isNotEmpty()) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    validation.counts.forEach { (key, count) ->
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = ObsidianColors.JadeElevated,
+                                            border = BorderStroke(1.dp, ObsidianColors.Hairline)
+                                        ) {
+                                            Text(
+                                                text = "$key: $count",
+                                                style = MonoStyle.copy(fontSize = 11.sp),
+                                                color = ObsidianColors.TextPrimary,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            validation.errors.forEach { err ->
+                                Text(
+                                    text = "Error: $err",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ObsidianColors.Danger
+                                )
+                            }
+                            validation.warnings.forEach { warn ->
+                                Text(
+                                    text = "Warning: $warn",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ObsidianColors.Warning
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -1042,6 +1316,93 @@ fun SettingsScreen(
                 }
             }
         }
+
+        // App Version Footer
+        item(key = "app_version_footer") {
+            Text(
+                text = "Money Tracker v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
+                style = MaterialTheme.typography.labelSmall,
+                color = ObsidianColors.TextMuted,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp, bottom = 18.dp)
+            )
+        }
+    }
+    }
+
+    if (showReminderTimeDialog) {
+        val currentSettings = state.billReminderSettings
+        var pickedHour by remember(currentSettings.hourOfDay) { mutableIntStateOf(currentSettings.hourOfDay.coerceIn(0, 23)) }
+        var pickedMinute by remember(currentSettings.minute) { mutableIntStateOf(currentSettings.minute.coerceIn(0, 59)) }
+
+        AlertDialog(
+            onDismissRequest = { showReminderTimeDialog = false },
+            containerColor = ObsidianColors.JadeElevated,
+            title = {
+                Text("Bill Reminder Time", color = ObsidianColors.TextPrimary, fontWeight = FontWeight.SemiBold)
+            },
+            text = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("Hour", style = MaterialTheme.typography.labelSmall, color = ObsidianColors.TextSecondary)
+                        IconButton(onClick = { pickedHour = (pickedHour + 1) % 24 }) {
+                            Icon(Icons.Rounded.Add, contentDescription = "Increase hour", tint = ObsidianColors.EmeraldPrimary)
+                        }
+                        Text(
+                            text = String.format(Locale.US, "%02d", pickedHour),
+                            style = MonoStyle.copy(fontSize = 24.sp, fontWeight = FontWeight.Bold),
+                            color = ObsidianColors.TextPrimary
+                        )
+                        IconButton(onClick = { pickedHour = (pickedHour + 23) % 24 }) {
+                            Icon(Icons.Rounded.Remove, contentDescription = "Decrease hour", tint = ObsidianColors.EmeraldPrimary)
+                        }
+                    }
+                    Text(
+                        text = ":",
+                        style = MonoStyle.copy(fontSize = 24.sp, fontWeight = FontWeight.Bold),
+                        color = ObsidianColors.TextSecondary,
+                        modifier = Modifier.padding(horizontal = 12.dp)
+                    )
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("Min", style = MaterialTheme.typography.labelSmall, color = ObsidianColors.TextSecondary)
+                        IconButton(onClick = { pickedMinute = (pickedMinute + 5) % 60 }) {
+                            Icon(Icons.Rounded.Add, contentDescription = "Increase minute", tint = ObsidianColors.EmeraldPrimary)
+                        }
+                        Text(
+                            text = String.format(Locale.US, "%02d", pickedMinute),
+                            style = MonoStyle.copy(fontSize = 24.sp, fontWeight = FontWeight.Bold),
+                            color = ObsidianColors.TextPrimary
+                        )
+                        IconButton(onClick = { pickedMinute = (pickedMinute + 55) % 60 }) {
+                            Icon(Icons.Rounded.Remove, contentDescription = "Decrease minute", tint = ObsidianColors.EmeraldPrimary)
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showReminderTimeDialog = false }) {
+                    Text("Cancel", color = ObsidianColors.TextSecondary)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.updateBillReminderSettings(
+                            currentSettings.copy(hourOfDay = pickedHour, minute = pickedMinute)
+                        )
+                        showReminderTimeDialog = false
+                    }
+                ) {
+                    Text("Save", color = ObsidianColors.EmeraldPrimary, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
     }
 
     if (showCategorySheet) {

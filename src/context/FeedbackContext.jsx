@@ -23,25 +23,101 @@ export const FeedbackProvider = ({ children }) => {
   const timersRef = useRef(new Map());
 
   const dismissToast = useCallback((id) => {
-    const timer = timersRef.current.get(id);
-    if (timer) {
-      clearTimeout(timer);
-      timersRef.current.delete(id);
+    const entry = timersRef.current.get(id);
+    if (entry?.timerId) {
+      clearTimeout(entry.timerId);
     }
+    timersRef.current.delete(id);
     setToasts((prev) => prev.filter((item) => item.id !== id));
   }, []);
 
+  const scheduleToastDismiss = useCallback(
+    (id, delayMs) => {
+      const existing = timersRef.current.get(id);
+      if (existing?.timerId) {
+        clearTimeout(existing.timerId);
+      }
+      const safeDelay = Math.max(0, Number(delayMs) || 0);
+      const timerId = setTimeout(() => {
+        dismissToast(id);
+      }, safeDelay);
+      timersRef.current.set(id, {
+        timerId,
+        remaining: safeDelay,
+        startedAt: Date.now(),
+        paused: false,
+      });
+    },
+    [dismissToast]
+  );
+
+  const pauseToast = useCallback((id) => {
+    const entry = timersRef.current.get(id);
+    if (!entry || entry.paused) return;
+    if (entry.timerId) {
+      clearTimeout(entry.timerId);
+    }
+    const elapsed = Math.max(0, Date.now() - entry.startedAt);
+    timersRef.current.set(id, {
+      timerId: null,
+      remaining: Math.max(0, entry.remaining - elapsed),
+      startedAt: 0,
+      paused: true,
+    });
+  }, []);
+
+  const resumeToast = useCallback(
+    (id) => {
+      const entry = timersRef.current.get(id);
+      if (!entry || !entry.paused) return;
+      scheduleToastDismiss(id, entry.remaining);
+    },
+    [scheduleToastDismiss]
+  );
+
   const showToast = useCallback(
-    (message, type = 'info') => {
+    (message, type = 'info', options = {}) => {
+      const opts = options && typeof options === 'object' ? options : {};
+      const actionLabel = opts.actionLabel ? String(opts.actionLabel) : null;
+      const onAction = typeof opts.onAction === 'function' ? opts.onAction : null;
+      const rawDuration = Number(opts.duration);
+      const defaultDuration = actionLabel ? 6000 : 3800;
+      const duration =
+        Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration : defaultDuration;
+
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const normalizedType = TOAST_ICONS[type] ? type : 'info';
 
-      setToasts((prev) => [...prev.slice(-3), { id, message: String(message), type: normalizedType }]);
+      setToasts((prev) => {
+        const dropped = prev.slice(0, Math.max(0, prev.length - 3));
+        for (const item of dropped) {
+          const entry = timersRef.current.get(item.id);
+          if (entry?.timerId) clearTimeout(entry.timerId);
+          timersRef.current.delete(item.id);
+        }
+        return [
+          ...prev.slice(-3),
+          {
+            id,
+            message: String(message),
+            type: normalizedType,
+            actionLabel,
+            onAction,
+          },
+        ];
+      });
 
-      const timer = setTimeout(() => {
-        dismissToast(id);
-      }, 3800);
-      timersRef.current.set(id, timer);
+      scheduleToastDismiss(id, duration);
+    },
+    [scheduleToastDismiss]
+  );
+
+  const handleToastAction = useCallback(
+    (toast) => {
+      dismissToast(toast.id);
+      if (typeof toast.onAction === 'function') {
+        toast.onAction();
+      }
     },
     [dismissToast]
   );
@@ -49,7 +125,9 @@ export const FeedbackProvider = ({ children }) => {
   useEffect(() => {
     const timers = timersRef.current;
     return () => {
-      timers.forEach((timer) => clearTimeout(timer));
+      timers.forEach((entry) => {
+        if (entry?.timerId) clearTimeout(entry.timerId);
+      });
       timers.clear();
       if (resolverRef.current) {
         resolverRef.current(false);
@@ -138,11 +216,22 @@ export const FeedbackProvider = ({ children }) => {
                 transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
                 className={`feedback-toast feedback-toast--${toast.type}`}
                 role={toast.type === 'error' ? 'alert' : 'status'}
+                onMouseEnter={() => pauseToast(toast.id)}
+                onMouseLeave={() => resumeToast(toast.id)}
               >
                 <span className={`feedback-toast-icon feedback-toast-icon--${toast.type}`} aria-hidden="true">
                   <Icon size={17} strokeWidth={2.1} />
                 </span>
                 <p className="feedback-toast-message">{toast.message}</p>
+                {toast.actionLabel && toast.onAction && (
+                  <button
+                    type="button"
+                    className="feedback-toast-action"
+                    onClick={() => handleToastAction(toast)}
+                  >
+                    {toast.actionLabel}
+                  </button>
+                )}
                 <button
                   type="button"
                   className="feedback-toast-close"
@@ -188,6 +277,7 @@ export const FeedbackProvider = ({ children }) => {
                 type="button"
                 className="btn btn-secondary"
                 onClick={() => resolveConfirm(false)}
+                autoFocus={isDanger}
               >
                 {confirmState.cancelText}
               </button>
@@ -195,7 +285,7 @@ export const FeedbackProvider = ({ children }) => {
                 type="button"
                 className={`btn ${isDanger ? 'btn-danger' : 'btn-primary'}`}
                 onClick={() => resolveConfirm(true)}
-                autoFocus
+                autoFocus={!isDanger}
               >
                 {confirmState.confirmText}
               </button>

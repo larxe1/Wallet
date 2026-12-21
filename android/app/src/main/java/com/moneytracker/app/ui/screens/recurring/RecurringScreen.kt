@@ -19,29 +19,38 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.ShoppingBag
 import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -69,9 +78,20 @@ import com.moneytracker.app.ui.theme.MonoStyle
 import com.moneytracker.app.ui.theme.ObsidianColors
 import com.moneytracker.app.viewmodel.RecurringViewModel
 import java.time.LocalDate
+import java.time.YearMonth
 import java.util.Locale
 import kotlin.math.roundToInt
 
+private enum class RecurringFilter(val label: String) {
+    ALL("All"),
+    ACTIVE("Active"),
+    PAUSED("Paused"),
+    EXPENSE("Expense"),
+    INCOME("Income"),
+    UNPAID("Unpaid")
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RecurringScreen(
     viewModel: RecurringViewModel,
@@ -83,6 +103,47 @@ fun RecurringScreen(
     var editingItem by remember { mutableStateOf<RecurringTransaction?>(null) }
     var pendingDelete by remember { mutableStateOf<RecurringTransaction?>(null) }
     var markPaidRule by remember { mutableStateOf<RecurringTransaction?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
+    var activeFilter by remember { mutableStateOf(RecurringFilter.ALL) }
+
+    val today = remember { LocalDate.now() }
+    val currentYm = remember(today) { YearMonth.from(today) }
+
+    val filteredItems = remember(state.items, searchQuery, activeFilter, today, currentYm) {
+        val q = searchQuery.trim().lowercase(Locale.US)
+        state.items.filter { item ->
+            val matchesQuery = q.isEmpty() ||
+                (item.description.orEmpty().lowercase(Locale.US).contains(q)) ||
+                (item.categories?.name.orEmpty().lowercase(Locale.US).contains(q))
+            val isIncome = item.type.equals("income", ignoreCase = true)
+            val endParsed = FinanceMath.parseLocalDate(item.endDate)
+            val nextDue = if (item.isActive) FinanceMath.computeNextRecurringDate(item, today) else null
+            val isEnded = endParsed != null && (today.isAfter(endParsed) || (item.isActive && nextDue == null))
+            val lastPostedParsed = FinanceMath.parseLocalDate(item.lastPostedDate)
+            val paidThisMonth = lastPostedParsed != null && YearMonth.from(lastPostedParsed) == currentYm
+            val matchesFilter = when (activeFilter) {
+                RecurringFilter.ALL -> true
+                RecurringFilter.ACTIVE -> item.isActive
+                RecurringFilter.PAUSED -> !item.isActive
+                RecurringFilter.EXPENSE -> !isIncome
+                RecurringFilter.INCOME -> isIncome
+                RecurringFilter.UNPAID -> item.isActive && !isEnded && !paidThisMonth
+            }
+            matchesQuery && matchesFilter
+        }.sortedWith(
+            compareBy<RecurringTransaction>(
+                { item -> if (item.isActive) 0 else 1 },
+                { item ->
+                    if (item.isActive) {
+                        FinanceMath.computeNextRecurringDate(item, today) ?: LocalDate.MAX
+                    } else {
+                        LocalDate.MAX
+                    }
+                },
+                { item -> (item.description ?: item.categories?.name).orEmpty().lowercase(Locale.US) }
+            )
+        )
+    }
 
     LaunchedEffect(state.message, state.error) {
         val msg = state.message ?: state.error
@@ -97,6 +158,11 @@ fun RecurringScreen(
             .fillMaxSize()
             .background(ObsidianColors.ObsidianCanvas)
     ) {
+        PullToRefreshBox(
+            isRefreshing = state.isLoading && state.items.isNotEmpty(),
+            onRefresh = { viewModel.refresh() },
+            modifier = Modifier.fillMaxSize()
+        ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 88.dp),
@@ -175,22 +241,107 @@ fun RecurringScreen(
             }
         }
 
-        if (!state.isLoading && state.items.isEmpty()) {
+        item(key = "search_and_filters") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = {
+                        Text(
+                            text = "Search recurring rules...",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null,
+                            tint = ObsidianColors.TextSecondary
+                        )
+                    },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(
+                                onClick = { searchQuery = "" },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Clear search",
+                                    tint = ObsidianColors.TextSecondary
+                                )
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = ObsidianColors.JadeSurface,
+                        unfocusedContainerColor = ObsidianColors.JadeSurface,
+                        focusedBorderColor = ObsidianColors.EmeraldPrimary,
+                        unfocusedBorderColor = ObsidianColors.Hairline,
+                        focusedTextColor = ObsidianColors.TextPrimary,
+                        unfocusedTextColor = ObsidianColors.TextPrimary,
+                        cursorColor = ObsidianColors.EmeraldPrimary
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    items(RecurringFilter.entries, key = { it.name }) { filter ->
+                        val selected = activeFilter == filter
+                        FilterChip(
+                            selected = selected,
+                            onClick = { activeFilter = filter },
+                            label = { Text(filter.label, maxLines = 1) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = ObsidianColors.JadeSurface,
+                                labelColor = ObsidianColors.TextSecondary,
+                                selectedContainerColor = ObsidianColors.EmeraldPrimary.copy(alpha = 0.2f),
+                                selectedLabelColor = ObsidianColors.EmeraldBright
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = selected,
+                                borderColor = ObsidianColors.Hairline,
+                                selectedBorderColor = ObsidianColors.EmeraldPrimary
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        if (!state.isLoading && filteredItems.isEmpty()) {
             item {
+                val hasFilter = searchQuery.isNotBlank() || activeFilter != RecurringFilter.ALL
                 EmptyStateCard(
                     icon = Icons.Rounded.Repeat,
-                    title = "No recurring rules",
-                    subtitle = "Set up monthly or interval rules for salaries, rent, and subscriptions.",
-                    actionLabel = "Add Rule",
+                    title = if (hasFilter) "No matching rules" else "No recurring rules",
+                    subtitle = if (hasFilter) {
+                        "Try adjusting your search or filter chips."
+                    } else {
+                        "Set up monthly or interval rules for salaries, rent, and subscriptions."
+                    },
+                    actionLabel = if (hasFilter) "Reset Filters" else "Add Rule",
                     onAction = {
-                        editingItem = null
-                        showFormSheet = true
+                        if (hasFilter) {
+                            searchQuery = ""
+                            activeFilter = RecurringFilter.ALL
+                        } else {
+                            editingItem = null
+                            showFormSheet = true
+                        }
                     }
                 )
             }
         } else {
             items(
-                items = state.items,
+                items = filteredItems,
                 key = { it.id }
             ) { item ->
                 RecurringRuleCard(
@@ -205,6 +356,7 @@ fun RecurringScreen(
                 )
             }
         }
+    }
     }
 
         FloatingActionButton(

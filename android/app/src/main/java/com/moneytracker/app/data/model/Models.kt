@@ -937,7 +937,7 @@ data class MonthCloseoutSummary(
 
 data class UpcomingBillReminder(
     val id: String,
-    val kind: String, // "recurring_expense" | "variable_bill" | "flexible_expense" | "credit_card_due"
+    val kind: String, // "recurring_expense" | "variable_bill" | "flexible_expense" | "credit_card_due" | "debt_due"
     val title: String,
     val amount: Double,
     val dueDateYmd: String,
@@ -949,7 +949,8 @@ data class UpcomingBillReminder(
     val loggedAmount: Double? = null,
     val cardId: String? = null,
     val statementKey: String? = null,
-    val isDueEstimated: Boolean = false
+    val isDueEstimated: Boolean = false,
+    val debtId: String? = null
 )
 
 data class GlobalSearchFilters(
@@ -1005,7 +1006,7 @@ data class WidgetWalletBalance(
 @Serializable
 data class WidgetSnapshot(
     val isAuthenticated: Boolean = false,
-    val isPrivacyMasked: Boolean = true,
+    val isPrivacyMasked: Boolean = false,
     val selectedWalletIndex: Int = 0,
     val wallets: List<WidgetWalletBalance> = emptyList(),
     val totalNetBalance: Double = 0.0,
@@ -1017,7 +1018,14 @@ data class WidgetSnapshot(
     val lastExpenseAmount: Double? = null,
     val lastExpenseDate: String? = null,
     val updatedAtEpochMs: Long = 0L,
-    val userEmail: String? = null
+    val userEmail: String? = null,
+    val wantsLeftToday: Double? = null,
+    val wantsLeftMonth: Double? = null,
+    val nextBillTitle: String? = null,
+    val nextBillDueLabel: String? = null,
+    val nextBillAmount: Double? = null,
+    val pendingOfflineCount: Int = 0,
+    val lastSyncedEpochMs: Long = 0L
 ) {
     val cycleCount: Int get() = if (wallets.isEmpty()) 1 else wallets.size + 1
 
@@ -1149,3 +1157,57 @@ data class SmartCategoryCacheData(
     val autoSortCategories: Boolean = true,
     val updatedAtEpochMs: Long = 0L
 )
+
+// --- v1.8.0 Group Split -> Auto-Debt, Backup Validator & AI Export Format ---
+
+enum class GroupSplitMode {
+    GROUP,
+    PEOPLE
+}
+
+data class GroupSplitParticipantInput(
+    val name: String,
+    val customAmount: Double? = null
+)
+
+data class GroupSplitDebtDraft(
+    val borrowerName: String,
+    val amount: Double,
+    val description: String?,
+    val lentDate: String,
+    val dueDate: String?,
+    val defaultTrackAsIncome: Boolean = true,
+    val defaultIncomeAllocation: String = "wants"
+)
+
+data class GroupSplitCalculation(
+    val isValid: Boolean,
+    val error: String? = null,
+    val totalCents: Long = 0L,
+    val myShareCents: Long = 0L,
+    val othersTotalCents: Long = 0L,
+    val drafts: List<GroupSplitDebtDraft> = emptyList()
+)
+
+data class ExpenseGroupSplitResult(
+    val expenseSaved: Boolean,
+    val debtsCreated: Int = 0,
+    val failedBorrowers: List<String> = emptyList(),
+    val errorMessage: String? = null
+)
+
+data class BackupValidationResult(
+    val isValid: Boolean,
+    val schemaVersion: String? = null,
+    val exportedAt: String? = null,
+    val appVersion: String? = null,
+    val counts: Map<String, Int> = emptyMap(),
+    val errors: List<String> = emptyList(),
+    val warnings: List<String> = emptyList()
+)
+
+enum class AiExportFormat {
+    MARKDOWN,
+    JSON,
+    PRINT_HTML
+}

@@ -3,8 +3,6 @@ import { Link } from 'react-router-dom';
 import { format, addMonths, addDays, isSameDay } from 'date-fns';
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import {
-  Eye,
-  EyeOff,
   SlidersHorizontal,
   ChevronRight,
   ArrowDownLeft,
@@ -22,6 +20,7 @@ import { useDashboard } from '../hooks/useDashboard';
 import { useExpenses } from '../hooks/useExpenses';
 import { useIncome } from '../hooks/useIncome';
 import { useRecurring } from '../hooks/useRecurring';
+import { useDebts } from '../hooks/useDebts';
 import { useBudgetPlan } from '../hooks/useBudgetPlan';
 import { useWallets } from '../hooks/useWallets';
 import { useCategories } from '../hooks/useCategories';
@@ -157,7 +156,6 @@ const Dashboard = () => {
   const [selectedMonth, setSelectedMonth] = useState(initialPeriod.month);
   const [selectedYear, setSelectedYear] = useState(initialPeriod.year);
   const [timeframe, setTimeframe] = useState('monthly'); // 'monthly' | 'annual'
-  const [isPrivacyMode, setIsPrivacyMode] = useState(false);
   const [excludedCategoryIds, setExcludedCategoryIds] = useState(loadExcludedCategoryIds);
   const [activeChartView, setActiveChartView] = useState('trend'); // 'trend' | 'categories' | 'averages'
   const [isCatFilterOpen, setIsCatFilterOpen] = useState(false);
@@ -180,6 +178,7 @@ const Dashboard = () => {
   } = useExpenses(selectedMonth, selectedYear);
   const { income, fetchIncome, addIncome, updateIncome } = useIncome(selectedMonth, selectedYear);
   const { recurring, updateRecurring } = useRecurring();
+  const { createDebtsBatch } = useDebts();
   const {
     budgetSettings,
     sinkingFunds,
@@ -602,11 +601,16 @@ const Dashboard = () => {
     setEditingIncome(found);
   };
 
-  const handleSaveQuickExpense = async (formData) => {
+  const handleSaveQuickExpense = async (formData, options = {}) => {
     try {
+      const {
+        _groupSplitDebts,
+        is_installment,
+        installment_months,
+        ...expenseData
+      } = formData || {};
       let res;
-      if (formData.is_installment && formData.installment_months > 1) {
-        const { is_installment, installment_months, ...expenseData } = formData;
+      if (is_installment && installment_months > 1) {
         const startDate = parseLocalDate(expenseData.expense_date);
         const installmentGroupId =
           typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -640,16 +644,35 @@ const Dashboard = () => {
           'success'
         );
       } else {
-        const { is_installment, installment_months, ...expenseData } = formData;
         res = await addExpense(expenseData);
         if (res?.error) {
           showToast(res.error, 'error');
           return;
         }
-        showToast('Expense added', 'success');
+        if (Array.isArray(_groupSplitDebts) && _groupSplitDebts.length > 0) {
+          const debtRes = await createDebtsBatch(_groupSplitDebts);
+          const createdCount = debtRes?.created?.length || 0;
+          const failedList = debtRes?.failed || [];
+          if (failedList.length > 0) {
+            const names = failedList.map((f) => f.borrower_name).join(', ');
+            showToast(
+              `Expense saved, but ${failedList.length} split debt(s) failed: ${names}`,
+              'warning'
+            );
+          } else {
+            showToast(
+              `Expense saved + ${createdCount} split debt(s) created`,
+              'success'
+            );
+          }
+        } else {
+          showToast('Expense added', 'success');
+        }
       }
 
-      setQuickAddType(null);
+      if (!options?.keepOpen) {
+        setQuickAddType(null);
+      }
       await Promise.all([
         fetchDashboardData(selectedMonth, selectedYear, timeframe),
         fetchExpenses({ month: selectedMonth + 1, year: selectedYear }),
@@ -659,7 +682,7 @@ const Dashboard = () => {
     }
   };
 
-  const handleSaveQuickIncome = async (formData) => {
+  const handleSaveQuickIncome = async (formData, options = {}) => {
     try {
       if (editingIncome) {
         const res = await updateIncome(editingIncome.id, formData);
@@ -676,7 +699,9 @@ const Dashboard = () => {
           return;
         }
         showToast('Income added', 'success');
-        setQuickAddType(null);
+        if (!options?.keepOpen) {
+          setQuickAddType(null);
+        }
       }
       await Promise.all([
         fetchDashboardData(selectedMonth, selectedYear, timeframe),
@@ -940,18 +965,6 @@ const Dashboard = () => {
             </div>
 
             <div className="dash-header-controls">
-              <button
-                type="button"
-                className={`dash-privacy-btn ${isPrivacyMode ? 'is-masked' : ''}`}
-                onClick={() => setIsPrivacyMode((prev) => !prev)}
-                aria-pressed={isPrivacyMode}
-                aria-label={isPrivacyMode ? 'Show balances' : 'Hide balances'}
-                title={isPrivacyMode ? 'Show balances' : 'Hide balances'}
-              >
-                {isPrivacyMode ? <EyeOff size={15} /> : <Eye size={15} />}
-                <span>{isPrivacyMode ? 'Private' : 'Visible'}</span>
-              </button>
-
               <MonthSelector
                 month={selectedMonth}
                 year={selectedYear}
@@ -1082,14 +1095,12 @@ const Dashboard = () => {
               {activeChartView === 'trend' && (
                 <TrendChart
                   data={aggregated.trendData}
-                  isPrivacyMode={isPrivacyMode}
                 />
               )}
 
               {activeChartView === 'categories' && (
                 <SpendingChart
                   data={filteredCategoryExpenses}
-                  isPrivacyMode={isPrivacyMode}
                   hasActiveFilter={excludedCategoryIds.size > 0}
                   onResetFilter={() => setExcludedCategoryIds(new Set())}
                 />
@@ -1143,7 +1154,7 @@ const Dashboard = () => {
                                 </div>
                               </td>
                               <td className="dash-avg-val-col">
-                                {formatCurrency(avg.amount, { masked: isPrivacyMode })}
+                                {formatCurrency(avg.amount)}
                               </td>
                             </tr>
                           );
@@ -1165,7 +1176,6 @@ const Dashboard = () => {
               onToggleExcludeCategory={handleToggleExcludeCategory}
               onResetFilter={handleResetCategoryFilter}
               title="Category Breakdown"
-              isPrivacyMode={isPrivacyMode}
               hasActiveFilter={excludedCategoryIds.size > 0}
             />
 
@@ -1184,10 +1194,7 @@ const Dashboard = () => {
                   <span className="dash-kpi-badge emerald">{incomeBadgeText}</span>
                 </div>
                 <div className="dash-kpi-value">
-                  <AnimatedNumber
-                    value={displayedPeriodIncome}
-                    masked={isPrivacyMode}
-                  />
+                  <AnimatedNumber value={displayedPeriodIncome} />
                 </div>
                 <p
                   className="dash-kpi-subtitle"
@@ -1195,14 +1202,14 @@ const Dashboard = () => {
                     timeframe === 'annual'
                       ? `${selectedYear} posted inflow`
                       : scheduledPeriodIncome > 0
-                        ? `${formatCurrency(postedPeriodIncome, { masked: isPrivacyMode })} posted · ${formatCurrency(scheduledPeriodIncome, { masked: isPrivacyMode })} scheduled`
+                        ? `${formatCurrency(postedPeriodIncome)} posted · ${formatCurrency(scheduledPeriodIncome)} scheduled`
                         : format(new Date(selectedYear, selectedMonth, 1), 'MMMM yyyy')
                   }
                 >
                   {timeframe === 'annual'
                     ? `${selectedYear} posted inflow`
                     : scheduledPeriodIncome > 0
-                      ? `${formatCurrency(postedPeriodIncome, { masked: isPrivacyMode })} posted · ${formatCurrency(scheduledPeriodIncome, { masked: isPrivacyMode })} scheduled`
+                      ? `${formatCurrency(postedPeriodIncome)} posted · ${formatCurrency(scheduledPeriodIncome)} scheduled`
                       : format(new Date(selectedYear, selectedMonth, 1), 'MMMM yyyy')}
                 </p>
               </div>
@@ -1221,10 +1228,7 @@ const Dashboard = () => {
                   <span className="dash-kpi-badge violet">{expenseBadgeText}</span>
                 </div>
                 <div className="dash-kpi-value">
-                  <AnimatedNumber
-                    value={periodExpenses}
-                    masked={isPrivacyMode}
-                  />
+                  <AnimatedNumber value={periodExpenses} />
                 </div>
                 <p className="dash-kpi-subtitle">
                   {timeframe === 'annual'
@@ -1245,7 +1249,6 @@ const Dashboard = () => {
             monthLabel={monthLabel}
             totalIncome={aggregated.totalIncome}
             totalExpenses={aggregated.totalExpenses}
-            isPrivacyMode={isPrivacyMode}
             onQuickAdd={handleQuickAdd}
           />
 
@@ -1278,40 +1281,45 @@ const Dashboard = () => {
               <ul className="dash-tx-list">
                 {recentTransactions.map((tx) => {
                   const isIncome = tx.type === 'income';
+                  const txTarget = `${isIncome ? '/income' : '/expenses'}?month=${selectedMonth}&year=${selectedYear}&q=${encodeURIComponent(tx.description)}`;
 
                   return (
-                    <li key={tx.id} className="dash-tx-row">
-                      <div
-                        className={`dash-tx-avatar ${isIncome ? 'is-income' : 'is-expense'}`}
-                        aria-hidden="true"
+                    <li key={tx.id}>
+                      <Link
+                        to={txTarget}
+                        className="dash-tx-row dash-tx-row-link"
+                        title={`View "${tx.description}" in ${isIncome ? 'Income' : 'Expenses'}`}
                       >
-                        {isIncome ? (
-                          <ArrowDownLeft size={16} />
-                        ) : (
-                          <CategoryIcon
-                            categoryName={tx.categoryName}
-                            storedIcon={tx.categoryIcon}
-                            size={16}
-                          />
-                        )}
-                      </div>
+                        <div
+                          className={`dash-tx-avatar ${isIncome ? 'is-income' : 'is-expense'}`}
+                          aria-hidden="true"
+                        >
+                          {isIncome ? (
+                            <ArrowDownLeft size={16} />
+                          ) : (
+                            <CategoryIcon
+                              categoryName={tx.categoryName}
+                              storedIcon={tx.categoryIcon}
+                              size={16}
+                            />
+                          )}
+                        </div>
 
-                      <div className="dash-tx-meta">
-                        <span className="dash-tx-desc" title={tx.description}>
-                          {tx.description}
-                        </span>
-                        <span className="dash-tx-sub">
-                          {formatDate(tx.dateStr, 'MMM d')}
-                        </span>
-                      </div>
+                        <div className="dash-tx-meta">
+                          <span className="dash-tx-desc" title={tx.description}>
+                            {tx.description}
+                          </span>
+                          <span className="dash-tx-sub">
+                            {formatDate(tx.dateStr, 'MMM d')}
+                          </span>
+                        </div>
 
-                      <span
-                        className={`dash-tx-amount ${isIncome ? 'is-income' : 'is-expense'}`}
-                      >
-                        {isPrivacyMode
-                          ? '••••••'
-                          : `${isIncome ? '+' : '-'}${formatCurrency(tx.amount)}`}
-                      </span>
+                        <span
+                          className={`dash-tx-amount ${isIncome ? 'is-income' : 'is-expense'}`}
+                        >
+                          {`${isIncome ? '+' : '-'}${formatCurrency(tx.amount)}`}
+                        </span>
+                      </Link>
                     </li>
                   );
                 })}
@@ -1329,9 +1337,7 @@ const Dashboard = () => {
                   <span>Recurring</span>
                 </span>
                 <span className="dash-mini-count">
-                  {isPrivacyMode
-                    ? '••••••'
-                    : `${formatCurrency(recurringSummary.totalMonthlyExpense, { compact: true })}/mo`}
+                  {`${formatCurrency(recurringSummary.totalMonthlyExpense, { compact: true })}/mo`}
                 </span>
               </div>
 
@@ -1340,7 +1346,6 @@ const Dashboard = () => {
                   Ess.{' '}
                   {formatCurrency(recurringSummary.essentialMonthly, {
                     compact: true,
-                    masked: isPrivacyMode,
                   })}
                 </span>
                 <span aria-hidden="true">·</span>
@@ -1348,7 +1353,6 @@ const Dashboard = () => {
                   Wants{' '}
                   {formatCurrency(recurringSummary.wantsMonthly, {
                     compact: true,
-                    masked: isPrivacyMode,
                   })}
                 </span>
               </div>
@@ -1368,9 +1372,7 @@ const Dashboard = () => {
                         recurringSummary.nextItem.type === 'income' ? 'is-income' : ''
                       }`}
                     >
-                      {formatCurrency(recurringSummary.nextItem.amount, {
-                        masked: isPrivacyMode,
-                      })}
+                      {formatCurrency(recurringSummary.nextItem.amount)}
                     </span>
                   </div>
                 </div>
@@ -1443,7 +1445,6 @@ const Dashboard = () => {
                 <span className="dash-pace-val">
                   <AnimatedNumber
                     value={paceSummary.latest}
-                    masked={isPrivacyMode}
                     compact={paceSummary.latest >= 100000}
                   />
                 </span>
@@ -1510,7 +1511,7 @@ const Dashboard = () => {
                         <span className={`dash-cc-status is-${badge.tone}`}>{badge.label}</span>
                       </div>
                       <span className="dash-cc-amount tabular-nums">
-                        {formatCurrency(statement.totalAmount, { masked: isPrivacyMode })}
+                        {formatCurrency(statement.totalAmount)}
                       </span>
                     </div>
 
@@ -1586,7 +1587,6 @@ const Dashboard = () => {
           allExpenses={dashboardData?.allExpenses || expenses}
           bucketTransfers={bucketTransfers}
           schemaMigrationRequired={schemaMigrationRequired}
-          isPrivacyMode={isPrivacyMode}
           saving={budgetSaving}
           onSaveBudgetSettings={handleSaveBudgetSettings}
           onAddSinkingFund={handleAddSinkingFund}
@@ -1610,7 +1610,6 @@ const Dashboard = () => {
         categories={categories}
         anchorYear={selectedYear}
         anchorMonth={selectedMonth + 1}
-        isPrivacyMode={isPrivacyMode}
         onUpdatePaymentMethod={handleUpdatePaymentMethod}
       />
 
@@ -1621,7 +1620,6 @@ const Dashboard = () => {
         prevPlan={prevBudgetPlan}
         bucketTransfers={bucketTransfers}
         sinkingFunds={sinkingFunds}
-        isPrivacyMode={isPrivacyMode}
         saving={budgetSaving}
         onToggleVariableBillSettled={handleToggleVariableBillSettled}
         onAddBucketTransfer={handleAddBucketTransfer}

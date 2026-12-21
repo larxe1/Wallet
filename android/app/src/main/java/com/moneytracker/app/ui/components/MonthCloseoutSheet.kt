@@ -80,7 +80,6 @@ private val CLOSEOUT_STEPS = listOf(
 fun MonthCloseoutSheet(
     summary: MonthCloseoutSummary,
     sinkingFunds: List<SinkingFund>,
-    isPrivacyMode: Boolean,
     onToggleVariableBillSettled: (recurringId: String, nextSettled: Boolean) -> Unit,
     onLockProjectedEf: (amount: Double, transferDate: String, onComplete: (Boolean) -> Unit) -> Unit,
     onSweepLeftover: (
@@ -300,13 +299,13 @@ fun MonthCloseoutSheet(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
-                                                text = "Spent ${FinanceMath.formatPhpCurrency(bill.actual, masked = isPrivacyMode)} of ${FinanceMath.formatPhpCurrency(bill.cap, masked = isPrivacyMode)} cap",
+                                                text = "Spent ${FinanceMath.formatPhpCurrency(bill.actual)} of ${FinanceMath.formatPhpCurrency(bill.cap)} cap",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = ObsidianColors.TextSecondary
                                             )
                                         }
                                         Text(
-                                            text = "+${FinanceMath.formatPhpCurrency(bill.leftover, compact = true, masked = isPrivacyMode)} left",
+                                            text = "+${FinanceMath.formatPhpCurrency(bill.leftover, compact = true)} left",
                                             style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                                             color = ObsidianColors.EmeraldBright
                                         )
@@ -375,14 +374,14 @@ fun MonthCloseoutSheet(
                                     color = ObsidianColors.TextSecondary
                                 )
                                 Text(
-                                    text = FinanceMath.formatPhpCurrency(summary.projectedEfRemaining, masked = isPrivacyMode),
+                                    text = FinanceMath.formatPhpCurrency(summary.projectedEfRemaining),
                                     style = MonoStyle.copy(fontSize = 17.sp, fontWeight = FontWeight.Bold),
                                     color = ObsidianColors.EmeraldBright
                                 )
                             }
                             Spacer(modifier = Modifier.height(12.dp))
                             EmeraldPrimaryButton(
-                                text = "Lock ${FinanceMath.formatPhpCurrency(summary.projectedEfRemaining, compact = true, masked = isPrivacyMode)} into Settled EF",
+                                text = "Lock ${FinanceMath.formatPhpCurrency(summary.projectedEfRemaining, compact = true)} into Settled EF",
                                 icon = Icons.Rounded.Lock,
                                 enabled = !isBusy,
                                 onClick = {
@@ -534,7 +533,7 @@ fun MonthCloseoutSheet(
                                                 color = ObsidianColors.TextPrimary
                                             )
                                             Text(
-                                                text = FinanceMath.formatPhpCurrency(amount, masked = isPrivacyMode),
+                                                text = FinanceMath.formatPhpCurrency(amount),
                                                 style = MonoStyle.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold),
                                                 color = ObsidianColors.EmeraldBright
                                             )
@@ -602,25 +601,25 @@ fun MonthCloseoutSheet(
 
                         ScorecardRow(
                             label = "Planned Income",
-                            value = FinanceMath.formatPhpCurrency(sc.income, masked = isPrivacyMode),
+                            value = FinanceMath.formatPhpCurrency(sc.income),
                             valueColor = ObsidianColors.EmeraldPrimary
                         )
                         HorizontalDivider(color = ObsidianColors.Hairline, modifier = Modifier.padding(vertical = 8.dp))
                         ScorecardRow(
                             label = "Total Spent",
-                            value = FinanceMath.formatPhpCurrency(sc.spent, masked = isPrivacyMode),
+                            value = FinanceMath.formatPhpCurrency(sc.spent),
                             valueColor = ObsidianColors.Danger
                         )
                         HorizontalDivider(color = ObsidianColors.Hairline, modifier = Modifier.padding(vertical = 8.dp))
                         ScorecardRow(
                             label = "Saved (EF + Sinking + Next Month)",
-                            value = FinanceMath.formatPhpCurrency(sc.saved, masked = isPrivacyMode),
+                            value = FinanceMath.formatPhpCurrency(sc.saved),
                             valueColor = ObsidianColors.SkyBlue
                         )
                         HorizontalDivider(color = ObsidianColors.Hairline, modifier = Modifier.padding(vertical = 8.dp))
                         ScorecardRow(
                             label = "Wants Left",
-                            value = FinanceMath.formatPhpCurrency(sc.wantsLeft, masked = isPrivacyMode),
+                            value = FinanceMath.formatPhpCurrency(sc.wantsLeft),
                             valueColor = if (sc.wantsLeft < 0.0) ObsidianColors.Danger else ObsidianColors.EmeraldBright
                         )
 
@@ -629,7 +628,7 @@ fun MonthCloseoutSheet(
                             val prefix = if (delta > 0.0) "+" else ""
                             ScorecardRow(
                                 label = "Spent vs Previous Month",
-                                value = "$prefix${FinanceMath.formatPhpCurrency(delta, masked = isPrivacyMode)}",
+                                value = "$prefix${FinanceMath.formatPhpCurrency(delta)}",
                                 valueColor = if (delta > 0.0) ObsidianColors.Danger else ObsidianColors.EmeraldBright
                             )
                         }

@@ -57,6 +57,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -159,6 +161,7 @@ private fun sanitizeIncomeAmountInput(raw: String): String {
 @Composable
 fun IncomeFormSheet(
     editingIncome: Income? = null,
+    isDuplicate: Boolean = false,
     wallets: List<Wallet>,
     sinkingFunds: List<SinkingFund> = emptyList(),
     defaultDate: String? = null,
@@ -171,10 +174,20 @@ fun IncomeFormSheet(
         budgetAllocation: String,
         sinkingFundId: String?,
         allocationSplits: IncomeAllocationSplits?
-    ) -> Unit
+    ) -> Unit,
+    onSaveAnother: ((
+        walletId: String,
+        amount: Double,
+        description: String,
+        incomeDate: String,
+        budgetAllocation: String,
+        sinkingFundId: String?,
+        allocationSplits: IncomeAllocationSplits?
+    ) -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val isEditing = editingIncome != null
+    val haptics = LocalHapticFeedback.current
+    val isEditing = editingIncome != null && !isDuplicate
     val activeSinkingFunds = remember(sinkingFunds) { sinkingFunds.filter { it.isActive } }
 
     var amountText by remember(editingIncome?.id) {
@@ -191,11 +204,16 @@ fun IncomeFormSheet(
                 ?: FinanceMath.primaryWallet(wallets)?.id.orEmpty()
         )
     }
-    var dateStr by remember(editingIncome?.id, defaultDate) {
-        val initial = editingIncome?.incomeDate
-            ?.let { FinanceMath.parseLocalDate(it)?.format(FinanceMath.ISO_DATE) }
-            ?: defaultDate?.let { FinanceMath.parseLocalDate(it)?.format(FinanceMath.ISO_DATE) }
-            ?: LocalDate.now().format(FinanceMath.ISO_DATE)
+    var dateStr by remember(editingIncome?.id, isDuplicate, defaultDate) {
+        val initial = if (isDuplicate) {
+            defaultDate?.let { FinanceMath.parseLocalDate(it)?.format(FinanceMath.ISO_DATE) }
+                ?: LocalDate.now().format(FinanceMath.ISO_DATE)
+        } else {
+            editingIncome?.incomeDate
+                ?.let { FinanceMath.parseLocalDate(it)?.format(FinanceMath.ISO_DATE) }
+                ?: defaultDate?.let { FinanceMath.parseLocalDate(it)?.format(FinanceMath.ISO_DATE) }
+                ?: LocalDate.now().format(FinanceMath.ISO_DATE)
+        }
         mutableStateOf(initial)
     }
     var selectedPreset by remember(editingIncome?.id) {
@@ -854,6 +872,135 @@ fun IncomeFormSheet(
 
             Spacer(modifier = Modifier.height(22.dp))
 
+            fun submitIncome(keepOpen: Boolean) {
+                val targetCallback = if (keepOpen && onSaveAnother != null) onSaveAnother else onSave
+                val parsedAmount = amountText.toDoubleOrNull()
+                val totalCents = parsedAmount?.let { FinanceMath.toCents(it) } ?: 0L
+                when {
+                    parsedAmount == null || parsedAmount <= 0.0 -> {
+                        validationError = "Enter an amount greater than 0"
+                    }
+                    selectedWalletId.isBlank() -> {
+                        validationError = "Account wallet is not loaded yet. Please try again."
+                    }
+                    selectedPreset == IncomePreset.SINKING &&
+                        sinkingFundId.isBlank() -> {
+                        validationError = "Choose a target sinking fund"
+                    }
+                    selectedPreset == IncomePreset.SPLIT_50_50 -> {
+                        val efCents = totalCents / 2L
+                        val wantsCents = totalCents - efCents
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        targetCallback(
+                            selectedWalletId,
+                            parsedAmount,
+                            description.trim(),
+                            dateStr,
+                            FinanceMath.INCOME_ALLOC_SPLIT,
+                            null,
+                            IncomeAllocationSplits(
+                                wants = FinanceMath.fromCents(wantsCents),
+                                emergency = FinanceMath.fromCents(efCents)
+                            )
+                        )
+                        if (keepOpen) {
+                            amountText = ""
+                            description = ""
+                            validationError = null
+                        }
+                    }
+                    selectedPreset == IncomePreset.CUSTOM_SPLIT -> {
+                        val wantsCents = max(0L, FinanceMath.toCents(splitWantsText.toDoubleOrNull() ?: 0.0))
+                        val groceryCents = max(0L, FinanceMath.toCents(splitGroceryText.toDoubleOrNull() ?: 0.0))
+                        val utilitiesCents = max(0L, FinanceMath.toCents(splitUtilitiesText.toDoubleOrNull() ?: 0.0))
+                        val efCents = max(0L, FinanceMath.toCents(splitEmergencyText.toDoubleOrNull() ?: 0.0))
+                        val sinkingCents = max(0L, FinanceMath.toCents(splitSinkingText.toDoubleOrNull() ?: 0.0))
+                        val nextMonthCents = max(0L, FinanceMath.toCents(splitNextMonthText.toDoubleOrNull() ?: 0.0))
+                        val sumCents = wantsCents + groceryCents + utilitiesCents + efCents + sinkingCents + nextMonthCents
+                        when {
+                            sumCents <= 0L -> {
+                                validationError = "Allocate at least ₱0.01 or choose Decide Later"
+                            }
+                            sumCents > totalCents -> {
+                                validationError = "Split total exceeds income amount"
+                            }
+                            sinkingCents > 0L && splitSinkingFundId.isBlank() -> {
+                                validationError = "Choose a target sinking fund for the Sinking split"
+                            }
+                            else -> {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                targetCallback(
+                                    selectedWalletId,
+                                    parsedAmount,
+                                    description.trim(),
+                                    dateStr,
+                                    FinanceMath.INCOME_ALLOC_SPLIT,
+                                    null,
+                                    IncomeAllocationSplits(
+                                        wants = FinanceMath.fromCents(wantsCents),
+                                        grocery = FinanceMath.fromCents(groceryCents),
+                                        utilities = FinanceMath.fromCents(utilitiesCents),
+                                        emergency = FinanceMath.fromCents(efCents),
+                                        sinking = FinanceMath.fromCents(sinkingCents),
+                                        sinkingFundId = if (sinkingCents > 0L) splitSinkingFundId.takeIf { it.isNotBlank() } else null,
+                                        nextMonth = FinanceMath.fromCents(nextMonthCents)
+                                    )
+                                )
+                                if (keepOpen) {
+                                    amountText = ""
+                                    description = ""
+                                    splitWantsText = ""
+                                    splitGroceryText = ""
+                                    splitUtilitiesText = ""
+                                    splitEmergencyText = ""
+                                    splitSinkingText = ""
+                                    splitNextMonthText = ""
+                                    validationError = null
+                                }
+                            }
+                        }
+                    }
+                    else -> {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        targetCallback(
+                            selectedWalletId,
+                            parsedAmount,
+                            description.trim(),
+                            dateStr,
+                            selectedPreset.allocKey,
+                            sinkingFundId.takeIf {
+                                selectedPreset == IncomePreset.SINKING && it.isNotBlank()
+                            },
+                            null
+                        )
+                        if (keepOpen) {
+                            amountText = ""
+                            description = ""
+                            validationError = null
+                        }
+                    }
+                }
+            }
+
+            if (!isEditing && onSaveAnother != null) {
+                OutlinedButton(
+                    onClick = { submitIncome(keepOpen = true) },
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, ObsidianColors.EmeraldPrimary.copy(alpha = 0.5f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = ObsidianColors.EmeraldBright),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 46.dp)
+                ) {
+                    Text(
+                        text = "Save & Add Another",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+            }
+
             // Footer Actions
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -880,90 +1027,7 @@ fun IncomeFormSheet(
 
                 EmeraldPrimaryButton(
                     text = if (isEditing) "Save Changes" else "Save Income",
-                    onClick = {
-                        val parsedAmount = amountText.toDoubleOrNull()
-                        val totalCents = parsedAmount?.let { FinanceMath.toCents(it) } ?: 0L
-                        when {
-                            parsedAmount == null || parsedAmount <= 0.0 -> {
-                                validationError = "Enter an amount greater than 0"
-                            }
-                            selectedWalletId.isBlank() -> {
-                                validationError = "Account wallet is not loaded yet. Please try again."
-                            }
-                            selectedPreset == IncomePreset.SINKING &&
-                                sinkingFundId.isBlank() -> {
-                                validationError = "Choose a target sinking fund"
-                            }
-                            selectedPreset == IncomePreset.SPLIT_50_50 -> {
-                                val efCents = totalCents / 2L
-                                val wantsCents = totalCents - efCents
-                                onSave(
-                                    selectedWalletId,
-                                    parsedAmount,
-                                    description.trim(),
-                                    dateStr,
-                                    FinanceMath.INCOME_ALLOC_SPLIT,
-                                    null,
-                                    IncomeAllocationSplits(
-                                        wants = FinanceMath.fromCents(wantsCents),
-                                        emergency = FinanceMath.fromCents(efCents)
-                                    )
-                                )
-                            }
-                            selectedPreset == IncomePreset.CUSTOM_SPLIT -> {
-                                val wantsCents = max(0L, FinanceMath.toCents(splitWantsText.toDoubleOrNull() ?: 0.0))
-                                val groceryCents = max(0L, FinanceMath.toCents(splitGroceryText.toDoubleOrNull() ?: 0.0))
-                                val utilitiesCents = max(0L, FinanceMath.toCents(splitUtilitiesText.toDoubleOrNull() ?: 0.0))
-                                val efCents = max(0L, FinanceMath.toCents(splitEmergencyText.toDoubleOrNull() ?: 0.0))
-                                val sinkingCents = max(0L, FinanceMath.toCents(splitSinkingText.toDoubleOrNull() ?: 0.0))
-                                val nextMonthCents = max(0L, FinanceMath.toCents(splitNextMonthText.toDoubleOrNull() ?: 0.0))
-                                val sumCents = wantsCents + groceryCents + utilitiesCents + efCents + sinkingCents + nextMonthCents
-                                when {
-                                    sumCents <= 0L -> {
-                                        validationError = "Allocate at least ₱0.01 or choose Decide Later"
-                                    }
-                                    sumCents > totalCents -> {
-                                        validationError = "Split total exceeds income amount"
-                                    }
-                                    sinkingCents > 0L && splitSinkingFundId.isBlank() -> {
-                                        validationError = "Choose a target sinking fund for the Sinking split"
-                                    }
-                                    else -> {
-                                        onSave(
-                                            selectedWalletId,
-                                            parsedAmount,
-                                            description.trim(),
-                                            dateStr,
-                                            FinanceMath.INCOME_ALLOC_SPLIT,
-                                            null,
-                                            IncomeAllocationSplits(
-                                                wants = FinanceMath.fromCents(wantsCents),
-                                                grocery = FinanceMath.fromCents(groceryCents),
-                                                utilities = FinanceMath.fromCents(utilitiesCents),
-                                                emergency = FinanceMath.fromCents(efCents),
-                                                sinking = FinanceMath.fromCents(sinkingCents),
-                                                sinkingFundId = if (sinkingCents > 0L) splitSinkingFundId.takeIf { it.isNotBlank() } else null,
-                                                nextMonth = FinanceMath.fromCents(nextMonthCents)
-                                            )
-                                        )
-                                    }
-                                }
-                            }
-                            else -> {
-                                onSave(
-                                    selectedWalletId,
-                                    parsedAmount,
-                                    description.trim(),
-                                    dateStr,
-                                    selectedPreset.allocKey,
-                                    sinkingFundId.takeIf {
-                                        selectedPreset == IncomePreset.SINKING && it.isNotBlank()
-                                    },
-                                    null
-                                )
-                            }
-                        }
-                    },
+                    onClick = { submitIncome(keepOpen = false) },
                     modifier = Modifier.weight(1.4f)
                 )
             }

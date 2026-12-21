@@ -41,7 +41,6 @@ export default function BucketTransferModal({
   bucketTransfers = [],
   initialFromBucket = 'emergency',
   initialToBucket = 'wants',
-  isPrivacyMode = false,
   saving = false,
   onAddBucketTransfer,
   onDeleteBucketTransfer,
@@ -68,7 +67,7 @@ export default function BucketTransferModal({
   const [deletingId, setDeletingId] = useState(null);
   const wasOpenRef = useRef(false);
 
-  const fmt = (val) => formatCurrency(val, { masked: isPrivacyMode });
+  const fmt = (val) => formatCurrency(val);
 
   const sinkingFundList = useMemo(() => {
     const contributions = Array.isArray(plan?.sinkingFundContributions)

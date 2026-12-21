@@ -18,7 +18,6 @@ const DOT_COLORS = ['#8E7CF8', '#28C991', '#C8F865', '#38BDF8', '#F0B44A', '#F06
 
 export default function SpendingChart({
   data = [],
-  isPrivacyMode = false,
   hasActiveFilter = false,
   onResetFilter,
 }) {
@@ -89,7 +88,7 @@ export default function SpendingChart({
                   <span className="spending-cat-share">{sharePct}%</span>
                 </div>
                 <span className="spending-cat-amount">
-                  {formatCurrency(amount, { masked: isPrivacyMode })}
+                  {formatCurrency(amount)}
                 </span>
               </div>
 

@@ -11,7 +11,6 @@ export default function BalanceCard({
   monthLabel = '',
   totalIncome = 0,
   totalExpenses = 0,
-  isPrivacyMode = false,
   onQuickAdd,
 }) {
   const [periodMode, setPeriodMode] = useState('month');
@@ -192,8 +191,8 @@ export default function BalanceCard({
             </span>
           )}
         </div>
-        <div className={`bc-balance ${isNegative && !isPrivacyMode ? 'is-negative' : ''}`}>
-          <AnimatedNumber value={balance} masked={isPrivacyMode} />
+        <div className={`bc-balance ${isNegative ? 'is-negative' : ''}`}>
+          <AnimatedNumber value={balance} />
         </div>
       </div>
 
@@ -203,7 +202,7 @@ export default function BalanceCard({
             {isMonthMode ? 'This Month Inflow' : 'All-Time Inflow'}
           </span>
           <span className="bc-stat-value">
-            <AnimatedNumber value={inflow} masked={isPrivacyMode} />
+            <AnimatedNumber value={inflow} />
           </span>
         </div>
         <div className="bc-stat bc-stat-right">
@@ -211,7 +210,7 @@ export default function BalanceCard({
             {isMonthMode ? 'This Month Outflow' : 'All-Time Outflow'}
           </span>
           <span className="bc-stat-value">
-            <AnimatedNumber value={outflow} masked={isPrivacyMode} />
+            <AnimatedNumber value={outflow} />
           </span>
         </div>
       </div>

@@ -247,5 +247,47 @@ test('buildFullBackupJson and validateBackupJson round-trip debts and debt_payme
   assert.deepEqual(res.warnings, []);
   assert.equal(res.summary.counts.debts, 1);
   assert.equal(res.summary.counts.debt_payments, 1);
+  assert.equal(res.summary.counts.category_keyword_stats, 0);
   assert.equal(res.summary.totalRecords, 7);
+});
+
+test('buildFullBackupJson and validateBackupJson round-trip category_keyword_stats and remain backward compatible', () => {
+  const jsonText = buildFullBackupJson({
+    exportedAt: '2026-12-21T12:00:00.000Z',
+    appVersion: '1.8.0',
+    wallets: [{ id: 'w1', name: 'My Wallet' }],
+    categories: [{ id: 'c1', name: 'Grocery' }],
+    paymentMethods: [{ id: 'pm1', label: 'Cash', type: 'cash' }],
+    expenses: [],
+    income: [],
+    categoryKeywordStats: [
+      { keyword: 'savemore', category_id: 'c1', hit_count: 5 },
+      { keyword: 'puregold', category_id: 'c1', hit_count: 3 },
+    ],
+  });
+
+  const res = validateBackupJson(jsonText);
+  assert.equal(res.valid, true);
+  assert.deepEqual(res.errors, []);
+  assert.deepEqual(res.warnings, []);
+  assert.equal(res.summary.counts.category_keyword_stats, 2);
+  assert.equal(res.summary.totalRecords, 5);
+  assert.equal(res.parsed.data.category_keyword_stats.length, 2);
+
+  // Older backup missing category_keyword_stats stays valid with count 0
+  const legacyObj = JSON.parse(jsonText);
+  delete legacyObj.data.category_keyword_stats;
+  delete legacyObj.counts.category_keyword_stats;
+  const legacyRes = validateBackupJson(legacyObj);
+  assert.equal(legacyRes.valid, true);
+  assert.deepEqual(legacyRes.errors, []);
+  assert.equal(legacyRes.summary.counts.category_keyword_stats, 0);
+  assert.equal(legacyRes.summary.totalRecords, 3);
+
+  // Non-array category_keyword_stats fails validation cleanly
+  const badObj = JSON.parse(jsonText);
+  badObj.data.category_keyword_stats = { bad: true };
+  const badRes = validateBackupJson(badObj);
+  assert.equal(badRes.valid, false);
+  assert.ok(badRes.errors.some((e) => e.includes('category_keyword_stats')));
 });

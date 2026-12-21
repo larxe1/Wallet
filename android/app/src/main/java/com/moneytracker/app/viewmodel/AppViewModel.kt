@@ -8,7 +8,9 @@ import com.moneytracker.app.data.local.BillReminderStore
 import com.moneytracker.app.data.local.OfflineQueueStore
 import com.moneytracker.app.data.local.SessionStore
 import com.moneytracker.app.data.local.WidgetSnapshotStore
+import com.moneytracker.app.data.model.AiExportFormat
 import com.moneytracker.app.data.model.AuthSession
+import com.moneytracker.app.data.model.BackupValidationResult
 import com.moneytracker.app.data.model.BillReminderSettings
 import com.moneytracker.app.data.model.BucketTransfer
 import com.moneytracker.app.data.model.BudgetForecast
@@ -25,9 +27,11 @@ import com.moneytracker.app.data.model.Debt
 import com.moneytracker.app.data.model.DebtPayment
 import com.moneytracker.app.data.model.EntityUsageCount
 import com.moneytracker.app.data.model.Expense
+import com.moneytracker.app.data.model.ExpenseGroupSplitResult
 import com.moneytracker.app.data.model.FlexiblePendingItem
 import com.moneytracker.app.data.model.GlobalSearchFilters
 import com.moneytracker.app.data.model.GlobalSearchResult
+import com.moneytracker.app.data.model.GroupSplitDebtDraft
 import com.moneytracker.app.data.model.Income
 import com.moneytracker.app.data.model.IncomeAllocationSplits
 import com.moneytracker.app.data.model.InstallmentGroupUpdate
@@ -202,7 +206,6 @@ data class DashboardUiState(
     val selectedYear: Int = initialClampedYearMonth().first,
     val selectedMonth: Int = initialClampedYearMonth().second,
     val timeframe: DashboardTimeframe = DashboardTimeframe.MONTHLY,
-    val isPrivacyMode: Boolean = true,
     val excludedCategoryIds: Set<String> = emptySet(),
     val activeChartTab: DashboardChartTab = DashboardChartTab.TREND,
     val summary: DashboardSummary? = null,
@@ -450,10 +453,6 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
         if (timeframe == _uiState.value.timeframe) return
         _uiState.update { it.copy(timeframe = timeframe) }
         refresh()
-    }
-
-    fun togglePrivacyMode() {
-        _uiState.update { it.copy(isPrivacyMode = !it.isPrivacyMode) }
     }
 
     fun setActiveChartTab(tab: DashboardChartTab) {
@@ -883,6 +882,89 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
                 _uiState.update { it.copy(error = err.message ?: "Failed to add income") }
                 onComplete(false)
             }
+        }
+    }
+
+    fun createExpenseWithGroupSplit(
+        walletId: String,
+        categoryId: String?,
+        paymentMethodId: String?,
+        amount: Double,
+        description: String?,
+        expenseDate: String,
+        installmentMonths: Int = 1,
+        expenseClass: String? = null,
+        variableBillId: String? = null,
+        useEmergencyFund: Boolean = false,
+        sinkingFundId: String? = null,
+        splitDrafts: List<GroupSplitDebtDraft>,
+        onComplete: (ExpenseGroupSplitResult) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val result = repository.createExpenseWithGroupSplit(
+                walletId = walletId,
+                categoryId = categoryId,
+                paymentMethodId = paymentMethodId,
+                amount = amount,
+                description = description,
+                expenseDate = expenseDate,
+                installmentMonths = installmentMonths,
+                expenseClass = expenseClass,
+                variableBillId = variableBillId,
+                useEmergencyFund = useEmergencyFund,
+                sinkingFundId = sinkingFundId,
+                splitDrafts = splitDrafts
+            )
+            val updatedSmart = repository.getCachedSmartCategoryData()
+            _uiState.update {
+                it.copy(
+                    keywordStats = updatedSmart.keywordStats,
+                    usageSummaries = updatedSmart.usageSummaries,
+                    error = if (!result.expenseSaved || result.failedBorrowers.isNotEmpty()) {
+                        result.errorMessage
+                    } else {
+                        null
+                    },
+                    message = if (result.expenseSaved && result.failedBorrowers.isEmpty()) {
+                        if (result.debtsCreated > 0) {
+                            "Expense added & ${result.debtsCreated} IOU(s) created"
+                        } else {
+                            "Expense added"
+                        }
+                    } else {
+                        null
+                    }
+                )
+            }
+            onComplete(result)
+        }
+    }
+
+    fun restoreExpense(expense: Expense, onComplete: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            runCatching { repository.restoreExpense(expense) }
+                .onSuccess {
+                    _uiState.update { it.copy(message = "Expense restored") }
+                    onComplete(true)
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(error = err.message ?: "Failed to restore expense") }
+                    onComplete(false)
+                }
+        }
+    }
+
+    fun restoreIncome(income: Income, onComplete: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            runCatching { repository.restoreIncome(income) }
+                .onSuccess {
+                    _uiState.update { it.copy(message = "Income restored") }
+                    onComplete(true)
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(error = err.message ?: "Failed to restore income") }
+                    onComplete(false)
+                }
         }
     }
 
@@ -1353,6 +1435,63 @@ class ExpensesViewModel(private val repository: MoneyRepository) : ViewModel() {
         }
     }
 
+    fun createExpenseWithGroupSplit(
+        walletId: String,
+        categoryId: String?,
+        paymentMethodId: String?,
+        amount: Double,
+        description: String?,
+        expenseDate: String,
+        installmentMonths: Int = 1,
+        expenseClass: String? = null,
+        variableBillId: String? = null,
+        useEmergencyFund: Boolean = false,
+        sinkingFundId: String? = null,
+        splitDrafts: List<GroupSplitDebtDraft>,
+        onComplete: (ExpenseGroupSplitResult) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, error = null) }
+            val result = repository.createExpenseWithGroupSplit(
+                walletId = walletId,
+                categoryId = categoryId,
+                paymentMethodId = paymentMethodId,
+                amount = amount,
+                description = description,
+                expenseDate = expenseDate,
+                installmentMonths = installmentMonths,
+                expenseClass = expenseClass,
+                variableBillId = variableBillId,
+                useEmergencyFund = useEmergencyFund,
+                sinkingFundId = sinkingFundId,
+                splitDrafts = splitDrafts
+            )
+            val updatedSmart = repository.getCachedSmartCategoryData()
+            _uiState.update {
+                it.copy(
+                    keywordStats = updatedSmart.keywordStats,
+                    usageSummaries = updatedSmart.usageSummaries,
+                    isLoading = false,
+                    error = if (!result.expenseSaved || result.failedBorrowers.isNotEmpty()) {
+                        result.errorMessage
+                    } else {
+                        null
+                    },
+                    message = if (result.expenseSaved && result.failedBorrowers.isEmpty()) {
+                        if (result.debtsCreated > 0) {
+                            "Expense added & ${result.debtsCreated} IOU(s) created"
+                        } else {
+                            "Expense added"
+                        }
+                    } else {
+                        null
+                    }
+                )
+            }
+            onComplete(result)
+        }
+    }
+
     fun updateExpense(
         id: String,
         walletId: String,
@@ -1367,6 +1506,8 @@ class ExpensesViewModel(private val repository: MoneyRepository) : ViewModel() {
         sinkingFundId: String? = null,
         onComplete: (Boolean) -> Unit = {}
     ) {
+        val existing = _uiState.value.rawExpenses.firstOrNull { it.id == id }
+            ?: _uiState.value.allExpenses.firstOrNull { it.id == id }
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, error = null) }
             runCatching {
@@ -1381,10 +1522,20 @@ class ExpensesViewModel(private val repository: MoneyRepository) : ViewModel() {
                     expenseClass = expenseClass,
                     variableBillId = variableBillId,
                     useEmergencyFund = useEmergencyFund,
-                    sinkingFundId = sinkingFundId
+                    sinkingFundId = sinkingFundId,
+                    previousDescription = existing?.description,
+                    previousCategoryId = existing?.categoryId
                 )
             }.onSuccess {
-                _uiState.update { it.copy(isLoading = false, message = "Expense updated") }
+                val updatedSmart = repository.getCachedSmartCategoryData()
+                _uiState.update {
+                    it.copy(
+                        keywordStats = updatedSmart.keywordStats,
+                        usageSummaries = updatedSmart.usageSummaries,
+                        isLoading = false,
+                        message = "Expense updated"
+                    )
+                }
                 onComplete(true)
             }.onFailure { err ->
                 _uiState.update { it.copy(isLoading = false, error = err.message ?: "Failed to update expense") }
@@ -1398,6 +1549,20 @@ class ExpensesViewModel(private val repository: MoneyRepository) : ViewModel() {
             runCatching { repository.deleteExpense(id) }
                 .onSuccess { _uiState.update { it.copy(message = "Expense deleted") } }
                 .onFailure { err -> _uiState.update { it.copy(error = err.message ?: "Failed to delete expense") } }
+        }
+    }
+
+    fun restoreExpense(expense: Expense, onComplete: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            runCatching { repository.restoreExpense(expense) }
+                .onSuccess {
+                    _uiState.update { it.copy(message = "Expense restored") }
+                    onComplete(true)
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(error = err.message ?: "Failed to restore expense") }
+                    onComplete(false)
+                }
         }
     }
 
@@ -1699,6 +1864,20 @@ class IncomeViewModel(private val repository: MoneyRepository) : ViewModel() {
             runCatching { repository.deleteIncome(id) }
                 .onSuccess { _uiState.update { it.copy(message = "Income deleted") } }
                 .onFailure { err -> _uiState.update { it.copy(error = err.message ?: "Failed to delete income") } }
+        }
+    }
+
+    fun restoreIncome(income: Income, onComplete: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            runCatching { repository.restoreIncome(income) }
+                .onSuccess {
+                    _uiState.update { it.copy(message = "Income restored") }
+                    onComplete(true)
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(error = err.message ?: "Failed to restore income") }
+                    onComplete(false)
+                }
         }
     }
 
@@ -2039,6 +2218,61 @@ class CalendarViewModel(private val repository: MoneyRepository) : ViewModel() {
         }
     }
 
+    fun createExpenseWithGroupSplit(
+        walletId: String,
+        categoryId: String?,
+        paymentMethodId: String?,
+        amount: Double,
+        description: String?,
+        expenseDate: String,
+        installmentMonths: Int = 1,
+        expenseClass: String? = null,
+        variableBillId: String? = null,
+        useEmergencyFund: Boolean = false,
+        sinkingFundId: String? = null,
+        splitDrafts: List<GroupSplitDebtDraft>,
+        onComplete: (ExpenseGroupSplitResult) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val result = repository.createExpenseWithGroupSplit(
+                walletId = walletId,
+                categoryId = categoryId,
+                paymentMethodId = paymentMethodId,
+                amount = amount,
+                description = description,
+                expenseDate = expenseDate,
+                installmentMonths = installmentMonths,
+                expenseClass = expenseClass,
+                variableBillId = variableBillId,
+                useEmergencyFund = useEmergencyFund,
+                sinkingFundId = sinkingFundId,
+                splitDrafts = splitDrafts
+            )
+            val updatedSmart = repository.getCachedSmartCategoryData()
+            _uiState.update {
+                it.copy(
+                    keywordStats = updatedSmart.keywordStats,
+                    usageSummaries = updatedSmart.usageSummaries,
+                    error = if (!result.expenseSaved || result.failedBorrowers.isNotEmpty()) {
+                        result.errorMessage
+                    } else {
+                        null
+                    },
+                    message = if (result.expenseSaved && result.failedBorrowers.isEmpty()) {
+                        if (result.debtsCreated > 0) {
+                            "Expense added & ${result.debtsCreated} IOU(s) created"
+                        } else {
+                            "Expense added"
+                        }
+                    } else {
+                        null
+                    }
+                )
+            }
+            onComplete(result)
+        }
+    }
+
     fun deleteExpense(id: String) {
         viewModelScope.launch {
             runCatching { repository.deleteExpense(id) }
@@ -2047,11 +2281,39 @@ class CalendarViewModel(private val repository: MoneyRepository) : ViewModel() {
         }
     }
 
+    fun restoreExpense(expense: Expense, onComplete: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            runCatching { repository.restoreExpense(expense) }
+                .onSuccess {
+                    _uiState.update { it.copy(message = "Expense restored") }
+                    onComplete(true)
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(error = err.message ?: "Failed to restore expense") }
+                    onComplete(false)
+                }
+        }
+    }
+
     fun deleteIncome(id: String) {
         viewModelScope.launch {
             runCatching { repository.deleteIncome(id) }
                 .onSuccess { _uiState.update { it.copy(message = "Income deleted") } }
                 .onFailure { err -> _uiState.update { it.copy(error = err.message ?: "Failed to delete income") } }
+        }
+    }
+
+    fun restoreIncome(income: Income, onComplete: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            runCatching { repository.restoreIncome(income) }
+                .onSuccess {
+                    _uiState.update { it.copy(message = "Income restored") }
+                    onComplete(true)
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(error = err.message ?: "Failed to restore income") }
+                    onComplete(false)
+                }
         }
     }
 
@@ -2321,11 +2583,13 @@ data class SettingsUiState(
     val aiExportYear: Int = initialClampedYearMonth().first,
     val aiExportMonth: Int = initialClampedYearMonth().second,
     val aiExportIncludeAllTime: Boolean = true,
+    val aiExportFormat: AiExportFormat = AiExportFormat.MARKDOWN,
     val aiExportPeriodLabel: String = "",
     val aiExportMarkdown: String? = null,
     val aiExportSectionCount: Int = 0,
     val aiExportLineCount: Int = 0,
     val aiExportRecordCount: Int = 0,
+    val backupValidation: BackupValidationResult? = null,
     val pendingOfflineCount: Int = 0,
     val billReminderSettings: BillReminderSettings = BillReminderSettings(),
     val budgetSettings: BudgetSettings = BudgetSettings(),
@@ -2471,7 +2735,8 @@ class SettingsViewModel(private val repository: MoneyRepository) : ViewModel() {
             variableBillMonths = bundle.variableBillMonths,
             today = now,
             leadDays = 14,
-            includeFlexible = true
+            includeFlexible = true,
+            debts = bundle.debts
         )
         val periodLabel = YearMonth.of(curYear, curMonth.coerceIn(1, 12))
             .atDay(1)
@@ -2522,6 +2787,231 @@ class SettingsViewModel(private val repository: MoneyRepository) : ViewModel() {
         if (clampedY == _uiState.value.aiExportYear && clampedM == _uiState.value.aiExportMonth) return
         _uiState.update { it.copy(aiExportYear = clampedY, aiExportMonth = clampedM) }
         refresh()
+    }
+
+    fun setAiExportFormat(format: AiExportFormat) {
+        _uiState.update { it.copy(aiExportFormat = format) }
+    }
+
+    fun buildAiExportContent(format: AiExportFormat = _uiState.value.aiExportFormat): String? {
+        val state = _uiState.value
+        val markdown = state.aiExportMarkdown
+        return when (format) {
+            AiExportFormat.MARKDOWN -> markdown
+            AiExportFormat.PRINT_HTML -> {
+                if (markdown.isNullOrBlank()) return null
+                val title = if (state.aiExportPeriodLabel.isNotBlank()) {
+                    "Money Tracker AI Finance Report (${state.aiExportPeriodLabel})"
+                } else {
+                    "Money Tracker AI Finance Report"
+                }
+                AiFinanceExport.buildPrintHtmlReport(markdown = markdown, title = title)
+            }
+            AiExportFormat.JSON -> {
+                val bundle = cachedExportBundle ?: return null
+                buildAiJsonFromBundle(
+                    bundle = bundle,
+                    curYear = cachedExportYear,
+                    curMonth = cachedExportMonth,
+                    includeAllTime = state.aiExportIncludeAllTime
+                )
+            }
+        }
+    }
+
+    fun exportAiReport(
+        format: AiExportFormat = _uiState.value.aiExportFormat,
+        onResult: (String?) -> Unit
+    ) {
+        val immediate = buildAiExportContent(format)
+        if (immediate != null) {
+            onResult(immediate)
+            return
+        }
+        viewModelScope.launch {
+            val curYear = _uiState.value.aiExportYear
+            val curMonth = _uiState.value.aiExportMonth
+            val includeAllTime = _uiState.value.aiExportIncludeAllTime
+            _uiState.update { it.copy(isExporting = true, error = null) }
+            runCatching {
+                repository.fetchDashboardBundle(
+                    year = curYear,
+                    month = curMonth,
+                    timeframe = DashboardTimeframe.MONTHLY
+                )
+            }.onSuccess { bundle ->
+                cachedExportBundle = bundle
+                cachedExportYear = curYear
+                cachedExportMonth = curMonth
+                val (periodLabel, markdown, counts) = buildAiSnapshotFromBundle(
+                    bundle = bundle,
+                    curYear = curYear,
+                    curMonth = curMonth,
+                    includeAllTime = includeAllTime
+                )
+                _uiState.update {
+                    it.copy(
+                        aiExportPeriodLabel = periodLabel,
+                        aiExportMarkdown = markdown,
+                        aiExportSectionCount = counts.first,
+                        aiExportLineCount = counts.second,
+                        aiExportRecordCount = counts.third,
+                        isExporting = false
+                    )
+                }
+                onResult(buildAiExportContent(format))
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(isExporting = false, error = err.message ?: "Failed to generate AI report")
+                }
+                onResult(null)
+            }
+        }
+    }
+
+    private fun buildAiJsonFromBundle(
+        bundle: DashboardBundle,
+        curYear: Int,
+        curMonth: Int,
+        includeAllTime: Boolean
+    ): String {
+        val visibleIds = bundle.summary.walletsData.map { it.wallet.id }.toSet()
+        val now = LocalDate.now()
+        val cashOnHand = FinanceMath.computeCashOnHand(
+            income = bundle.allIncome,
+            expenses = bundle.allExpenses,
+            recurringTransactions = bundle.recurring,
+            selectedYear = curYear,
+            selectedMonth = curMonth,
+            nowYear = now.year,
+            nowMonth = now.monthValue,
+            visibleWalletIds = visibleIds
+        )
+        val budgetPlan = FinanceMath.computeBudgetPlan(
+            year = curYear,
+            month = curMonth,
+            monthExpenses = bundle.monthExpenses,
+            monthIncome = bundle.monthIncome,
+            recurring = bundle.recurring,
+            budgetSettings = bundle.budgetSettings,
+            sinkingFunds = bundle.sinkingFunds,
+            variableBillMonths = bundle.variableBillMonths,
+            visibleWalletIds = visibleIds,
+            allIncome = bundle.allIncome,
+            allExpenses = bundle.allExpenses,
+            bucketTransfers = bundle.bucketTransfers
+        )
+        val prevYm = YearMonth.of(curYear, curMonth.coerceIn(1, 12)).minusMonths(1)
+        val prevPlan = if (!FinanceMath.isBeforeMonthFloor(prevYm.year, prevYm.monthValue)) {
+            val prevStart = prevYm.atDay(1).format(FinanceMath.ISO_DATE)
+            val prevEnd = prevYm.atEndOfMonth().format(FinanceMath.ISO_DATE)
+            FinanceMath.computeBudgetPlan(
+                year = prevYm.year,
+                month = prevYm.monthValue,
+                monthExpenses = bundle.allExpenses.filter { it.expenseDate.take(10) in prevStart..prevEnd },
+                monthIncome = bundle.allIncome.filter { it.incomeDate.take(10) in prevStart..prevEnd },
+                recurring = bundle.recurring,
+                budgetSettings = bundle.budgetSettings,
+                sinkingFunds = bundle.sinkingFunds,
+                variableBillMonths = bundle.variableBillMonths,
+                visibleWalletIds = visibleIds,
+                allIncome = bundle.allIncome,
+                allExpenses = bundle.allExpenses,
+                bucketTransfers = bundle.bucketTransfers
+            )
+        } else {
+            null
+        }
+        val todaySpent = FinanceMath.computeTodaySpent(
+            expenses = bundle.allExpenses,
+            visibleWalletIds = visibleIds,
+            today = now
+        )
+        val paceSummary = FinanceMath.computePaceDelta(bundle.summary.trendData)
+        val recurringSummary = FinanceMath.computeRecurringSummary(
+            items = bundle.recurring,
+            today = now,
+            visibleWalletIds = visibleIds
+        )
+        val monthCloseout = FinanceMath.computeMonthCloseoutSummary(
+            plan = budgetPlan,
+            prevPlan = prevPlan,
+            bucketTransfers = bundle.bucketTransfers,
+            today = now
+        )
+        val cardStatements = bundle.paymentMethods
+            .filter { it.type.equals("credit", ignoreCase = true) && it.statementCutoffDay != null }
+            .flatMap { card ->
+                FinanceMath.listCreditCardStatements(
+                    card = card,
+                    anchorYear = curYear,
+                    anchorMonth = curMonth,
+                    expenses = bundle.allExpenses,
+                    today = now,
+                    monthsBack = 2,
+                    monthsForward = 1
+                )
+            }
+        val installmentPlans = FinanceMath.computeInstallmentPlans(
+            allExpenses = bundle.allExpenses,
+            today = now
+        )
+        val upcomingReminders = FinanceMath.computeUpcomingBillReminders(
+            recurring = bundle.recurring,
+            paymentMethods = bundle.paymentMethods,
+            monthExpenses = bundle.monthExpenses,
+            allExpenses = bundle.allExpenses,
+            variableBillMonths = bundle.variableBillMonths,
+            today = now,
+            leadDays = 14,
+            includeFlexible = true,
+            debts = bundle.debts
+        )
+        val periodLabel = YearMonth.of(curYear, curMonth.coerceIn(1, 12))
+            .atDay(1)
+            .format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.US))
+        return AiFinanceExport.buildJsonReport(
+            periodLabel = periodLabel,
+            generatedDate = now.format(FinanceMath.ISO_DATE),
+            plan = budgetPlan,
+            budgetSettings = bundle.budgetSettings,
+            cashOnHand = cashOnHand,
+            recurring = bundle.recurring,
+            sinkingFunds = bundle.sinkingFunds,
+            monthExpenses = bundle.monthExpenses,
+            monthIncome = bundle.monthIncome,
+            categories = bundle.categories,
+            year = curYear,
+            month = curMonth,
+            prevPlan = prevPlan,
+            dashboardSummary = bundle.summary,
+            todaySpent = todaySpent,
+            paceSummary = paceSummary,
+            recurringSummary = recurringSummary,
+            wallets = bundle.wallets,
+            paymentMethods = bundle.paymentMethods,
+            allExpenses = bundle.allExpenses,
+            allIncome = bundle.allIncome,
+            variableBillMonths = bundle.variableBillMonths,
+            bucketTransfers = bundle.bucketTransfers,
+            creditCardStatements = cardStatements,
+            installmentPlans = installmentPlans,
+            monthCloseout = monthCloseout,
+            upcomingReminders = upcomingReminders,
+            debts = bundle.debts,
+            debtPayments = bundle.debtPayments,
+            includeAllTimeHistory = includeAllTime
+        )
+    }
+
+    fun verifyBackupJson(rawJson: String): BackupValidationResult {
+        val result = FinanceMath.validateBackupJson(rawJson)
+        _uiState.update { it.copy(backupValidation = result) }
+        return result
+    }
+
+    fun clearBackupValidation() {
+        _uiState.update { it.copy(backupValidation = null) }
     }
 
     fun setAiExportIncludeAllTime(include: Boolean) {
@@ -2775,10 +3265,20 @@ class SettingsViewModel(private val repository: MoneyRepository) : ViewModel() {
 
     fun updateBillReminderSettings(settings: BillReminderSettings) {
         repository.updateBillReminderSettings(settings)
+        val persisted = repository.billReminderStore.getSettings()
         _uiState.update {
             it.copy(
-                billReminderSettings = repository.billReminderSettingsFlow.value,
-                message = if (settings.enabled) "Bill reminders enabled" else "Bill reminders paused"
+                billReminderSettings = persisted,
+                message = if (persisted.enabled) {
+                    String.format(
+                        Locale.US,
+                        "Bill reminders scheduled for %02d:%02d",
+                        persisted.hourOfDay,
+                        persisted.minute
+                    )
+                } else {
+                    "Bill reminders paused"
+                }
             )
         }
     }
@@ -3147,10 +3647,20 @@ class DebtsViewModel(private val repository: MoneyRepository) : ViewModel() {
         }
     }
 
-    fun deleteDebtPayment(payment: DebtPayment) {
+    fun deleteDebtPayment(payment: DebtPayment, deleteLinkedIncome: Boolean = false) {
         viewModelScope.launch {
-            runCatching { repository.deleteDebtPayment(payment) }
-                .onSuccess { _uiState.update { it.copy(message = "Payment removed") } }
+            runCatching { repository.deleteDebtPayment(payment, deleteLinkedIncome = deleteLinkedIncome) }
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            message = if (deleteLinkedIncome && !payment.incomeId.isNullOrBlank()) {
+                                "Payment and linked income removed"
+                            } else {
+                                "Payment removed"
+                            }
+                        )
+                    }
+                }
                 .onFailure { err -> _uiState.update { it.copy(error = err.message ?: "Failed to remove payment") } }
         }
     }

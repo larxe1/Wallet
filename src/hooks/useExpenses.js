@@ -205,21 +205,24 @@ export const useExpenses = (month, year) => {
     [user],
   );
 
-  const fetchExpenses = async (filters = {}) => {
-    if (!user) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const { data: expenses, error: err } = await fetchAllPages(buildExpensesQuery(filters));
+  const fetchExpenses = useCallback(
+    async (filters = {}, { silent = false } = {}) => {
+      if (!user) return;
+      if (!silent) setLoading(true);
+      setError(null);
+      try {
+        const { data: expenses, error: err } = await fetchAllPages(buildExpensesQuery(filters));
 
-      if (err) throw err;
-      setData((expenses || []).map(normalizeExpenseRow));
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  };
+        if (err) throw err;
+        setData((expenses || []).map(normalizeExpenseRow));
+      } catch (err) {
+        setError(err.message);
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [user, buildExpensesQuery],
+  );
 
   const fetchAllExpenses = useCallback(
     async (filters = {}) => {
@@ -241,7 +244,35 @@ export const useExpenses = (month, year) => {
     } else {
       fetchExpenses();
     }
-  }, [user, month, year]);
+  }, [user, month, year, fetchExpenses]);
+
+  useEffect(() => {
+    if (!user) return undefined;
+    const handleRefresh = () => {
+      if (month !== undefined && year !== undefined) {
+        fetchExpenses({ month: month + 1, year }, { silent: true });
+      } else {
+        fetchExpenses({}, { silent: true });
+      }
+    };
+    window.addEventListener('moneytracker:refresh-data', handleRefresh);
+    return () => window.removeEventListener('moneytracker:refresh-data', handleRefresh);
+  }, [user, month, year, fetchExpenses]);
+
+  const recordCategoryKeywordUsage = (description, categoryId) => {
+    if (!description || !categoryId || !user?.id) return;
+    if (claimKeywordUsageRecord(user.id, description, categoryId)) {
+      notifyKeywordUsageRecorded(user.id, description, categoryId);
+      Promise.resolve(
+        supabase.rpc('record_category_keyword_usage', {
+          p_description: description,
+          p_category_id: categoryId,
+        }),
+      )
+        .then(() => {})
+        .catch(() => {});
+    }
+  };
 
   const addExpense = async (expense) => {
     setLoading(true);
@@ -256,18 +287,7 @@ export const useExpenses = (month, year) => {
       const normalized = normalizeExpenseRow(newExp);
       setData((prev) => [normalized, ...prev]);
 
-      if (normalized?.description && normalized?.category_id && user?.id) {
-        if (claimKeywordUsageRecord(user.id, normalized.description, normalized.category_id)) {
-          notifyKeywordUsageRecorded(user.id, normalized.description, normalized.category_id);
-          supabase
-            .rpc('record_category_keyword_usage', {
-              p_description: normalized.description,
-              p_category_id: normalized.category_id,
-            })
-            .then(() => {})
-            .catch(() => {});
-        }
-      }
+      recordCategoryKeywordUsage(normalized?.description, normalized?.category_id);
 
       return { data: normalized, error: null };
     } catch (err) {
@@ -360,6 +380,19 @@ export const useExpenses = (month, year) => {
       if (err) throw err;
       const normalized = normalizeExpenseRow(updated);
       setData((prev) => prev.map((e) => (e.id === id ? normalized : e)));
+
+      const categoryChanged =
+        updates.category_id !== undefined &&
+        (!existing || existing.category_id !== normalized?.category_id);
+      const descriptionChanged =
+        updates.description !== undefined &&
+        (!existing ||
+          String(existing.description || '').trim() !==
+            String(normalized?.description || '').trim());
+      if (categoryChanged || descriptionChanged) {
+        recordCategoryKeywordUsage(normalized?.description, normalized?.category_id);
+      }
+
       return { data: normalized, error: null };
     } catch (err) {
       const msg = isSchemaMissingError(err) ? MIGRATION_REQUIRED_ERROR : err.message;

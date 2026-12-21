@@ -16,22 +16,27 @@ Money Tracker replaces fragmented spreadsheets with a unified personal finance w
 
 ## Positioning
 
-A visible-by-default web personal ledger (with optional privacy masking toggle) engineered around single-wallet accounting, zero-based Money Left allocation, calendar-anchored recurring automation, multi-month installment splits, and deduplicated calendar cashflow projections backed directly by the user's Supabase database.
+A visible-only web personal ledger engineered around single-wallet accounting, zero-based Money Left allocation, calendar-anchored recurring automation, multi-month installment splits, group-split auto-debt tracking, and deduplicated calendar cashflow projections backed directly by the user's Supabase database.
 
 ## Operating Context
 
 - Authenticated web application built with React, Vite, React Router, Recharts, `date-fns`, Motion, Lucide React, and `@supabase/supabase-js`.
 - Currency formatting uses `en-PH` (`PHP` / `₱`) across all ledgers, charts, KPIs, and cards.
-- Web Dashboard opens Visible by default (`isPrivacyMode` initialized to `false`) with a header toggle to mask sensitive balances (`••••••`) whenever needed.
+- Privacy Mode was intentionally removed across Web, Android, and the Home Widget so all balances and figures remain visible at all times.
 - Month selection starts from December 2026 (`minMonth={11}`, `minYear={2026}`) forward across Dashboard, Expenses, Income, and Calendar views; August–November 2026 history is archived, and expense/income date pickers display a soft warning when choosing an archived pre-December 2026 date.
 
 ## Capabilities and Constraints
 
-- **Brand & Release**: `Money Tracker` (`v1.5.0`, build `10`), preserving release history from `v1.0.0` (formerly WalletWatch).
+- **Brand & Release**: `Money Tracker` (`v1.8.0`, build `14`), preserving release history from `v1.0.0` (formerly WalletWatch).
 - **Dashboard, Cash on Hand & Money Left Waterfall**:
   - `BalanceCard` displays cumulative **Cash on Hand** (`allTotalIncome - allTotalExpenses`), while period KPI cards show selected **Monthly Income** (`periodIncome`) and **Monthly Spent** (`periodExpenses`), plus a **Spending Trend** chart (`Trend | Categories | Averages`) fetched via parallel queries in `useDashboard`.
   - `BudgetPlanPanel` wires `useBudgetPlan` and `budgetMath.js` to calculate the zero-based **Monthly Money Left** waterfall (`Monthly Income` -> `- Essential Commitments` -> `- Sinking Funds` -> `= Money Left to Allocate` -> `- Emergency Fund` (`%` or `₱`) -> `= Wants Allowance` -> `- Non-Essential Recurring & Wants Spent` -> `= Wants Left`) with **Left This Month**, **Safe / Day**, and **Safe / Week** pacing, plus a guided **Month-End Closeout Wizard** for settling variable bills, locking Projected EF, sweeping unspent leftovers, and reviewing the month scorecard.
   - **Credit Card Billing Cycles & Statements**: Cards configured with `statement_cutoff_day` and `due_days_after_cutoff` or `payment_due_day` display cross-month statement coverage windows, due dates (with weekend roll-forward and per-statement overrides), paid status toggles, and itemized charges.
+- **Group Split -> Auto-Debt & Quick Logging**:
+  - New expenses can split the full logged amount into `1 Group Debt` or `Per Person` (equal or custom) centavo-exact debt records via `computeGroupSplitDebts`, with refund allocation auto-inferred via `inferSplitRefundAllocation`.
+  - Expenses and Income support Duplicate mode (opening pre-filled as a new record), Save & Add Another, Undo Delete toasts, and last-used payment method persistence.
+- **Upcoming Bill Alerts & Cross-Device Auto-Refresh**:
+  - The top bar displays an Upcoming Alerts bell aggregating recurring expenses, unsettled variable bills, credit card statement dues, and open/overdue debts, with per-day dismissal, optional browser notifications, and 20-second throttled `moneytracker:refresh-data` sync on tab focus/visibility.
 - **Installments & All-Time Search**:
   - Multi-month installments created from Expenses, Calendar, or Dashboard share an `installment_group_id` (`1..N`) and surface in the collapsible **Installment Tracker** on Expenses with progress bars, next due/end dates, group editing, and future installment cleanup.
   - **All-Time Global Search** (`Ctrl K` / `"All-Time Search"` / `"All Months"`) searches across all expenses and income with type, date range, category, and payment method filters, live totals, jump-to-month navigation, and 1-click CSV export.

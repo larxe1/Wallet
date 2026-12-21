@@ -6,6 +6,7 @@ import {
   computeBudgetPlan,
   computeCashOnHand,
   computeCreditCardStatement,
+  computeGroupSplitDebts,
   computeInstallmentPlans,
   computeMonthCloseoutSummary,
   computeNextRecurringDate,
@@ -17,6 +18,7 @@ import {
   fromCents,
   getRecurringOccurrencesInMonth,
   INCOME_ALLOCATIONS,
+  inferSplitRefundAllocation,
   isEmergencyFundExpense,
   isEssentialExpense,
   isGroceryBudgetExpense,
@@ -4060,4 +4062,286 @@ test('v2.8: early recurring pay (same-month, cross-month Dec 29 -> Jan 2, 30-day
     last_posted_date: '2027-01-01',
   };
   assert.equal(computeNextRecurringDate(flexEarlyRule, '2026-12-29'), '2027-02-01');
+});
+
+test('v1.8.0: inferSplitRefundAllocation maps source buckets accurately', () => {
+  assert.equal(
+    inferSplitRefundAllocation({ useEmergencyFund: true, categoryName: 'Grocery' }),
+    'emergency',
+  );
+  assert.equal(
+    inferSplitRefundAllocation({ useSinkingFund: true, categoryName: 'Bills' }),
+    'sinking',
+  );
+  assert.equal(
+    inferSplitRefundAllocation({ categoryName: 'Grocery', expenseClass: 'non_essential' }),
+    'grocery',
+  );
+  assert.equal(
+    inferSplitRefundAllocation({ categoryName: 'Groceries' }),
+    'grocery',
+  );
+  assert.equal(
+    inferSplitRefundAllocation({ categoryName: 'Utilities' }),
+    'utilities',
+  );
+  assert.equal(
+    inferSplitRefundAllocation({ categoryName: 'Bills' }),
+    'utilities',
+  );
+  assert.equal(
+    inferSplitRefundAllocation({ categoryName: 'Internet', isVariableBill: true }),
+    'utilities',
+  );
+  assert.equal(
+    inferSplitRefundAllocation({ categoryName: 'Restaurant', expenseClass: 'non_essential' }),
+    'wants',
+  );
+  assert.equal(inferSplitRefundAllocation({}), 'wants');
+});
+
+test('v1.8.0: computeGroupSplitDebts matches centavo-exact rules across modes', () => {
+  // 4-way PHP 500 group split (includeMe = true)
+  const group500 = computeGroupSplitDebts({
+    totalAmount: 500,
+    mode: 'group',
+    totalPeople: 4,
+    includeMe: true,
+    groupName: 'Dinner Barkada',
+    description: 'Samgyup',
+    expenseDate: '2026-12-21',
+    dueDate: '2026-12-28',
+    refundAllocation: 'wants',
+  });
+  assert.equal(group500.valid, true);
+  assert.equal(group500.error, null);
+  assert.equal(group500.totalCents, 50000);
+  assert.equal(group500.myShareCents, 12500);
+  assert.equal(group500.othersTotalCents, 37500);
+  assert.equal(group500.debts.length, 1);
+  assert.deepEqual(group500.debts[0], {
+    borrower_name: 'Dinner Barkada',
+    amount: 375,
+    description: 'Samgyup',
+    lent_date: '2026-12-21',
+    due_date: '2026-12-28',
+    default_track_as_income: true,
+    default_income_allocation: 'wants',
+  });
+
+  // 4-way PHP 500 group split with default label
+  const groupDefaultLabel = computeGroupSplitDebts({
+    totalAmount: 500,
+    mode: 'group',
+    totalPeople: 4,
+    includeMe: true,
+    expenseDate: '2026-12-21',
+  });
+  assert.equal(groupDefaultLabel.valid, true);
+  assert.equal(groupDefaultLabel.debts[0].borrower_name, 'Group Split (3 people)');
+
+  // 4-way PHP 500 per-person equal split (includeMe = true)
+  const people500 = computeGroupSplitDebts({
+    totalAmount: 500,
+    mode: 'people',
+    includeMe: true,
+    equalSplit: true,
+    participants: [{ name: 'Ana' }, { name: 'Ben' }, { name: 'Cal' }],
+    description: 'Grocery run',
+    expenseDate: '2026-12-21',
+    refundAllocation: 'grocery',
+  });
+  assert.equal(people500.valid, true);
+  assert.equal(people500.totalCents, 50000);
+  assert.equal(people500.myShareCents, 12500);
+  assert.equal(people500.othersTotalCents, 37500);
+  assert.equal(people500.debts.length, 3);
+  assert.deepEqual(
+    people500.debts.map((d) => [d.borrower_name, d.amount, d.default_income_allocation]),
+    [
+      ['Ana', 125, 'grocery'],
+      ['Ben', 125, 'grocery'],
+      ['Cal', 125, 'grocery'],
+    ],
+  );
+
+  // 3-way PHP 100 rounding: group mode includeMe = true (myShare absorbs +1 centavo)
+  const group100 = computeGroupSplitDebts({
+    totalAmount: 100,
+    mode: 'group',
+    totalPeople: 3,
+    includeMe: true,
+    expenseDate: '2026-12-21',
+  });
+  assert.equal(group100.valid, true);
+  assert.equal(group100.totalCents, 10000);
+  assert.equal(group100.othersTotalCents, 6666);
+  assert.equal(group100.myShareCents, 3334);
+  assert.equal(group100.debts[0].amount, 66.66);
+
+  // 3-way PHP 100 rounding: people mode includeMe = true
+  const people100 = computeGroupSplitDebts({
+    totalAmount: 100,
+    mode: 'people',
+    includeMe: true,
+    equalSplit: true,
+    participants: [{ name: 'Ana' }, { name: 'Ben' }],
+    expenseDate: '2026-12-21',
+  });
+  assert.equal(people100.valid, true);
+  assert.equal(people100.othersTotalCents, 6666);
+  assert.equal(people100.myShareCents, 3334);
+  assert.deepEqual(
+    people100.debts.map((d) => d.amount),
+    [33.33, 33.33],
+  );
+
+  // 3-way PHP 100 rounding: people mode includeMe = false (first participant gets +1 centavo)
+  const people100Excl = computeGroupSplitDebts({
+    totalAmount: 100,
+    mode: 'people',
+    includeMe: false,
+    equalSplit: true,
+    participants: [{ name: 'Ana' }, { name: 'Ben' }, { name: 'Cal' }],
+    expenseDate: '2026-12-21',
+  });
+  assert.equal(people100Excl.valid, true);
+  assert.equal(people100Excl.othersTotalCents, 10000);
+  assert.equal(people100Excl.myShareCents, 0);
+  assert.deepEqual(
+    people100Excl.debts.map((d) => d.amount),
+    [33.34, 33.33, 33.33],
+  );
+  assert.equal(
+    people100Excl.debts.reduce((s, d) => s + toCents(d.amount), 0),
+    10000,
+  );
+
+  // group mode includeMe = false
+  const group100Excl = computeGroupSplitDebts({
+    totalAmount: 100,
+    mode: 'group',
+    totalPeople: 3,
+    includeMe: false,
+    expenseDate: '2026-12-21',
+  });
+  assert.equal(group100Excl.valid, true);
+  assert.equal(group100Excl.othersTotalCents, 10000);
+  assert.equal(group100Excl.myShareCents, 0);
+  assert.equal(group100Excl.debts[0].amount, 100);
+
+  // Custom amounts (equalSplit = false)
+  const customSplit = computeGroupSplitDebts({
+    totalAmount: 1000,
+    mode: 'people',
+    equalSplit: false,
+    participants: [
+      { name: 'Ana', amount: 300.25 },
+      { name: 'Ben', customAmount: 250.5 },
+    ],
+    expenseDate: '2026-12-21',
+    refundAllocation: 'utilities',
+  });
+  assert.equal(customSplit.valid, true);
+  assert.equal(customSplit.othersTotalCents, 55075);
+  assert.equal(customSplit.myShareCents, 44925);
+  assert.deepEqual(
+    customSplit.debts.map((d) => [d.borrower_name, d.amount, d.default_income_allocation]),
+    [
+      ['Ana', 300.25, 'utilities'],
+      ['Ben', 250.5, 'utilities'],
+    ],
+  );
+
+  // Invalid inputs
+  assert.equal(computeGroupSplitDebts({ totalAmount: 0 }).valid, false);
+  assert.equal(computeGroupSplitDebts({ totalAmount: -50 }).valid, false);
+  assert.equal(computeGroupSplitDebts({ totalAmount: 100, mode: 'group', totalPeople: 1 }).valid, false);
+  assert.equal(computeGroupSplitDebts({ totalAmount: 100, mode: 'people', participants: [] }).valid, false);
+  assert.equal(computeGroupSplitDebts({ totalAmount: 100, mode: 'people', participants: [{ name: '  ' }] }).valid, false);
+  assert.equal(
+    computeGroupSplitDebts({
+      totalAmount: 100,
+      mode: 'people',
+      equalSplit: false,
+      participants: [{ name: 'Ana', amount: 0 }],
+    }).valid,
+    false,
+  );
+  assert.equal(
+    computeGroupSplitDebts({
+      totalAmount: 100,
+      mode: 'people',
+      equalSplit: false,
+      participants: [
+        { name: 'Ana', amount: 60 },
+        { name: 'Ben', amount: 50 },
+      ],
+    }).valid,
+    false,
+  );
+  assert.equal(computeGroupSplitDebts({ totalAmount: 100, mode: 'unknown' }).valid, false);
+});
+
+test('v1.8.0: computeUpcomingBillReminders emits open/partial/overdue debts and skips paid/future', () => {
+  const debts = [
+    { id: 'd-open', borrower_name: 'Juan', amount: 1500, paid_amount: 0, status: 'open', due_date: '2026-12-22' },
+    { id: 'd-partial', borrower_name: 'Maria', amount: 1000, paid_amount: 350.25, status: 'partial', due_date: '2026-12-21' },
+    { id: 'd-overdue', borrower_name: 'Pedro', amount: 500, paid_amount: 100, status: 'partial', due_date: '2026-12-18' },
+    { id: 'd-paid', borrower_name: 'Lito', amount: 800, paid_amount: 800, status: 'paid', due_date: '2026-12-21' },
+    { id: 'd-zero', borrower_name: 'Zero', amount: 400, paid_amount: 400, status: 'open', due_date: '2026-12-21' },
+    { id: 'd-far', borrower_name: 'Future', amount: 900, paid_amount: 0, status: 'open', due_date: '2026-12-30' },
+    { id: 'd-nodue', borrower_name: 'NoDue', amount: 300, paid_amount: 0, status: 'open', due_date: null },
+    { id: 'd-fallback', borrower_name: '', description: 'Office lunch', amount: 250, paid_amount: 0, status: 'open', due_date: '2026-12-23' },
+  ];
+
+  const reminders = computeUpcomingBillReminders({
+    debts,
+    todayYmd: '2026-12-21',
+    leadDays: 2,
+  });
+
+  const debtReminders = reminders.filter((r) => r.kind === 'debt_due');
+  assert.equal(debtReminders.length, 4);
+
+  assert.deepEqual(debtReminders[0], {
+    id: 'debt:d-overdue:2026-12-18',
+    kind: 'debt_due',
+    title: 'Pedro',
+    amount: 400,
+    dueDateYmd: '2026-12-18',
+    daysUntilDue: -3,
+    isOverdue: true,
+    debtId: 'd-overdue',
+  });
+  assert.deepEqual(debtReminders[1], {
+    id: 'debt:d-partial:2026-12-21',
+    kind: 'debt_due',
+    title: 'Maria',
+    amount: 649.75,
+    dueDateYmd: '2026-12-21',
+    daysUntilDue: 0,
+    isOverdue: false,
+    debtId: 'd-partial',
+  });
+  assert.deepEqual(debtReminders[2], {
+    id: 'debt:d-open:2026-12-22',
+    kind: 'debt_due',
+    title: 'Juan',
+    amount: 1500,
+    dueDateYmd: '2026-12-22',
+    daysUntilDue: 1,
+    isOverdue: false,
+    debtId: 'd-open',
+  });
+  assert.deepEqual(debtReminders[3], {
+    id: 'debt:d-fallback:2026-12-23',
+    kind: 'debt_due',
+    title: 'Office lunch',
+    amount: 250,
+    dueDateYmd: '2026-12-23',
+    daysUntilDue: 2,
+    isOverdue: false,
+    debtId: 'd-fallback',
+  });
 });

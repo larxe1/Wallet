@@ -16,6 +16,7 @@ import com.moneytracker.app.data.model.BudgetSettings
 import com.moneytracker.app.data.model.BudgetSettingsUpsert
 import com.moneytracker.app.data.model.Category
 import com.moneytracker.app.data.model.CategoryInsert
+import com.moneytracker.app.data.model.CategoryKeywordStat
 import com.moneytracker.app.data.model.CategoryUpdate
 import com.moneytracker.app.data.model.DashboardSummary
 import com.moneytracker.app.data.model.DashboardTimeframe
@@ -26,8 +27,10 @@ import com.moneytracker.app.data.model.DebtPaymentInsert
 import com.moneytracker.app.data.model.DebtUpdate
 import com.moneytracker.app.data.model.EntityUsageCount
 import com.moneytracker.app.data.model.Expense
+import com.moneytracker.app.data.model.ExpenseGroupSplitResult
 import com.moneytracker.app.data.model.ExpenseInsert
 import com.moneytracker.app.data.model.ExpenseUpdate
+import com.moneytracker.app.data.model.GroupSplitDebtDraft
 import com.moneytracker.app.data.model.Income
 import com.moneytracker.app.data.model.IncomeAllocationSplits
 import com.moneytracker.app.data.model.IncomeInsert
@@ -166,12 +169,12 @@ class MoneyRepository(
         supabase.signOut()
         autoPostedForUserId = null
         smartCategoryCacheStore.clear()
-        val current = widgetSnapshotStore.readSnapshot()
         widgetSnapshotStore.saveSnapshot(
             WidgetSnapshot(
                 isAuthenticated = false,
-                isPrivacyMasked = current.isPrivacyMasked,
+                isPrivacyMasked = false,
                 selectedWalletIndex = 0,
+                pendingOfflineCount = offlineQueueStore.pendingCountFlow.value,
                 updatedAtEpochMs = System.currentTimeMillis()
             )
         )
@@ -444,7 +447,14 @@ class MoneyRepository(
             saveWidgetSnapshotFromData(
                 wallets = wallets,
                 allExpenses = allExpenses,
-                allIncome = allIncome
+                allIncome = allIncome,
+                recurring = recurring,
+                paymentMethods = paymentMethods,
+                budgetSettings = budgetSettings,
+                sinkingFunds = sinkingFunds,
+                variableBillMonths = variableBillMonths,
+                bucketTransfers = bucketTransfers,
+                debts = debts
             )
         }
 
@@ -741,6 +751,7 @@ class MoneyRepository(
                     )
                 )
             )
+            runCatching { recordCategoryKeywordUsage(rule.description, rule.categoryId) }
         }
         runCatching { supabase.updateRecurringLastPosted(rule.id, userId, safeDate) }
         afterMutation()
@@ -805,6 +816,10 @@ class MoneyRepository(
             } else {
                 throw err
             }
+        }
+
+        if (didInsert && !rule.type.equals("income", ignoreCase = true)) {
+            runCatching { recordCategoryKeywordUsage(rule.description, rule.categoryId) }
         }
 
         val currentLastPosted = rule.lastPostedDate?.take(10)
@@ -1055,43 +1070,56 @@ class MoneyRepository(
         return payment
     }
 
-    suspend fun deleteDebtPayment(payment: DebtPayment) {
+    suspend fun deleteDebtPayment(
+        payment: DebtPayment,
+        deleteLinkedIncome: Boolean = false
+    ) {
         val userId = requireUserId()
         supabase.deleteDebtPayment(payment.id, userId)
-        if (!payment.incomeId.isNullOrBlank()) {
+        if (deleteLinkedIncome && !payment.incomeId.isNullOrBlank()) {
             runCatching { supabase.deleteIncome(payment.incomeId, userId) }
         }
-        val remainingPaidCents = runCatching {
-            supabase.getDebtPayments(userId, payment.debtId).sumOf { FinanceMath.toCents(it.amount) }
-        }.getOrDefault(0L)
-        val debt = runCatching {
-            supabase.getDebts(userId).firstOrNull { it.id == payment.debtId }
-        }.getOrNull()
-        if (debt != null) {
-            val targetCents = FinanceMath.toCents(debt.amount)
-            val newStatus = when {
-                remainingPaidCents >= targetCents && targetCents > 0L -> "paid"
-                remainingPaidCents > 0L -> "partial"
-                else -> "open"
-            }
-            val settledAt = if (newStatus == "paid") {
-                debt.settledAt ?: Instant.now().toString()
-            } else {
-                null
-            }
-            supabase.updateDebt(
-                id = debt.id,
-                userId = userId,
-                payload = DebtUpdate(
-                    paidAmount = FinanceMath.fromCents(remainingPaidCents),
-                    status = newStatus,
-                    settledAt = settledAt,
-                    updatedAt = Instant.now().toString()
-                ),
-                clearSettledAt = newStatus != "paid"
-            )
+        // Never swallow fetch failures into 0L — abort cleanly before updateDebt so paid_amount is never wiped.
+        val remainingPayments = supabase.getDebtPayments(userId, payment.debtId)
+        val remainingPaidCents = remainingPayments.sumOf { FinanceMath.toCents(it.amount) }
+        val debt = supabase.getDebts(userId).firstOrNull { it.id == payment.debtId }
+            ?: throw IllegalStateException("Unable to load parent IOU while recalculating paid total")
+
+        val targetCents = FinanceMath.toCents(debt.amount)
+        val newStatus = when {
+            remainingPaidCents >= targetCents && targetCents > 0L -> "paid"
+            remainingPaidCents > 0L -> "partial"
+            else -> "open"
         }
+        val settledAt = if (newStatus == "paid") {
+            debt.settledAt ?: Instant.now().toString()
+        } else {
+            null
+        }
+        supabase.updateDebt(
+            id = debt.id,
+            userId = userId,
+            payload = DebtUpdate(
+                paidAmount = FinanceMath.fromCents(remainingPaidCents),
+                status = newStatus,
+                settledAt = settledAt,
+                updatedAt = Instant.now().toString()
+            ),
+            clearSettledAt = newStatus != "paid"
+        )
         afterMutation()
+    }
+
+    private suspend fun fetchCategoryKeywordStatsSafe(userId: String): List<CategoryKeywordStat> {
+        return try {
+            supabase.getCategoryKeywordStats(userId)
+        } catch (err: Throwable) {
+            if (SupabaseClient.isSchemaMissingException(err)) {
+                emptyList()
+            } else {
+                throw err
+            }
+        }
     }
 
     // --- Smart Categories (v2.8) ---
@@ -1463,11 +1491,155 @@ class MoneyRepository(
                 }
                 offlineQueueStore.enqueueAll(pendingItems)
                 runCatching { OfflineSyncWorker.enqueueSync(appContext) }
+                runCatching {
+                    widgetSnapshotStore.updateSnapshot {
+                        it.copy(pendingOfflineCount = offlineQueueStore.pendingCountFlow.value)
+                    }
+                    updateWidgetsSafely()
+                }
                 MutationQueueResult(data = null, queuedOffline = true)
             } else {
                 throw err
             }
         }
+    }
+
+    suspend fun createExpenseWithGroupSplit(
+        expensePayload: ExpenseInsert,
+        splitDrafts: List<GroupSplitDebtDraft>
+    ): ExpenseGroupSplitResult {
+        val userId = requireUserId()
+        val normalizedPayload = expensePayload.copy(
+            userId = userId,
+            clientRequestId = expensePayload.clientRequestId?.takeIf { it.isNotBlank() }
+                ?: UUID.randomUUID().toString()
+        )
+        try {
+            supabase.insertExpenses(listOf(normalizedPayload))
+            afterMutation()
+        } catch (err: Throwable) {
+            return ExpenseGroupSplitResult(
+                expenseSaved = false,
+                debtsCreated = 0,
+                failedBorrowers = splitDrafts.map { it.borrowerName },
+                errorMessage = err.message ?: "Failed to save expense"
+            )
+        }
+
+        runCatching { recordCategoryKeywordUsage(normalizedPayload.description, normalizedPayload.categoryId) }
+        return insertGroupSplitDebtsInternal(userId, splitDrafts)
+    }
+
+    suspend fun createExpenseWithGroupSplit(
+        walletId: String,
+        categoryId: String?,
+        paymentMethodId: String?,
+        amount: Double,
+        description: String?,
+        expenseDate: String,
+        installmentMonths: Int = 1,
+        expenseClass: String? = null,
+        variableBillId: String? = null,
+        recurringId: String? = null,
+        isRecurring: Boolean? = null,
+        useEmergencyFund: Boolean = false,
+        sinkingFundId: String? = null,
+        splitDrafts: List<GroupSplitDebtDraft>
+    ): ExpenseGroupSplitResult {
+        val userId = requireUserId()
+        val expenseResult = try {
+            addExpense(
+                walletId = walletId,
+                categoryId = categoryId,
+                paymentMethodId = paymentMethodId,
+                amount = amount,
+                description = description,
+                expenseDate = expenseDate,
+                installmentMonths = installmentMonths,
+                expenseClass = expenseClass,
+                variableBillId = variableBillId,
+                recurringId = recurringId,
+                isRecurring = isRecurring,
+                useEmergencyFund = useEmergencyFund,
+                sinkingFundId = sinkingFundId
+            )
+        } catch (err: Throwable) {
+            return ExpenseGroupSplitResult(
+                expenseSaved = false,
+                debtsCreated = 0,
+                failedBorrowers = splitDrafts.map { it.borrowerName },
+                errorMessage = err.message ?: "Failed to save expense"
+            )
+        }
+
+        runCatching { recordCategoryKeywordUsage(description, categoryId) }
+
+        if (expenseResult.queuedOffline) {
+            return ExpenseGroupSplitResult(
+                expenseSaved = true,
+                debtsCreated = 0,
+                failedBorrowers = splitDrafts.map { it.borrowerName },
+                errorMessage = if (splitDrafts.isNotEmpty()) {
+                    "Expense saved offline, but IOUs require an internet connection."
+                } else {
+                    null
+                }
+            )
+        }
+
+        return insertGroupSplitDebtsInternal(userId, splitDrafts)
+    }
+
+    private suspend fun insertGroupSplitDebtsInternal(
+        userId: String,
+        splitDrafts: List<GroupSplitDebtDraft>
+    ): ExpenseGroupSplitResult {
+        if (splitDrafts.isEmpty()) {
+            return ExpenseGroupSplitResult(expenseSaved = true, debtsCreated = 0)
+        }
+        var createdCount = 0
+        val failedBorrowers = mutableListOf<String>()
+        for (draft in splitDrafts) {
+            val normalizedAlloc = draft.defaultIncomeAllocation.trim().lowercase(Locale.US)
+                .takeIf { it in FinanceMath.INCOME_ALLOCATIONS }
+                ?: FinanceMath.INCOME_ALLOC_WANTS
+            val safeLentDate = draft.lentDate.trim().ifBlank { LocalDate.now().format(FinanceMath.ISO_DATE) }
+            val outcome = runCatching {
+                supabase.insertDebt(
+                    DebtInsert(
+                        userId = userId,
+                        borrowerName = draft.borrowerName.trim(),
+                        amount = draft.amount.coerceAtLeast(0.0),
+                        paidAmount = 0.0,
+                        description = draft.description?.trim()?.takeIf { it.isNotEmpty() },
+                        lentDate = safeLentDate,
+                        dueDate = draft.dueDate?.trim()?.takeIf { it.isNotEmpty() },
+                        status = "open",
+                        defaultTrackAsIncome = true,
+                        defaultIncomeAllocation = normalizedAlloc
+                    )
+                )
+            }
+            if (outcome.isSuccess) {
+                createdCount++
+            } else {
+                failedBorrowers.add(draft.borrowerName)
+            }
+        }
+        if (createdCount > 0) {
+            bumpVersion()
+        }
+        val errMsg = if (failedBorrowers.isNotEmpty()) {
+            "Expense saved, but failed to create IOU(s) for: ${failedBorrowers.joinToString(", ")}"
+        } else {
+            null
+        }
+        return ExpenseGroupSplitResult(
+            expenseSaved = true,
+            debtsCreated = createdCount,
+            failedBorrowers = failedBorrowers,
+            errorMessage = errMsg
+        )
     }
 
     suspend fun updateInstallmentGroup(
@@ -1499,7 +1671,9 @@ class MoneyRepository(
         expenseClass: String? = null,
         variableBillId: String? = null,
         useEmergencyFund: Boolean = false,
-        sinkingFundId: String? = null
+        sinkingFundId: String? = null,
+        previousDescription: String? = null,
+        previousCategoryId: String? = null
     ): Expense {
         val userId = requireUserId()
         val cleanSinkingFundId = if (useEmergencyFund) {
@@ -1517,15 +1691,17 @@ class MoneyRepository(
         } else {
             expenseClass?.takeIf { it.isNotBlank() }
         }
+        val cleanNewDesc = description?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanNewCatId = categoryId?.takeIf { it.isNotBlank() }
         val updated = supabase.updateExpense(
             id = id,
             userId = userId,
             payload = ExpenseUpdate(
                 walletId = walletId,
-                categoryId = categoryId?.takeIf { it.isNotBlank() },
+                categoryId = cleanNewCatId,
                 paymentMethodId = paymentMethodId?.takeIf { it.isNotBlank() },
                 amount = amount,
-                description = description?.trim()?.takeIf { it.isNotEmpty() },
+                description = cleanNewDesc,
                 expenseDate = expenseDate,
                 expenseClass = effectiveExpenseClass,
                 variableBillId = cleanVariableBillId,
@@ -1533,8 +1709,58 @@ class MoneyRepository(
                 sinkingFundId = cleanSinkingFundId
             )
         )
+        val hasPreviousInfo = previousDescription != null || previousCategoryId != null
+        val descriptionOrCategoryChanged = !hasPreviousInfo ||
+            cleanNewDesc != previousDescription?.trim()?.takeIf { it.isNotEmpty() } ||
+            cleanNewCatId != previousCategoryId?.takeIf { it.isNotBlank() }
+        if (descriptionOrCategoryChanged && cleanNewDesc != null && cleanNewCatId != null) {
+            runCatching { recordCategoryKeywordUsage(cleanNewDesc, cleanNewCatId) }
+        }
         afterMutation()
         return updated
+    }
+
+    suspend fun restoreExpense(expense: Expense): Expense {
+        val userId = requireUserId()
+        val cleanSinkingFundId = if (expense.useEmergencyFund) {
+            null
+        } else {
+            expense.sinkingFundId?.takeIf { it.isNotBlank() }
+        }
+        val cleanVariableBillId = if (expense.useEmergencyFund || cleanSinkingFundId != null) {
+            null
+        } else {
+            expense.variableBillId?.takeIf { it.isNotBlank() }
+        }
+        val effectiveExpenseClass = if (expense.useEmergencyFund || cleanSinkingFundId != null) {
+            FinanceMath.EXPENSE_CLASS_NON_ESSENTIAL
+        } else {
+            expense.expenseClass?.takeIf { it.isNotBlank() }
+        }
+        val payload = ExpenseInsert(
+            userId = userId,
+            walletId = expense.walletId,
+            categoryId = expense.categoryId?.takeIf { it.isNotBlank() },
+            paymentMethodId = expense.paymentMethodId?.takeIf { it.isNotBlank() },
+            amount = expense.amount,
+            description = expense.description?.trim()?.takeIf { it.isNotEmpty() },
+            expenseDate = expense.expenseDate.ifBlank { LocalDate.now().format(FinanceMath.ISO_DATE) },
+            isRecurring = expense.isRecurring,
+            recurringId = expense.recurringId?.takeIf { it.isNotBlank() },
+            recurringOccurrenceDate = expense.recurringOccurrenceDate?.takeIf { it.isNotBlank() },
+            expenseClass = effectiveExpenseClass,
+            variableBillId = cleanVariableBillId,
+            useEmergencyFund = expense.useEmergencyFund,
+            sinkingFundId = cleanSinkingFundId,
+            installmentGroupId = expense.installmentGroupId?.takeIf { it.isNotBlank() },
+            installmentIndex = expense.installmentIndex,
+            installmentTotal = expense.installmentTotal,
+            clientRequestId = UUID.randomUUID().toString()
+        )
+        val inserted = supabase.insertExpenses(listOf(payload)).firstOrNull()
+            ?: throw IllegalStateException("Expense restore returned empty response")
+        afterMutation()
+        return inserted
     }
 
     suspend fun deleteExpense(id: String) {
@@ -1613,6 +1839,12 @@ class MoneyRepository(
                     )
                 )
                 runCatching { OfflineSyncWorker.enqueueSync(appContext) }
+                runCatching {
+                    widgetSnapshotStore.updateSnapshot {
+                        it.copy(pendingOfflineCount = offlineQueueStore.pendingCountFlow.value)
+                    }
+                    updateWidgetsSafely()
+                }
                 return MutationQueueResult(data = null, queuedOffline = true)
             }
             if (err is com.moneytracker.app.data.remote.SupabaseException &&
@@ -1699,6 +1931,40 @@ class MoneyRepository(
     suspend fun deleteIncome(id: String) {
         supabase.deleteIncome(id, requireUserId())
         afterMutation()
+    }
+
+    suspend fun restoreIncome(income: Income): Income {
+        val userId = requireUserId()
+        val cleanRecId = income.recurringId?.takeIf { it.isNotBlank() }
+        val normalizedAlloc = income.budgetAllocation?.trim()?.lowercase(Locale.US)
+            ?.takeIf { it in FinanceMath.INCOME_ALLOCATIONS }
+            ?: if (cleanRecId != null) FinanceMath.INCOME_ALLOC_BUDGET else FinanceMath.INCOME_ALLOC_EXCLUDE
+        val cleanFundId = if (normalizedAlloc == FinanceMath.INCOME_ALLOC_SINKING) {
+            income.sinkingFundId?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+        val cleanSplits = if (normalizedAlloc == FinanceMath.INCOME_ALLOC_SPLIT) {
+            FinanceMath.normalizeAllocationSplits(income.allocationSplits, income.amount)
+        } else {
+            null
+        }
+        val payload = IncomeInsert(
+            userId = userId,
+            walletId = income.walletId,
+            amount = income.amount,
+            description = income.description?.trim()?.takeIf { it.isNotEmpty() },
+            incomeDate = income.incomeDate.ifBlank { LocalDate.now().format(FinanceMath.ISO_DATE) },
+            recurringId = cleanRecId,
+            recurringOccurrenceDate = income.recurringOccurrenceDate?.takeIf { it.isNotBlank() },
+            budgetAllocation = normalizedAlloc,
+            sinkingFundId = cleanFundId,
+            allocationSplits = cleanSplits,
+            clientRequestId = UUID.randomUUID().toString()
+        )
+        val restored = supabase.insertIncome(payload, allowLegacyFallback = true)
+        afterMutation()
+        return restored
     }
 
     // --- Recurring Transactions ---
@@ -1862,12 +2128,12 @@ class MoneyRepository(
 
     suspend fun refreshWidgetSnapshot(): WidgetSnapshot = coroutineScope {
         val session = sessionStore.getSession()
-        val existing = widgetSnapshotStore.readSnapshot()
         if (session == null) {
             val signedOut = WidgetSnapshot(
                 isAuthenticated = false,
-                isPrivacyMasked = existing.isPrivacyMasked,
+                isPrivacyMasked = false,
                 selectedWalletIndex = 0,
+                pendingOfflineCount = offlineQueueStore.pendingCountFlow.value,
                 updatedAtEpochMs = System.currentTimeMillis()
             )
             widgetSnapshotStore.saveSnapshot(signedOut)
@@ -1879,21 +2145,43 @@ class MoneyRepository(
         val walletsDef = async { supabase.getWallets(userId) }
         val expensesDef = async { supabase.getExpenses(userId) }
         val incomeDef = async { supabase.getIncome(userId) }
+        val recurringDef = async { runCatching { supabase.getRecurring(userId) }.getOrDefault(emptyList()) }
+        val pmDef = async { runCatching { supabase.getPaymentMethods(userId) }.getOrDefault(emptyList()) }
+        val settingsDef = async {
+            runCatching { fetchBudgetSettingsSafe(userId).first }.getOrDefault(BudgetSettings(userId = userId))
+        }
+        val fundsDef = async { runCatching { fetchSinkingFundsSafe(userId).first }.getOrDefault(emptyList()) }
+        val vbmDef = async { runCatching { fetchVariableBillMonthsSafe(userId).first }.getOrDefault(emptyList()) }
+        val transfersDef = async { runCatching { fetchBucketTransfersSafe(userId) }.getOrDefault(emptyList()) }
+        val debtsDef = async { runCatching { fetchDebtsSafe(userId).first }.getOrDefault(emptyList()) }
 
         saveWidgetSnapshotFromData(
             wallets = walletsDef.await(),
             allExpenses = expensesDef.await(),
-            allIncome = incomeDef.await()
+            allIncome = incomeDef.await(),
+            recurring = recurringDef.await(),
+            paymentMethods = pmDef.await(),
+            budgetSettings = settingsDef.await(),
+            sinkingFunds = fundsDef.await(),
+            variableBillMonths = vbmDef.await(),
+            bucketTransfers = transfersDef.await(),
+            debts = debtsDef.await()
         )
     }
 
     private suspend fun saveWidgetSnapshotFromData(
         wallets: List<Wallet>,
         allExpenses: List<Expense>,
-        allIncome: List<Income>
+        allIncome: List<Income>,
+        recurring: List<RecurringTransaction> = emptyList(),
+        paymentMethods: List<PaymentMethod> = emptyList(),
+        budgetSettings: BudgetSettings = BudgetSettings(),
+        sinkingFunds: List<SinkingFund> = emptyList(),
+        variableBillMonths: List<VariableBillMonth> = emptyList(),
+        bucketTransfers: List<BucketTransfer> = emptyList(),
+        debts: List<Debt> = emptyList()
     ): WidgetSnapshot {
         val session = sessionStore.getSession()
-        val existing = widgetSnapshotStore.readSnapshot()
 
         val primaryWallet = FinanceMath.primaryWallet(wallets)
         val visibleWallets = listOfNotNull(primaryWallet)
@@ -1908,6 +2196,11 @@ class MoneyRepository(
 
         val expByWallet = mutableMapOf<String, Double>()
         val today = LocalDate.now()
+        val todayYmd = today.format(FinanceMath.ISO_DATE)
+        val currentYm = YearMonth.of(today.year, today.monthValue)
+        val monthStart = currentYm.atDay(1).format(FinanceMath.ISO_DATE)
+        val monthEnd = currentYm.atEndOfMonth().format(FinanceMath.ISO_DATE)
+
         var thisMonthSpent = 0.0
         allExpenses.forEach { exp ->
             if (visibleIds.contains(exp.walletId)) {
@@ -1923,6 +2216,56 @@ class MoneyRepository(
             visibleWalletIds = visibleIds,
             today = today
         )
+
+        val monthExpenses = allExpenses.filter {
+            val d = it.expenseDate.take(10)
+            d >= monthStart && d <= monthEnd
+        }
+        val monthIncome = allIncome.filter {
+            val d = it.incomeDate.take(10)
+            d >= monthStart && d <= monthEnd
+        }
+
+        val budgetPlan = runCatching {
+            FinanceMath.computeBudgetPlan(
+                year = today.year,
+                month = today.monthValue,
+                monthExpenses = monthExpenses,
+                monthIncome = monthIncome,
+                recurring = recurring,
+                budgetSettings = budgetSettings,
+                sinkingFunds = sinkingFunds,
+                variableBillMonths = variableBillMonths,
+                today = today,
+                visibleWalletIds = visibleIds,
+                allIncome = allIncome,
+                allExpenses = allExpenses,
+                bucketTransfers = bucketTransfers
+            )
+        }.getOrNull()
+
+        val nextReminder = runCatching {
+            FinanceMath.computeUpcomingBillReminders(
+                recurring = recurring,
+                paymentMethods = paymentMethods,
+                monthExpenses = monthExpenses,
+                allExpenses = allExpenses,
+                variableBillMonths = variableBillMonths,
+                today = today,
+                leadDays = 14,
+                includeFlexible = false,
+                debts = debts
+            ).firstOrNull { !billReminderStore.isSnoozedOnDate(it.id, todayYmd) }
+        }.getOrNull()
+
+        val nextBillDueLabel = nextReminder?.let { r ->
+            when {
+                r.daysUntilDue < 0 -> "Overdue (${r.dueDateYmd})"
+                r.daysUntilDue == 0 -> "Due today"
+                r.daysUntilDue == 1 -> "Due tomorrow"
+                else -> "In ${r.daysUntilDue}d"
+            }
+        }
 
         val lastExpense = allExpenses
             .filter { visibleIds.contains(it.walletId) }
@@ -1951,10 +2294,11 @@ class MoneyRepository(
 
         val totalInc = walletBalances.sumOf { it.totalIncome }
         val totalExp = walletBalances.sumOf { it.totalExpenses }
+        val nowMs = System.currentTimeMillis()
 
         val snapshot = WidgetSnapshot(
             isAuthenticated = session != null,
-            isPrivacyMasked = existing.isPrivacyMasked,
+            isPrivacyMasked = false,
             selectedWalletIndex = 0,
             wallets = walletBalances,
             totalNetBalance = totalInc - totalExp,
@@ -1965,8 +2309,15 @@ class MoneyRepository(
             lastExpenseLabel = lastExpenseLabel,
             lastExpenseAmount = lastExpenseAmount,
             lastExpenseDate = lastExpenseDate,
-            updatedAtEpochMs = System.currentTimeMillis(),
-            userEmail = session?.user?.email
+            updatedAtEpochMs = nowMs,
+            userEmail = session?.user?.email,
+            wantsLeftToday = budgetPlan?.todayWantsRemaining,
+            wantsLeftMonth = budgetPlan?.wantsLeftMonth,
+            nextBillTitle = nextReminder?.title,
+            nextBillDueLabel = nextBillDueLabel,
+            nextBillAmount = nextReminder?.amount,
+            pendingOfflineCount = offlineQueueStore.pendingCountFlow.value,
+            lastSyncedEpochMs = nowMs
         )
 
         widgetSnapshotStore.saveSnapshot(snapshot)
@@ -2085,6 +2436,9 @@ class MoneyRepository(
         val fundsDef = async { fetchSinkingFundsSafe(userId).first }
         val vbmDef = async { fetchVariableBillMonthsSafe(userId).first }
         val transfersDef = async { fetchBucketTransfersSafe(userId) }
+        val debtsDef = async { fetchDebtsSafe(userId).first }
+        val debtPaymentsDef = async { fetchDebtPaymentsSafe(userId).first }
+        val keywordStatsDef = async { fetchCategoryKeywordStatsSafe(userId) }
 
         FinanceMath.buildFullBackupJson(
             exportedAt = Instant.now().toString(),
@@ -2098,7 +2452,10 @@ class MoneyRepository(
             budgetSettings = settingsDef.await(),
             sinkingFunds = fundsDef.await(),
             variableBillMonths = vbmDef.await(),
-            bucketTransfers = transfersDef.await()
+            bucketTransfers = transfersDef.await(),
+            debts = debtsDef.await(),
+            debtPayments = debtPaymentsDef.await(),
+            categoryKeywordStats = keywordStatsDef.await()
         )
     }
 
