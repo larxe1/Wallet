@@ -494,6 +494,7 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
         defaultSpilloverWantsPct: Double,
         groceryBudget: Double = 8000.0,
         utilitiesBudget: Double = 0.0,
+        wantsSweepMode: String = _uiState.value.budgetSettings.wantsSweepMode,
         onComplete: (Boolean) -> Unit = {}
     ) {
         viewModelScope.launch {
@@ -506,7 +507,8 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
                     defaultSpilloverWantsPct = defaultSpilloverWantsPct,
                     groceryBudget = groceryBudget,
                     utilitiesBudget = utilitiesBudget,
-                    autoSortCategories = _uiState.value.budgetSettings.autoSortCategories
+                    autoSortCategories = _uiState.value.budgetSettings.autoSortCategories,
+                    wantsSweepMode = wantsSweepMode
                 )
             }.onSuccess {
                 _uiState.update { it.copy(message = "Budget settings saved") }
@@ -1193,8 +1195,9 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
 
         return (expItems + incItems)
             .sortedWith(
-                compareByDescending<RecentTxItem> { it.dateStr }
+                compareByDescending<RecentTxItem> { it.dateStr.take(10) }
                     .thenByDescending { it.createdAt }
+                    .thenBy { it.id }
             )
             .take(5)
     }
@@ -1670,8 +1673,17 @@ class ExpensesViewModel(private val repository: MoneyRepository) : ViewModel() {
         }
 
         val sorted = when (state.sortOrder) {
-            TransactionSortOrder.DATE_DESC -> filtered.sortedByDescending { it.expenseDate }
-            TransactionSortOrder.DATE_ASC -> filtered.sortedBy { it.expenseDate }
+            TransactionSortOrder.DATE_DESC -> filtered.sortedWith(
+                compareByDescending<Expense> { it.expenseDate.take(10) }
+                    .thenByDescending { it.createdAt.orEmpty() }
+                    .thenBy { it.id }
+            )
+            TransactionSortOrder.DATE_ASC -> filtered.sortedWith(
+                compareBy<Expense> { it.expenseDate.take(10) }
+                    .thenBy { it.createdAt.isNullOrBlank() }
+                    .thenBy { it.createdAt.orEmpty() }
+                    .thenBy { it.id }
+            )
             TransactionSortOrder.AMOUNT_DESC -> filtered.sortedByDescending { it.amount }
             TransactionSortOrder.AMOUNT_ASC -> filtered.sortedBy { it.amount }
         }
@@ -1899,8 +1911,17 @@ class IncomeViewModel(private val repository: MoneyRepository) : ViewModel() {
         }
 
         val sorted = when (state.sortOrder) {
-            TransactionSortOrder.DATE_DESC -> filtered.sortedByDescending { it.incomeDate }
-            TransactionSortOrder.DATE_ASC -> filtered.sortedBy { it.incomeDate }
+            TransactionSortOrder.DATE_DESC -> filtered.sortedWith(
+                compareByDescending<Income> { it.incomeDate.take(10) }
+                    .thenByDescending { it.createdAt.orEmpty() }
+                    .thenBy { it.id }
+            )
+            TransactionSortOrder.DATE_ASC -> filtered.sortedWith(
+                compareBy<Income> { it.incomeDate.take(10) }
+                    .thenBy { it.createdAt.isNullOrBlank() }
+                    .thenBy { it.createdAt.orEmpty() }
+                    .thenBy { it.id }
+            )
             TransactionSortOrder.AMOUNT_DESC -> filtered.sortedByDescending { it.amount }
             TransactionSortOrder.AMOUNT_ASC -> filtered.sortedBy { it.amount }
         }
@@ -3441,7 +3462,8 @@ class SettingsViewModel(private val repository: MoneyRepository) : ViewModel() {
                     defaultSpilloverWantsPct = base.defaultSpilloverWantsPct,
                     groceryBudget = base.groceryBudget,
                     utilitiesBudget = base.utilitiesBudget,
-                    autoSortCategories = enabled
+                    autoSortCategories = enabled,
+                    wantsSweepMode = base.wantsSweepMode
                 )
             }.onSuccess { saved ->
                 _uiState.update {

@@ -80,6 +80,7 @@ private val CLOSEOUT_STEPS = listOf(
 fun MonthCloseoutSheet(
     summary: MonthCloseoutSummary,
     sinkingFunds: List<SinkingFund>,
+    wantsSweepMode: String = FinanceMath.WANTS_SWEEP_SPLIT_50_50,
     onToggleVariableBillSettled: (recurringId: String, nextSettled: Boolean) -> Unit,
     onLockProjectedEf: (amount: Double, transferDate: String, onComplete: (Boolean) -> Unit) -> Unit,
     onSweepLeftover: (
@@ -98,6 +99,9 @@ fun MonthCloseoutSheet(
     var isBusy by remember { mutableStateOf(false) }
 
     val activeFunds = remember(sinkingFunds) { sinkingFunds.filter { it.isActive } }
+    val normalizedWantsSweepMode = remember(wantsSweepMode) {
+        FinanceMath.normalizeWantsSweepMode(wantsSweepMode)
+    }
     var sweepTargetBucket by remember { mutableStateOf(FinanceMath.BUCKET_EMERGENCY) }
     var sweepSinkingFundId by remember { mutableStateOf(activeFunds.firstOrNull()?.id) }
 
@@ -415,6 +419,19 @@ fun MonthCloseoutSheet(
                             style = MaterialTheme.typography.bodySmall,
                             color = ObsidianColors.TextSecondary
                         )
+                        if (normalizedWantsSweepMode != FinanceMath.WANTS_SWEEP_MANUAL) {
+                            val activeSweepLabel = when (normalizedWantsSweepMode) {
+                                FinanceMath.WANTS_SWEEP_EMERGENCY_100 -> "100% EF"
+                                FinanceMath.WANTS_SWEEP_WANTS_100 -> "100% Wants"
+                                else -> "50/50 Wants & EF"
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Any unspent Wants not manually swept here will auto-sweep next month under your \"$activeSweepLabel\" setting. Manual sweeps here won't be double-counted.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ObsidianColors.TextMuted
+                            )
+                        }
                         Spacer(modifier = Modifier.height(12.dp))
 
                         Text(

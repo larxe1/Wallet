@@ -228,6 +228,13 @@ export const ESSENTIAL_CATEGORY_NAMES = new Set([
   'transportation',
 ]);
 
+export const WANTS_SWEEP_MODES = ['split_50_50', 'emergency_100', 'wants_100', 'manual'];
+
+export function normalizeWantsSweepMode(value) {
+  const raw = String(value ?? '').trim().toLowerCase();
+  return WANTS_SWEEP_MODES.includes(raw) ? raw : 'split_50_50';
+}
+
 export const DEFAULT_BUDGET_SETTINGS = {
   emergency_mode: 'percent',
   emergency_value: 20,
@@ -237,6 +244,7 @@ export const DEFAULT_BUDGET_SETTINGS = {
   grocery_budget: 8000,
   utilities_budget: 0,
   auto_sort_categories: true,
+  wants_sweep_mode: 'split_50_50',
   updated_at: null,
 };
 
@@ -840,6 +848,7 @@ export function computeBudgetPlan({
   bucketTransfers = [],
   todayYmd = todayLocalYmd(),
   visibleWalletIds = null,
+  includePriorMonthSweep = true,
 }) {
   const safeYear = Number(year);
   const safeMonth = Math.min(12, Math.max(1, Number(month)));
@@ -1714,15 +1723,19 @@ export function computeBudgetPlan({
     ? Math.max(0, utilitiesSpentCents - effectiveUtilitiesBudgetCents)
     : 0;
 
-  // 5b. Unified Month-End Auto-Sweep (Grocery + Utilities + Unsettled Variable Bills from prevMonth -> Wants & EF)
+  // 5b. Unified Month-End Auto-Sweep (Grocery + Utilities + Unsettled Variable Bills + Unspent Wants from prevMonth -> Wants & EF)
+  const wantsSweepMode = normalizeWantsSweepMode(settings.wants_sweep_mode);
   let priorMonthAutoSweepToWantsCents = 0;
   let priorMonthAutoSweepToEmergencyCents = 0;
   let prevGroceryLeftoverCents = 0;
   let prevUtilitiesLeftoverCents = 0;
   let prevBillsLeftoverCents = 0;
+  let prevWantsLeftoverCents = 0;
+  let wantsToWantsCents = 0;
+  let wantsToEmergencyCents = 0;
   const autoSweepItems = [];
 
-  if (allExpenses != null && isPrevMonthInLedger && todayStr > prevMonthEnd) {
+  if (includePriorMonthSweep && allExpenses != null && isPrevMonthInLedger && todayStr > prevMonthEnd) {
     const prevScopedExpenses = scopedAllExpenses.filter((e) => {
       const d = String(e.expense_date || '').slice(0, 10);
       return d >= prevMonthStart && d <= prevMonthEnd;
@@ -1851,6 +1864,51 @@ export function computeBudgetPlan({
     }
 
     autoSweepItems.push(...prevBillSweepItems);
+
+    if (allIncome != null && wantsSweepMode !== 'manual') {
+      const prevScopedIncome = scopedAllIncome.filter((i) => {
+        const d = String(i.income_date || '').slice(0, 10);
+        return d >= prevMonthStart && d <= prevMonthEnd;
+      });
+      const prevPlan = computeBudgetPlan({
+        year: prevYear,
+        month: prevMonth,
+        monthExpenses: prevScopedExpenses,
+        monthIncome: prevScopedIncome,
+        allExpenses: scopedAllExpenses,
+        allIncome: scopedAllIncome,
+        recurring,
+        budgetSettings: settings,
+        sinkingFunds,
+        variableBillMonths,
+        bucketTransfers,
+        todayYmd: todayStr,
+        visibleWalletIds,
+        includePriorMonthSweep: false,
+      });
+      prevWantsLeftoverCents = Math.max(0, toCents(prevPlan.wantsLeftMonth));
+      if (prevWantsLeftoverCents > 0) {
+        if (wantsSweepMode === 'emergency_100') {
+          wantsToWantsCents = 0;
+          wantsToEmergencyCents = prevWantsLeftoverCents;
+        } else if (wantsSweepMode === 'wants_100') {
+          wantsToWantsCents = prevWantsLeftoverCents;
+          wantsToEmergencyCents = 0;
+        } else {
+          wantsToWantsCents = Math.floor((prevWantsLeftoverCents + 1) / 2);
+          wantsToEmergencyCents = prevWantsLeftoverCents - wantsToWantsCents;
+        }
+        priorMonthAutoSweepToWantsCents += wantsToWantsCents;
+        priorMonthAutoSweepToEmergencyCents += wantsToEmergencyCents;
+        autoSweepItems.push({
+          label: `Unspent Wants (${prevMonthLabel})`,
+          leftover: fromCents(prevWantsLeftoverCents),
+          toWants: fromCents(wantsToWantsCents),
+          toEmergency: fromCents(wantsToEmergencyCents),
+          kind: 'wants',
+        });
+      }
+    }
   }
 
   const priorMonthAutoSweepTotalCents =
@@ -1862,6 +1920,10 @@ export function computeBudgetPlan({
     groceryLeftover: fromCents(prevGroceryLeftoverCents),
     utilitiesLeftover: fromCents(prevUtilitiesLeftoverCents),
     billsLeftover: fromCents(prevBillsLeftoverCents),
+    wantsLeftover: fromCents(prevWantsLeftoverCents),
+    wantsToWants: fromCents(wantsToWantsCents),
+    wantsToEmergency: fromCents(wantsToEmergencyCents),
+    wantsSweepMode,
     items: autoSweepItems,
   };
 
@@ -2254,6 +2316,7 @@ export function computeBudgetPlan({
       ...settings,
       grocery_budget: fromCents(groceryBudgetCents),
       utilities_budget: fromCents(utilitiesBudgetCents),
+      wants_sweep_mode: wantsSweepMode,
     },
     incomeBreakdown: cleanIncomeBreakdown,
     essentialBreakdown,

@@ -6,6 +6,7 @@ import {
   DEFAULT_BUDGET_SETTINGS,
   isSchemaMissingError,
   MIGRATION_REQUIRED_ERROR,
+  normalizeWantsSweepMode,
   toCents,
   todayLocalYmd,
   V2_4_MIGRATION_REQUIRED_ERROR,
@@ -38,6 +39,9 @@ function normalizeBudgetSettings(raw, userId) {
     raw?.auto_sort_categories !== undefined && raw?.auto_sort_categories !== null
       ? Boolean(raw.auto_sort_categories)
       : DEFAULT_BUDGET_SETTINGS.auto_sort_categories;
+  merged.wants_sweep_mode = normalizeWantsSweepMode(
+    raw?.wants_sweep_mode ?? DEFAULT_BUDGET_SETTINGS.wants_sweep_mode,
+  );
   return merged;
 }
 
@@ -222,6 +226,12 @@ export const useBudgetPlan = (month, year) => {
               budgetSettings.auto_sort_categories ?? DEFAULT_BUDGET_SETTINGS.auto_sort_categories,
             );
 
+      const wantsSweepMode = normalizeWantsSweepMode(
+        updates.wants_sweep_mode ??
+          budgetSettings.wants_sweep_mode ??
+          DEFAULT_BUDGET_SETTINGS.wants_sweep_mode,
+      );
+
       const payload = {
         user_id: user.id,
         emergency_mode: updates.emergency_mode ?? budgetSettings.emergency_mode ?? 'percent',
@@ -236,6 +246,7 @@ export const useBudgetPlan = (month, year) => {
         grocery_budget: groceryBudget,
         utilities_budget: utilitiesBudget,
         auto_sort_categories: autoSortCategories,
+        wants_sweep_mode: wantsSweepMode,
         updated_at: new Date().toISOString(),
       };
 
@@ -246,34 +257,34 @@ export const useBudgetPlan = (month, year) => {
         .single();
 
       if (err && isSchemaMissingError(err)) {
-        const { auto_sort_categories: _asc, ...v27Payload } = payload;
-        const retryV27 = await supabase
+        const { wants_sweep_mode: _wsm, ...v28Payload } = payload;
+        const retryV28 = await supabase
           .from('budget_settings')
-          .upsert([v27Payload], { onConflict: 'user_id' })
+          .upsert([v28Payload], { onConflict: 'user_id' })
           .select('*')
           .single();
-        if (!retryV27.error) {
+        if (!retryV28.error) {
           const normalized = normalizeBudgetSettings(
-            { ...retryV27.data, auto_sort_categories: autoSortCategories },
+            { ...retryV28.data, wants_sweep_mode: wantsSweepMode },
             user.id,
           );
           setBudgetSettings(normalized);
           return { data: normalized, error: null };
         }
 
-        if (isSchemaMissingError(retryV27.error)) {
-          const { utilities_budget: _ub, ...v23Payload } = v27Payload;
-          const retryV23 = await supabase
+        if (isSchemaMissingError(retryV28.error)) {
+          const { auto_sort_categories: _asc, ...v27Payload } = v28Payload;
+          const retryV27 = await supabase
             .from('budget_settings')
-            .upsert([v23Payload], { onConflict: 'user_id' })
+            .upsert([v27Payload], { onConflict: 'user_id' })
             .select('*')
             .single();
-          if (!retryV23.error) {
+          if (!retryV27.error) {
             const normalized = normalizeBudgetSettings(
               {
-                ...retryV23.data,
-                utilities_budget: utilitiesBudget,
+                ...retryV27.data,
                 auto_sort_categories: autoSortCategories,
+                wants_sweep_mode: wantsSweepMode,
               },
               user.id,
             );
@@ -281,35 +292,61 @@ export const useBudgetPlan = (month, year) => {
             return { data: normalized, error: null };
           }
 
-          if (isSchemaMissingError(retryV23.error)) {
-            const { grocery_budget: _gb, ...legacyPayload } = v23Payload;
-            const retryLegacy = await supabase
+          if (isSchemaMissingError(retryV27.error)) {
+            const { utilities_budget: _ub, ...v23Payload } = v27Payload;
+            const retryV23 = await supabase
               .from('budget_settings')
-              .upsert([legacyPayload], { onConflict: 'user_id' })
+              .upsert([v23Payload], { onConflict: 'user_id' })
               .select('*')
               .single();
-            if (!retryLegacy.error) {
+            if (!retryV23.error) {
               const normalized = normalizeBudgetSettings(
                 {
-                  ...retryLegacy.data,
-                  grocery_budget: groceryBudget,
+                  ...retryV23.data,
                   utilities_budget: utilitiesBudget,
                   auto_sort_categories: autoSortCategories,
+                  wants_sweep_mode: wantsSweepMode,
                 },
                 user.id,
               );
               setBudgetSettings(normalized);
               return { data: normalized, error: null };
             }
-            saved = retryLegacy.data;
-            err = retryLegacy.error;
+
+            if (isSchemaMissingError(retryV23.error)) {
+              const { grocery_budget: _gb, ...legacyPayload } = v23Payload;
+              const retryLegacy = await supabase
+                .from('budget_settings')
+                .upsert([legacyPayload], { onConflict: 'user_id' })
+                .select('*')
+                .single();
+              if (!retryLegacy.error) {
+                const normalized = normalizeBudgetSettings(
+                  {
+                    ...retryLegacy.data,
+                    grocery_budget: groceryBudget,
+                    utilities_budget: utilitiesBudget,
+                    auto_sort_categories: autoSortCategories,
+                    wants_sweep_mode: wantsSweepMode,
+                  },
+                  user.id,
+                );
+                setBudgetSettings(normalized);
+                return { data: normalized, error: null };
+              }
+              saved = retryLegacy.data;
+              err = retryLegacy.error;
+            } else {
+              saved = retryV23.data;
+              err = retryV23.error;
+            }
           } else {
-            saved = retryV23.data;
-            err = retryV23.error;
+            saved = retryV27.data;
+            err = retryV27.error;
           }
         } else {
-          saved = retryV27.data;
-          err = retryV27.error;
+          saved = retryV28.data;
+          err = retryV28.error;
         }
       }
 

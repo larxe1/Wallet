@@ -1,6 +1,6 @@
 {
-  "version": "1.8.0",
-  "build": 14,
-  "releasedAt": "2026-12-21T06:45:00Z",
-  "releaseNotes": "Added Group Split to Auto-Debt across Web and Android, removed Privacy Mode everywhere so balances stay visible, added Web Upcoming Bill Alerts and throttled cross-device auto-refresh, added Undo Delete, Duplicate, and Save & Add Another workflows, and shipped Android swipe actions, sticky headers, large widget mode, app shortcuts, notification actions, backup verification, and JSON/HTML AI export."
+  "version": "1.9.0",
+  "build": 15,
+  "releasedAt": "2026-12-23T12:00:00Z",
+  "releaseNotes": "Added configurable prior-month leftover Wants auto-sweep (50/50 Wants and Emergency default, tracked separately from your flat or percentage Emergency Fund reserve), fixed same-day transaction sorting to show newest entries first across Web and Android, and fixed the Android Quick Log calculator cursor position."
 }

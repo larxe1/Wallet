@@ -400,6 +400,21 @@
   color: var(--text-muted, #6E857D);
 }
 
+.ww-mc-autosweep-note {
+  margin: 0;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(142, 124, 248, 0.1);
+  border: 1px solid rgba(142, 124, 248, 0.24);
+  font-size: 0.76rem;
+  line-height: 1.4;
+  color: var(--text-secondary, #98ADA6);
+}
+
+.ww-mc-autosweep-note strong {
+  color: var(--text-primary, #F2F7F5);
+}
+
 .ww-mc-footer {
   display: flex;
   align-items: center;

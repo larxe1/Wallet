@@ -23,6 +23,21 @@ import MultiSelectDropdown from './MultiSelectDropdown';
 import CategoryIcon from './CategoryIcon';
 import './GlobalSearchModal.css';
 
+function compareCreatedAt(aVal, bVal, descending = true) {
+  const aStr = String(aVal || '').trim();
+  const bStr = String(bVal || '').trim();
+  if (!aStr && !bStr) return 0;
+  if (!aStr) return 1;
+  if (!bStr) return -1;
+  const aMs = Date.parse(aStr);
+  const bMs = Date.parse(bStr);
+  if (Number.isFinite(aMs) && Number.isFinite(bMs)) {
+    if (aMs !== bMs) return descending ? bMs - aMs : aMs - bMs;
+    return 0;
+  }
+  return descending ? bStr.localeCompare(aStr) : aStr.localeCompare(bStr);
+}
+
 function downloadCsvFile(csvString, filename) {
   const blob = new Blob(['\uFEFF' + csvString], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
@@ -177,6 +192,7 @@ const GlobalSearchModalContent = ({
             id: `exp-${exp.id}`,
             kind: 'expense',
             date,
+            created_at: exp.created_at || '',
             title: exp.description || catName || 'Expense',
             categoryName: catName || 'Uncategorized',
             categoryIcon: cat?.icon || exp.categories?.icon || null,
@@ -220,6 +236,7 @@ const GlobalSearchModalContent = ({
             id: `inc-${inc.id}`,
             kind: 'income',
             date,
+            created_at: inc.created_at || '',
             title: inc.description || 'Income',
             categoryName: 'Income',
             categoryIcon: null,
@@ -232,6 +249,8 @@ const GlobalSearchModalContent = ({
 
       rows.sort((a, b) => {
         if (b.date !== a.date) return b.date.localeCompare(a.date);
+        const createdCmp = compareCreatedAt(a.created_at, b.created_at, true);
+        if (createdCmp !== 0) return createdCmp;
         if (a.kind !== b.kind) return a.kind.localeCompare(b.kind);
         return String(a.id).localeCompare(String(b.id));
       });

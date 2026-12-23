@@ -24,7 +24,7 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import { formatCurrency, formatDate } from '../utils/format';
-import { formatYmd, todayLocalYmd } from '../utils/budgetMath';
+import { formatYmd, normalizeWantsSweepMode, todayLocalYmd } from '../utils/budgetMath';
 import BucketTransferModal, { BUCKET_LABELS } from './BucketTransferModal';
 import MonthCloseoutModal from './MonthCloseoutModal';
 import BudgetForecastModal from './BudgetForecastModal';
@@ -72,6 +72,13 @@ const CADENCE_LABELS = {
   annual: 'Annual',
 };
 
+const WANTS_SWEEP_MODE_OPTIONS = [
+  { value: 'split_50_50', label: '50/50 Wants & Emergency' },
+  { value: 'emergency_100', label: '100% Emergency Fund' },
+  { value: 'wants_100', label: '100% Next Month Wants' },
+  { value: 'manual', label: 'Manual Only (Close Month)' },
+];
+
 const EMPTY_FUND_FORM = {
   name: '',
   target_amount: '',
@@ -112,6 +119,7 @@ export default function BudgetPlanPanel({
     default_spillover_wants_pct: String(budgetSettings?.default_spillover_wants_pct ?? 50),
     grocery_budget: String(budgetSettings?.grocery_budget ?? 8000),
     utilities_budget: String(budgetSettings?.utilities_budget ?? 0),
+    wants_sweep_mode: normalizeWantsSweepMode(budgetSettings?.wants_sweep_mode),
   });
 
   const [fundFormOpen, setFundFormOpen] = useState(false);
@@ -347,6 +355,7 @@ export default function BudgetPlanPanel({
       default_spillover_wants_pct: String(budgetSettings?.default_spillover_wants_pct ?? 50),
       grocery_budget: String(budgetSettings?.grocery_budget ?? 8000),
       utilities_budget: String(budgetSettings?.utilities_budget ?? 0),
+      wants_sweep_mode: normalizeWantsSweepMode(budgetSettings?.wants_sweep_mode),
     });
     setEditingEmergency((prev) => !prev);
   };
@@ -380,6 +389,7 @@ export default function BudgetPlanPanel({
       default_spillover_wants_pct: Math.min(100, Math.max(0, parsedSpillover)),
       grocery_budget: parsedGrocery,
       utilities_budget: parsedUtilities,
+      wants_sweep_mode: normalizeWantsSweepMode(emergencyDraft.wants_sweep_mode),
     });
     if (!res?.error) {
       setEditingEmergency(false);
@@ -688,10 +698,41 @@ export default function BudgetPlanPanel({
       : 0;
   const monthDirectEmergency = Number(plan.monthDirectEmergencyIncome ?? 0);
   const monthEmergencySpent = Number(plan.monthEmergencyFundSpent ?? 0);
-  const efNoteParts = [
+  const baseEmergencyAmount = Number(plan.baseEmergencyAllocation ?? 0);
+  const isFixedEmergencyMode = budgetSettings?.emergency_mode === 'fixed';
+  const emergencyNonBaseItems = (plan.emergencyBreakdown || []).filter(
+    (item) => item?.kind !== 'base',
+  );
+  const autoSweepToEf = Number(plan.priorMonthAutoSweep?.toEmergency ?? 0);
+  const spilloverToEf = Number(
+    plan.totalSpilloverToEmergency ??
+      emergencyNonBaseItems
+        .filter((item) => item?.kind === 'spillover')
+        .reduce((sum, item) => sum + (Number(item?.amount) || 0), 0),
+  );
+  const hasSeparateEfAdditions = autoSweepToEf > 0 || spilloverToEf > 0;
+  const efSplitParts = [];
+  if (hasSeparateEfAdditions) {
+    efSplitParts.push(
+      isFixedEmergencyMode
+        ? `Fixed ${fmt(baseEmergencyAmount)}`
+        : `${Number(budgetSettings?.emergency_value ?? 20)}% (${fmt(baseEmergencyAmount)})`,
+    );
+    if (spilloverToEf > 0) {
+      efSplitParts.push(`${fmt(spilloverToEf)} Spillover`);
+    }
+    if (autoSweepToEf > 0) {
+      efSplitParts.push(`${fmt(autoSweepToEf)} Auto-Sweep`);
+    }
+  }
+  const efNoteParts = [];
+  if (efSplitParts.length > 0) {
+    efNoteParts.push(efSplitParts.join(' + '));
+  }
+  efNoteParts.push(
     `Settled EF: ${fmt(settledEmergencyBalance)}`,
     `Projected: ${fmt(projectedEmergencyBalance)}`,
-  ];
+  );
   if (emergencyTarget > 0) {
     efNoteParts.push(`${emergencyPctProgress}% of ${fmt(emergencyTarget)}`);
   }
@@ -742,14 +783,9 @@ export default function BudgetPlanPanel({
     settledEmergencyBalance -
     (startingEmergencyBalance + monthDirectEmergency + monthEfTransfersNet - monthEmergencySpent);
 
-  const isFixedEmergencyMode = budgetSettings?.emergency_mode === 'fixed';
   const baseEmergencyRowLabel = isFixedEmergencyMode
     ? 'Fixed Emergency Allocation'
     : `${Number(budgetSettings?.emergency_value ?? 20)}% of Left to Allocate`;
-  const baseEmergencyAmount = Number(plan.baseEmergencyAllocation ?? 0);
-  const emergencyNonBaseItems = (plan.emergencyBreakdown || []).filter(
-    (item) => item?.kind !== 'base',
-  );
   const showBaseEmergencySection = baseEmergencyAmount > 0 || emergencySources.length > 0;
 
   const formatSignedEf = (val) => {
@@ -904,6 +940,11 @@ export default function BudgetPlanPanel({
         )}
 
         <ul className="bp-wf-popover-list">
+          {hasSeparateEfAdditions && showBaseEmergencySection && (
+            <li className="bp-wf-popover-subtitle bp-wf-popover-subtitle--spaced">
+              SEPARATE ADDITIONS (ON TOP OF BASE RESERVE)
+            </li>
+          )}
           {emergencyNonBaseItems.map((item, idx) => (
             <li key={`ef-extra-${idx}`} className="bp-wf-popover-item">
               <span className="bp-wf-popover-name">{item.label}</span>
@@ -1595,6 +1636,34 @@ export default function BudgetPlanPanel({
                     }
                   />
                 </label>
+
+                <div className="bp-field bp-field-full">
+                  <span>Prior-Month Wants Leftover</span>
+                  <div
+                    className="bp-mode-toggle bp-mode-toggle--quad"
+                    role="group"
+                    aria-label="Prior-Month Wants Leftover"
+                  >
+                    {WANTS_SWEEP_MODE_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        className={`bp-mode-btn ${
+                          emergencyDraft.wants_sweep_mode === opt.value ? 'active' : ''
+                        }`}
+                        onClick={() =>
+                          setEmergencyDraft((prev) => ({ ...prev, wants_sweep_mode: opt.value }))
+                        }
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="bp-field-helper">
+                    Any swept Emergency amount is tracked separately on top of your flat or
+                    percentage monthly Emergency Fund reserve.
+                  </p>
+                </div>
               </div>
 
               <div className="bp-editor-actions">

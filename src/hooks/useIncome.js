@@ -126,6 +126,7 @@ export const useIncome = (month, year) => {
 
       return query
         .order('income_date', { ascending: false })
+        .order('created_at', { ascending: false })
         .order('id', { ascending: true });
     },
     [user],

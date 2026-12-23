@@ -538,6 +538,12 @@
   margin-bottom: 4px;
 }
 
+.bp-wf-popover-subtitle--spaced {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.1);
+}
+
 .bp-wf-popover-sublist {
   max-height: 140px;
   gap: 3px;
@@ -871,6 +877,17 @@
   background: var(--bg-canvas, #09110F);
   padding: 4px;
   border-radius: 10px;
+}
+
+.bp-mode-toggle--quad {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.bp-field-helper {
+  margin: 2px 0 0;
+  font-size: 0.72rem;
+  line-height: 1.4;
+  color: var(--text-muted, #6E857D);
 }
 
 .bp-mode-btn {

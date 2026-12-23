@@ -37,6 +37,7 @@ import {
   matchesRecurringIncomeRow,
   monthsInclusive,
   normalizeAllocationSplits,
+  normalizeWantsSweepMode,
   projectRecurringForMonth,
   resolveExpenseClass,
   resolveIncomeAllocation,
@@ -45,6 +46,7 @@ import {
   V2_5_MIGRATION_REQUIRED_ERROR,
   V2_7_MIGRATION_REQUIRED_ERROR,
   V2_8_MIGRATION_REQUIRED_ERROR,
+  WANTS_SWEEP_MODES,
 } from '../src/utils/budgetMath.js';
 
 const GOLDEN = JSON.parse(
@@ -4344,4 +4346,247 @@ test('v1.8.0: computeUpcomingBillReminders emits open/partial/overdue debts and 
     isOverdue: false,
     debtId: 'd-fallback',
   });
+});
+
+test('v1.9.0: configurable prior-month leftover Wants auto-sweep (all 4 modes, odd centavos, fixed EF separation, manual transfer no double-count, null allIncome, non-recursive)', () => {
+  assert.deepEqual(WANTS_SWEEP_MODES, ['split_50_50', 'emergency_100', 'wants_100', 'manual']);
+  assert.equal(DEFAULT_BUDGET_SETTINGS.wants_sweep_mode, 'split_50_50');
+  assert.equal(normalizeWantsSweepMode('split_50_50'), 'split_50_50');
+  assert.equal(normalizeWantsSweepMode('  EMERGENCY_100 '), 'emergency_100');
+  assert.equal(normalizeWantsSweepMode('wants_100'), 'wants_100');
+  assert.equal(normalizeWantsSweepMode('manual'), 'manual');
+  assert.equal(normalizeWantsSweepMode('invalid'), 'split_50_50');
+  assert.equal(normalizeWantsSweepMode(null), 'split_50_50');
+  assert.equal(normalizeWantsSweepMode(undefined), 'split_50_50');
+
+  // Dec 2026 setup:
+  // Budget income = 20,000; grocery_budget = 5,000; utilities_budget = 0; fixed EF = 3,000
+  // Dec base Wants = 20,000 - 5,000 - 3,000 = 12,000
+  // Dec expenses: Grocery = 4,000 (1,000 leftover), Dining (Wants) = 11,899.95 -> Dec unspent Wants = 100.05 (10005 cents!)
+  const allExpenses = [
+    { id: 'e-dec-groc', wallet_id: 'w1', amount: 4000, expense_date: '2026-12-10', categories: { name: 'Grocery' } },
+    { id: 'e-dec-dine', wallet_id: 'w1', amount: 11899.95, expense_date: '2026-12-15', categories: { name: 'Restaurant' } },
+  ];
+  const decIncome = { id: 'i-dec', wallet_id: 'w1', amount: 20000, income_date: '2026-12-01', budget_allocation: 'budget' };
+  const janIncome = { id: 'i-jan', wallet_id: 'w1', amount: 20000, income_date: '2027-01-01', budget_allocation: 'budget' };
+  const allIncome = [decIncome, janIncome];
+
+  const baseSettings = {
+    emergency_mode: 'fixed',
+    emergency_value: 3000,
+    default_spillover_wants_pct: 50,
+    grocery_budget: 5000,
+    utilities_budget: 0,
+  };
+
+  // 1. split_50_50 with odd centavo (100.05 -> 50.03 Wants / 50.02 EF) + fixed EF separation!
+  const splitPlan = computeBudgetPlan({
+    year: 2027,
+    month: 1,
+    monthExpenses: [],
+    monthIncome: [janIncome],
+    allExpenses,
+    allIncome,
+    budgetSettings: { ...baseSettings, wants_sweep_mode: 'split_50_50' },
+    todayYmd: '2027-01-05',
+  });
+  assert.equal(splitPlan.priorMonthAutoSweep.wantsSweepMode, 'split_50_50');
+  assert.equal(splitPlan.priorMonthAutoSweep.groceryLeftover, 1000);
+  assert.equal(splitPlan.priorMonthAutoSweep.wantsLeftover, 100.05);
+  assert.equal(splitPlan.priorMonthAutoSweep.wantsToWants, 50.03);
+  assert.equal(splitPlan.priorMonthAutoSweep.wantsToEmergency, 50.02);
+  // Total sweep = 1000 (grocery: 500/500) + 100.05 (wants: 50.03/50.02) = 1100.05 (550.03 Wants / 550.02 EF)
+  assert.equal(splitPlan.priorMonthAutoSweep.total, 1100.05);
+  assert.equal(splitPlan.priorMonthAutoSweep.toWants, 550.03);
+  assert.equal(splitPlan.priorMonthAutoSweep.toEmergency, 550.02);
+  const wantsSweepItem = splitPlan.priorMonthAutoSweep.items.find((i) => i.kind === 'wants');
+  assert.deepEqual(wantsSweepItem, {
+    label: 'Unspent Wants (Dec)',
+    leftover: 100.05,
+    toWants: 50.03,
+    toEmergency: 50.02,
+    kind: 'wants',
+  });
+  // Fixed EF reserve (3,000) is NOT capped or swallowed by auto-sweep; swept EF added separately on top!
+  assert.equal(splitPlan.baseEmergencyAllocation, 3000);
+  assert.equal(splitPlan.emergencyAllocation, 3550.02);
+  assert.equal(splitPlan.wantsAllowance, 12550.03);
+  assert.deepEqual(
+    splitPlan.emergencyBreakdown.map((b) => [b.kind, b.label, b.amount]),
+    [
+      ['base', 'Fixed Monthly Reserve', 3000],
+      ['autosweep', 'Auto-Sweep: Unspent Grocery (Dec)', 500],
+      ['autosweep', 'Auto-Sweep: Unspent Wants (Dec)', 50.02],
+    ],
+  );
+  assert.ok(
+    splitPlan.wantsAllowanceBreakdown.some(
+      (b) => b.kind === 'autosweep' && b.label === 'Auto-Sweep: Unspent Wants (Dec)' && b.amount === 50.03,
+    ),
+  );
+
+  // 2. emergency_100: 100% of Dec unspent Wants (100.05) -> EF, 0 -> Wants
+  const ef100Plan = computeBudgetPlan({
+    year: 2027,
+    month: 1,
+    monthExpenses: [],
+    monthIncome: [janIncome],
+    allExpenses,
+    allIncome,
+    budgetSettings: { ...baseSettings, wants_sweep_mode: 'emergency_100' },
+    todayYmd: '2027-01-05',
+  });
+  assert.equal(ef100Plan.priorMonthAutoSweep.wantsSweepMode, 'emergency_100');
+  assert.equal(ef100Plan.priorMonthAutoSweep.wantsLeftover, 100.05);
+  assert.equal(ef100Plan.priorMonthAutoSweep.wantsToWants, 0);
+  assert.equal(ef100Plan.priorMonthAutoSweep.wantsToEmergency, 100.05);
+  assert.equal(ef100Plan.emergencyAllocation, 3600.05); // 3000 flat + 500 groc + 100.05 wants
+  assert.equal(ef100Plan.wantsAllowance, 12500); // 12000 base + 500 groc
+  assert.ok(
+    ef100Plan.emergencyBreakdown.some(
+      (b) => b.kind === 'autosweep' && b.label === 'Auto-Sweep: Unspent Wants (Dec)' && b.amount === 100.05,
+    ),
+  );
+  assert.ok(
+    !ef100Plan.wantsAllowanceBreakdown.some((b) => b.label === 'Auto-Sweep: Unspent Wants (Dec)'),
+  );
+
+  // 3. wants_100: 100% of Dec unspent Wants (100.05) -> Wants, 0 -> EF
+  const wants100Plan = computeBudgetPlan({
+    year: 2027,
+    month: 1,
+    monthExpenses: [],
+    monthIncome: [janIncome],
+    allExpenses,
+    allIncome,
+    budgetSettings: { ...baseSettings, wants_sweep_mode: 'wants_100' },
+    todayYmd: '2027-01-05',
+  });
+  assert.equal(wants100Plan.priorMonthAutoSweep.wantsSweepMode, 'wants_100');
+  assert.equal(wants100Plan.priorMonthAutoSweep.wantsLeftover, 100.05);
+  assert.equal(wants100Plan.priorMonthAutoSweep.wantsToWants, 100.05);
+  assert.equal(wants100Plan.priorMonthAutoSweep.wantsToEmergency, 0);
+  assert.equal(wants100Plan.emergencyAllocation, 3500); // 3000 flat + 500 groc
+  assert.equal(wants100Plan.wantsAllowance, 12600.05); // 12000 base + 500 groc + 100.05 wants
+  assert.ok(
+    !wants100Plan.emergencyBreakdown.some((b) => b.label === 'Auto-Sweep: Unspent Wants (Dec)'),
+  );
+
+  // 4. manual: skips Wants auto-sweep, while Grocery still sweeps!
+  const manualPlan = computeBudgetPlan({
+    year: 2027,
+    month: 1,
+    monthExpenses: [],
+    monthIncome: [janIncome],
+    allExpenses,
+    allIncome,
+    budgetSettings: { ...baseSettings, wants_sweep_mode: 'manual' },
+    todayYmd: '2027-01-05',
+  });
+  assert.equal(manualPlan.priorMonthAutoSweep.wantsSweepMode, 'manual');
+  assert.equal(manualPlan.priorMonthAutoSweep.wantsLeftover, 0);
+  assert.equal(manualPlan.priorMonthAutoSweep.wantsToWants, 0);
+  assert.equal(manualPlan.priorMonthAutoSweep.wantsToEmergency, 0);
+  assert.equal(manualPlan.priorMonthAutoSweep.groceryLeftover, 1000);
+  assert.equal(manualPlan.priorMonthAutoSweep.total, 1000);
+  assert.ok(!manualPlan.priorMonthAutoSweep.items.some((i) => i.kind === 'wants'));
+  assert.equal(manualPlan.emergencyAllocation, 3500);
+  assert.equal(manualPlan.wantsAllowance, 12500);
+
+  // 5. Manual Close Month `wants -> emergency` transfer in prevMonth prevents double-counting!
+  const partialCloseoutTransfers = [
+    {
+      id: 'bt-close-dec',
+      transfer_date: '2026-12-31',
+      from_bucket: 'wants',
+      to_bucket: 'emergency',
+      amount: 60.05,
+    },
+  ];
+  const afterPartialCloseout = computeBudgetPlan({
+    year: 2027,
+    month: 1,
+    monthExpenses: [],
+    monthIncome: [janIncome],
+    allExpenses,
+    allIncome,
+    bucketTransfers: partialCloseoutTransfers,
+    budgetSettings: { ...baseSettings, wants_sweep_mode: 'split_50_50' },
+    todayYmd: '2027-01-05',
+  });
+  // Remaining Dec unspent Wants = 100.05 - 60.05 = 40.00 -> 20 Wants / 20 EF (ZERO double-counting!)
+  assert.equal(afterPartialCloseout.priorMonthAutoSweep.wantsLeftover, 40);
+  assert.equal(afterPartialCloseout.priorMonthAutoSweep.wantsToWants, 20);
+  assert.equal(afterPartialCloseout.priorMonthAutoSweep.wantsToEmergency, 20);
+
+  const fullCloseoutTransfers = [
+    {
+      id: 'bt-close-dec-full',
+      transfer_date: '2026-12-31',
+      from_bucket: 'wants',
+      to_bucket: 'emergency',
+      amount: 100.05,
+    },
+  ];
+  const afterFullCloseout = computeBudgetPlan({
+    year: 2027,
+    month: 1,
+    monthExpenses: [],
+    monthIncome: [janIncome],
+    allExpenses,
+    allIncome,
+    bucketTransfers: fullCloseoutTransfers,
+    budgetSettings: { ...baseSettings, wants_sweep_mode: 'split_50_50' },
+    todayYmd: '2027-01-05',
+  });
+  assert.equal(afterFullCloseout.priorMonthAutoSweep.wantsLeftover, 0);
+  assert.ok(!afterFullCloseout.priorMonthAutoSweep.items.some((i) => i.kind === 'wants'));
+
+  // 6. allIncome == null safely skips Wants auto-sweep while keeping Grocery auto-sweep intact
+  const nullIncomePlan = computeBudgetPlan({
+    year: 2027,
+    month: 1,
+    monthExpenses: [],
+    monthIncome: [janIncome],
+    allExpenses,
+    allIncome: null,
+    budgetSettings: { ...baseSettings, wants_sweep_mode: 'split_50_50' },
+    todayYmd: '2027-01-05',
+  });
+  assert.equal(nullIncomePlan.priorMonthAutoSweep.wantsLeftover, 0);
+  assert.equal(nullIncomePlan.priorMonthAutoSweep.groceryLeftover, 1000);
+  assert.equal(nullIncomePlan.priorMonthAutoSweep.total, 1000);
+  assert.ok(!nullIncomePlan.priorMonthAutoSweep.items.some((i) => i.kind === 'wants'));
+
+  // 7. Non-recursive single-pass check: Feb 2027 sweeps ONLY Jan's own unspent Wants (12,000), NOT Dec's swept +550.03!
+  const febIncome = { id: 'i-feb', wallet_id: 'w1', amount: 20000, income_date: '2027-02-01', budget_allocation: 'budget' };
+  const febPlan = computeBudgetPlan({
+    year: 2027,
+    month: 2,
+    monthExpenses: [],
+    monthIncome: [febIncome],
+    allExpenses,
+    allIncome: [decIncome, janIncome, febIncome],
+    budgetSettings: { ...baseSettings, wants_sweep_mode: 'wants_100' },
+    todayYmd: '2027-02-05',
+  });
+  assert.equal(febPlan.priorMonthAutoSweep.wantsLeftover, 12000);
+  assert.equal(febPlan.priorMonthAutoSweep.wantsToWants, 12000);
+
+  // 8. computeBudgetForecast still excludes prior-month auto-sweeps
+  const forecast = computeBudgetForecast({
+    startYear: 2027,
+    startMonth: 1,
+    monthsCount: 1,
+    currentYear: 2027,
+    currentMonth: 1,
+    recurring: [
+      { id: 'r-sal', type: 'income', amount: 20000, wallet_id: 'w1', frequency_type: 'monthly', day_of_month: 1, is_active: true },
+    ],
+    budgetSettings: { ...baseSettings, wants_sweep_mode: 'emergency_100' },
+    allIncome,
+    allExpenses,
+  });
+  assert.equal(forecast.months[0].emergencyAllocation, 3000);
+  assert.equal(forecast.months[0].wantsAllowance, 12000);
 });

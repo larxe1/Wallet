@@ -59,6 +59,21 @@ const BUCKET_FILTERS = [
   { id: 'installment', label: 'Installment' },
 ];
 
+function compareCreatedAt(aVal, bVal, descending = true) {
+  const aStr = String(aVal || '').trim();
+  const bStr = String(bVal || '').trim();
+  if (!aStr && !bStr) return 0;
+  if (!aStr) return 1;
+  if (!bStr) return -1;
+  const aMs = Date.parse(aStr);
+  const bMs = Date.parse(bStr);
+  if (Number.isFinite(aMs) && Number.isFinite(bMs)) {
+    if (aMs !== bMs) return descending ? bMs - aMs : aMs - bMs;
+    return 0;
+  }
+  return descending ? bStr.localeCompare(aStr) : aStr.localeCompare(bStr);
+}
+
 function getInstallmentBadgeText(expense) {
   if (expense?.installment_index && expense?.installment_total) {
     return `Installment ${expense.installment_index}/${expense.installment_total}`;
@@ -391,10 +406,18 @@ const Expenses = () => {
 
     list.sort((a, b) => {
       if (sortOrder === 'date_desc') {
-        return (b.expense_date || '').localeCompare(a.expense_date || '');
+        const dateCmp = (b.expense_date || '').localeCompare(a.expense_date || '');
+        if (dateCmp !== 0) return dateCmp;
+        const createdCmp = compareCreatedAt(a.created_at, b.created_at, true);
+        if (createdCmp !== 0) return createdCmp;
+        return String(a.id || '').localeCompare(String(b.id || ''));
       }
       if (sortOrder === 'date_asc') {
-        return (a.expense_date || '').localeCompare(b.expense_date || '');
+        const dateCmp = (a.expense_date || '').localeCompare(b.expense_date || '');
+        if (dateCmp !== 0) return dateCmp;
+        const createdCmp = compareCreatedAt(a.created_at, b.created_at, false);
+        if (createdCmp !== 0) return createdCmp;
+        return String(a.id || '').localeCompare(String(b.id || ''));
       }
       if (sortOrder === 'desc_asc') {
         return String(a.description || '').localeCompare(String(b.description || ''));

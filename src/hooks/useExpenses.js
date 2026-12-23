@@ -200,6 +200,7 @@ export const useExpenses = (month, year) => {
 
       return query
         .order('expense_date', { ascending: false })
+        .order('created_at', { ascending: false })
         .order('id', { ascending: true });
     },
     [user],

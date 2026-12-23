@@ -5,6 +5,16 @@ import './ChangelogModal.css';
 
 const CHANGELOG = [
   {
+    version: 'v1.9.0',
+    date: '2026-12-23',
+    changes: [
+      'Added configurable prior-month leftover Wants auto-sweep (50/50 Wants and Emergency default, 100% Emergency Fund, 100% Next Month Wants, or Manual Only), tracked separately from your flat or percentage Emergency Fund reserve',
+      'Added a clear note in the Month-End Closeout Wizard explaining how remaining Wants leftovers auto-sweep next month without double-counting manual sweeps',
+      'Fixed same-day transaction sorting across Expenses, Income, and Global Search so newly logged entries appear first',
+      'Fixed the Android Quick Log calculator cursor position',
+    ],
+  },
+  {
     version: 'v1.8.0',
     date: '2026-12-21',
     changes: [

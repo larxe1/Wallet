@@ -70,6 +70,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -237,6 +238,7 @@ fun EmergencyFundSheet(
         defaultSpilloverWantsPct: Double,
         groceryBudget: Double,
         utilitiesBudget: Double,
+        wantsSweepMode: String,
         onComplete: (Boolean) -> Unit
     ) -> Unit
 ) {
@@ -264,6 +266,9 @@ fun EmergencyFundSheet(
     }
     var spilloverPct by remember(settings) {
         mutableFloatStateOf(settings.defaultSpilloverWantsPct.toFloat().coerceIn(0f, 100f))
+    }
+    var wantsSweepMode by remember(settings) {
+        mutableStateOf(FinanceMath.normalizeWantsSweepMode(settings.wantsSweepMode))
     }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var isSaving by remember { mutableStateOf(false) }
@@ -557,54 +562,65 @@ fun EmergencyFundSheet(
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Monthly Utilities / Bills Budget",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = ObsidianColors.TextSecondary
-                    )
-                    Text(
-                        text = FinanceMath.formatPhpCurrency(parsedUtilities),
-                        style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
-                        color = ObsidianColors.EmeraldPrimary
-                    )
-                }
-                OutlinedTextField(
-                    value = utilitiesBudgetText,
-                    onValueChange = {
-                        utilitiesBudgetText = sanitizeDecimalInput(it)
-                        errorMessage = null
-                    },
-                    singleLine = true,
-                    placeholder = { Text("0", color = ObsidianColors.TextMuted) },
-                    prefix = { Text("₱", style = MonoStyle, color = ObsidianColors.TextSecondary) },
-                    textStyle = MonoStyle.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = obsidianFieldColors(),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Slider(
-                    value = parsedUtilities.coerceIn(0.0, 30000.0).toFloat(),
-                    onValueChange = { raw ->
-                        val snapped = ((raw / 500f).roundToInt() * 500).coerceIn(0, 30000)
-                        utilitiesBudgetText = snapped.toString()
-                        errorMessage = null
-                    },
-                    valueRange = 0f..30000f,
-                    steps = 59,
-                    colors = SliderDefaults.colors(
-                        thumbColor = ObsidianColors.EmeraldPrimary,
-                        activeTrackColor = ObsidianColors.EmeraldPrimary,
-                        inactiveTrackColor = ObsidianColors.JadeMuted
-                    )
-                )
                 Text(
-                    text = "Set above ₱0 to track unlinked Bills/Utilities outside Wants (0 keeps them in Wants).",
+                    text = "Prior-Month Wants Leftover",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ObsidianColors.TextSecondary
+                )
+                val sweepModeRows = listOf(
+                    listOf(
+                        FinanceMath.WANTS_SWEEP_SPLIT_50_50 to "50/50 Wants & EF",
+                        FinanceMath.WANTS_SWEEP_EMERGENCY_100 to "100% EF"
+                    ),
+                    listOf(
+                        FinanceMath.WANTS_SWEEP_WANTS_100 to "100% Wants",
+                        FinanceMath.WANTS_SWEEP_MANUAL to "Manual Only"
+                    )
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    sweepModeRows.forEach { rowOptions ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            rowOptions.forEach { (modeKey, label) ->
+                                val selected = wantsSweepMode == modeKey
+                                Surface(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 44.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable(role = Role.Tab) { wantsSweepMode = modeKey },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (selected) {
+                                        ObsidianColors.EmeraldPrimary.copy(alpha = 0.2f)
+                                    } else {
+                                        ObsidianColors.JadeElevated
+                                    },
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (selected) ObsidianColors.EmeraldPrimary else ObsidianColors.Hairline
+                                    )
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = if (selected) ObsidianColors.EmeraldBright else ObsidianColors.TextSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Text(
+                    text = "Controls what happens to last month's unspent Wants next month. Any swept Emergency Fund portion is tracked separately on top of your flat or percent monthly EF reserve.",
                     style = MaterialTheme.typography.labelSmall,
                     color = ObsidianColors.TextMuted
                 )
@@ -644,7 +660,7 @@ fun EmergencyFundSheet(
                     val curBal = (balanceText.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
                     val tgt = (targetText.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
                     isSaving = true
-                    onSave(mode, v, curBal, tgt, wantsPctInt.toDouble(), gb, ub) { ok ->
+                    onSave(mode, v, curBal, tgt, wantsPctInt.toDouble(), gb, ub, wantsSweepMode) { ok ->
                         isSaving = false
                         if (ok) onDismiss()
                     }

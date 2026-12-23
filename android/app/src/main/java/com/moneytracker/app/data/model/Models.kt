@@ -1,5 +1,6 @@
 package com.moneytracker.app.data.model
 
+import com.moneytracker.app.domain.FinanceMath
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
@@ -183,7 +184,8 @@ data class BudgetSettings(
     @SerialName("grocery_budget") val groceryBudget: Double = 8000.0,
     @SerialName("utilities_budget") val utilitiesBudget: Double = 0.0,
     @SerialName("auto_sort_categories") val autoSortCategories: Boolean = true,
-    @SerialName("updated_at") val updatedAt: String? = null
+    @SerialName("updated_at") val updatedAt: String? = null,
+    @SerialName("wants_sweep_mode") val wantsSweepMode: String = FinanceMath.WANTS_SWEEP_SPLIT_50_50
 )
 
 @Serializable
@@ -414,7 +416,8 @@ data class BudgetSettingsUpsert(
     @SerialName("grocery_budget") val groceryBudget: Double = 8000.0,
     @SerialName("utilities_budget") val utilitiesBudget: Double = 0.0,
     @SerialName("auto_sort_categories") val autoSortCategories: Boolean = true,
-    @SerialName("updated_at") val updatedAt: String? = null
+    @SerialName("updated_at") val updatedAt: String? = null,
+    @SerialName("wants_sweep_mode") val wantsSweepMode: String = FinanceMath.WANTS_SWEEP_SPLIT_50_50
 )
 
 @Serializable
@@ -613,7 +616,11 @@ data class PriorMonthAutoSweep(
     val groceryLeftover: Double = 0.0,
     val utilitiesLeftover: Double = 0.0,
     val billsLeftover: Double = 0.0,
-    val items: List<AutoSweepItem> = emptyList()
+    val items: List<AutoSweepItem> = emptyList(),
+    val wantsLeftover: Double = 0.0,
+    val wantsToWants: Double = 0.0,
+    val wantsToEmergency: Double = 0.0,
+    val wantsSweepMode: String = FinanceMath.WANTS_SWEEP_SPLIT_50_50
 )
 
 data class EmergencyFundSpentItem(
@@ -975,7 +982,8 @@ data class GlobalSearchResult(
     val walletId: String,
     val walletName: String? = null,
     val expense: Expense? = null,
-    val income: Income? = null
+    val income: Income? = null,
+    val createdAt: String = ""
 )
 
 data class MutationQueueResult<T>(

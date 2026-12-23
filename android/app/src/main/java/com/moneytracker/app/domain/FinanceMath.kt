@@ -72,7 +72,9 @@ import kotlinx.serialization.json.put
 import java.text.DecimalFormat
 import java.text.DecimalFormatSymbols
 import java.time.DayOfWeek
+import java.time.Instant
 import java.time.LocalDate
+import java.time.OffsetDateTime
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
@@ -166,6 +168,23 @@ object FinanceMath {
     const val BUCKET_WANTS = "wants"
     const val BUCKET_SINKING = "sinking"
     const val BUCKET_MONTHLY_EF_PLAN = "monthly_ef_plan"
+
+    const val WANTS_SWEEP_SPLIT_50_50 = "split_50_50"
+    const val WANTS_SWEEP_EMERGENCY_100 = "emergency_100"
+    const val WANTS_SWEEP_WANTS_100 = "wants_100"
+    const val WANTS_SWEEP_MANUAL = "manual"
+
+    val WANTS_SWEEP_MODES: Set<String> = setOf(
+        WANTS_SWEEP_SPLIT_50_50,
+        WANTS_SWEEP_EMERGENCY_100,
+        WANTS_SWEEP_WANTS_100,
+        WANTS_SWEEP_MANUAL
+    )
+
+    fun normalizeWantsSweepMode(value: String?): String {
+        val raw = value?.trim()?.lowercase(Locale.US)
+        return if (raw != null && raw in WANTS_SWEEP_MODES) raw else WANTS_SWEEP_SPLIT_50_50
+    }
 
     data class NormalizedAllocationSplitsCents(
         val wantsCents: Long,
@@ -1266,7 +1285,8 @@ object FinanceMath {
         visibleWalletIds: Set<String>? = null,
         allIncome: List<Income>? = null,
         allExpenses: List<Expense>? = null,
-        bucketTransfers: List<BucketTransfer> = emptyList()
+        bucketTransfers: List<BucketTransfer> = emptyList(),
+        includePriorMonthSweep: Boolean = true
     ): BudgetPlanSummary {
         val safeMonth = month.coerceIn(1, 12)
         val ym = YearMonth.of(year, safeMonth)
@@ -2122,15 +2142,19 @@ object FinanceMath {
                 )
             }
 
-        // 5b. Unified Month-End Auto-Sweep (Grocery + Utilities + Unsettled Variable Bills -> Wants / EF)
+        // 5b. Unified Month-End Auto-Sweep (Grocery + Utilities + Unsettled Variable Bills + Unspent Wants -> Wants / EF)
+        val wantsSweepMode = normalizeWantsSweepMode(budgetSettings.wantsSweepMode)
         val autoSweepItems = mutableListOf<AutoSweepItem>()
         var autoSweepToWantsCents = 0L
         var autoSweepToEmergencyCents = 0L
         var autoSweepGroceryLeftoverCents = 0L
         var autoSweepUtilitiesLeftoverCents = 0L
         var autoSweepBillsLeftoverCents = 0L
+        var autoSweepWantsLeftoverCents = 0L
+        var autoSweepWantsToWantsCents = 0L
+        var autoSweepWantsToEmergencyCents = 0L
 
-        if (allExpenses != null && !isBeforeMonthFloor(prevYear, prevMonth) && todayYmd > prevMonthEnd) {
+        if (includePriorMonthSweep && allExpenses != null && !isBeforeMonthFloor(prevYear, prevMonth) && todayYmd > prevMonthEnd) {
             val defaultPct = budgetSettings.defaultSpilloverWantsPct.coerceIn(0.0, 100.0)
             val prevExpenses = scopedAllExpenses.filter {
                 val d = it.expenseDate.take(10)
@@ -2280,6 +2304,58 @@ object FinanceMath {
                     )
                 }
             }
+
+            if (allIncome != null && wantsSweepMode != WANTS_SWEEP_MANUAL) {
+                val prevPlan = computeBudgetPlan(
+                    year = prevYear,
+                    month = prevMonth,
+                    monthExpenses = prevExpenses,
+                    monthIncome = prevIncome,
+                    recurring = recurring,
+                    budgetSettings = budgetSettings,
+                    sinkingFunds = sinkingFunds,
+                    variableBillMonths = variableBillMonths,
+                    today = today,
+                    visibleWalletIds = visibleWalletIds,
+                    allIncome = scopedAllIncome,
+                    allExpenses = scopedAllExpenses,
+                    bucketTransfers = bucketTransfers,
+                    includePriorMonthSweep = false
+                )
+                val prevWantsLeftoverCents = max(0L, toCents(prevPlan.wantsLeftMonth))
+                if (prevWantsLeftoverCents > 0L) {
+                    val wantsToWantsCents: Long
+                    val wantsToEmergencyCents: Long
+                    when (wantsSweepMode) {
+                        WANTS_SWEEP_EMERGENCY_100 -> {
+                            wantsToWantsCents = 0L
+                            wantsToEmergencyCents = prevWantsLeftoverCents
+                        }
+                        WANTS_SWEEP_WANTS_100 -> {
+                            wantsToWantsCents = prevWantsLeftoverCents
+                            wantsToEmergencyCents = 0L
+                        }
+                        else -> {
+                            wantsToWantsCents = (prevWantsLeftoverCents + 1L) / 2L
+                            wantsToEmergencyCents = prevWantsLeftoverCents - wantsToWantsCents
+                        }
+                    }
+                    autoSweepWantsLeftoverCents = prevWantsLeftoverCents
+                    autoSweepWantsToWantsCents = wantsToWantsCents
+                    autoSweepWantsToEmergencyCents = wantsToEmergencyCents
+                    autoSweepToWantsCents += wantsToWantsCents
+                    autoSweepToEmergencyCents += wantsToEmergencyCents
+                    autoSweepItems.add(
+                        AutoSweepItem(
+                            label = "Unspent Wants ($prevMonthLabel)",
+                            leftover = fromCents(prevWantsLeftoverCents),
+                            toWants = fromCents(wantsToWantsCents),
+                            toEmergency = fromCents(wantsToEmergencyCents),
+                            kind = "wants"
+                        )
+                    )
+                }
+            }
         }
 
         val priorMonthAutoSweep = PriorMonthAutoSweep(
@@ -2289,7 +2365,11 @@ object FinanceMath {
             groceryLeftover = fromCents(autoSweepGroceryLeftoverCents),
             utilitiesLeftover = fromCents(autoSweepUtilitiesLeftoverCents),
             billsLeftover = fromCents(autoSweepBillsLeftoverCents),
-            items = autoSweepItems
+            items = autoSweepItems,
+            wantsLeftover = fromCents(autoSweepWantsLeftoverCents),
+            wantsToWants = fromCents(autoSweepWantsToWantsCents),
+            wantsToEmergency = fromCents(autoSweepWantsToEmergencyCents),
+            wantsSweepMode = wantsSweepMode
         )
 
         val emergencyAllocationCents =
@@ -2326,13 +2406,17 @@ object FinanceMath {
             )
         }
         if (autoSweepToEmergencyCents > 0L) {
-            emergencyBreakdown.add(
-                BudgetBreakdownItem(
-                    label = "Prior-Month Auto-Sweep ($prevMonthLabel)",
-                    amount = fromCents(autoSweepToEmergencyCents),
-                    kind = "autosweep"
-                )
-            )
+            for (item in autoSweepItems) {
+                if (item.toEmergency > 0.0) {
+                    emergencyBreakdown.add(
+                        BudgetBreakdownItem(
+                            label = "Auto-Sweep: ${item.label}",
+                            amount = item.toEmergency,
+                            kind = "autosweep"
+                        )
+                    )
+                }
+            }
         }
 
         val baseWantsFromBudgetCents =
@@ -2368,13 +2452,17 @@ object FinanceMath {
             )
         }
         if (autoSweepToWantsCents > 0L) {
-            wantsAllowanceBreakdown.add(
-                BudgetBreakdownItem(
-                    label = "Prior-Month Auto-Sweep ($prevMonthLabel)",
-                    amount = fromCents(autoSweepToWantsCents),
-                    kind = "autosweep"
-                )
-            )
+            for (item in autoSweepItems) {
+                if (item.toWants > 0.0) {
+                    wantsAllowanceBreakdown.add(
+                        BudgetBreakdownItem(
+                            label = "Auto-Sweep: ${item.label}",
+                            amount = item.toWants,
+                            kind = "autosweep"
+                        )
+                    )
+                }
+            }
         }
         if (totalVariableBillOveragesCents > 0L) {
             wantsAllowanceBreakdown.add(
@@ -2573,7 +2661,7 @@ object FinanceMath {
             groceryOverage = fromCents(groceryOverageCents),
             monthSinkingFundSpent = fromCents(monthSinkingFundSpentCents),
             sinkingFundSpentItems = sinkingFundSpentItems,
-            budgetSettings = budgetSettings
+            budgetSettings = budgetSettings.copy(wantsSweepMode = wantsSweepMode)
         )
     }
 
@@ -4411,6 +4499,15 @@ object FinanceMath {
         )
     }
 
+    private fun parseCreatedAtInstant(createdAt: String?): Instant? {
+        val raw = createdAt?.trim().orEmpty()
+        if (raw.isEmpty()) return null
+        return runCatching { OffsetDateTime.parse(raw).toInstant() }
+            .getOrElse {
+                runCatching { Instant.parse(raw) }.getOrNull()
+            }
+    }
+
     /**
      * All-time global search across expenses and income with optional filters.
      */
@@ -4472,7 +4569,8 @@ object FinanceMath {
                         paymentMethodLabel = pmLabel,
                         walletId = exp.walletId,
                         walletName = walletName,
-                        expense = exp
+                        expense = exp,
+                        createdAt = exp.createdAt.orEmpty()
                     )
                 )
             }
@@ -4507,17 +4605,35 @@ object FinanceMath {
                         description = inc.description?.takeIf { it.isNotBlank() } ?: "Income",
                         walletId = inc.walletId,
                         walletName = walletName,
-                        income = inc
+                        income = inc,
+                        createdAt = inc.createdAt.orEmpty()
                     )
                 )
             }
         }
 
-        results.sortWith(
-            compareByDescending<GlobalSearchResult> { it.dateStr }
-                .thenBy { it.type }
-                .thenBy { it.id }
-        )
+        results.sortWith { a, b ->
+            val dateCmp = b.dateStr.compareTo(a.dateStr)
+            if (dateCmp != 0) return@sortWith dateCmp
+
+            val aBlank = a.createdAt.isBlank()
+            val bBlank = b.createdAt.isBlank()
+            if (aBlank != bBlank) return@sortWith if (aBlank) 1 else -1
+            if (!aBlank) {
+                val aInst = parseCreatedAtInstant(a.createdAt)
+                val bInst = parseCreatedAtInstant(b.createdAt)
+                val createdCmp = if (aInst != null && bInst != null) {
+                    bInst.compareTo(aInst)
+                } else {
+                    b.createdAt.compareTo(a.createdAt)
+                }
+                if (createdCmp != 0) return@sortWith createdCmp
+            }
+
+            val typeCmp = a.type.compareTo(b.type)
+            if (typeCmp != 0) return@sortWith typeCmp
+            a.id.compareTo(b.id)
+        }
         return results
     }
 

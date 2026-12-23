@@ -413,6 +413,20 @@ class SupabaseClient(
     )
 
     @Serializable
+    private data class V28BudgetSettingsUpsert(
+        @SerialName("user_id") val userId: String,
+        @SerialName("emergency_mode") val emergencyMode: String = "percent",
+        @SerialName("emergency_value") val emergencyValue: Double = 20.0,
+        @SerialName("emergency_current_balance") val emergencyCurrentBalance: Double = 0.0,
+        @SerialName("emergency_target") val emergencyTarget: Double = 0.0,
+        @SerialName("default_spillover_wants_pct") val defaultSpilloverWantsPct: Double = 50.0,
+        @SerialName("grocery_budget") val groceryBudget: Double = 8000.0,
+        @SerialName("utilities_budget") val utilitiesBudget: Double = 0.0,
+        @SerialName("auto_sort_categories") val autoSortCategories: Boolean = true,
+        @SerialName("updated_at") val updatedAt: String? = null
+    )
+
+    @Serializable
     private data class V27BudgetSettingsUpsert(
         @SerialName("user_id") val userId: String,
         @SerialName("emergency_mode") val emergencyMode: String = "percent",
@@ -1960,12 +1974,55 @@ class SupabaseClient(
                 extractErrorCode(text)
             )
             val isMissingOptionalCol = isSchemaMissingException(err) && (
-                text.lowercase().contains("auto_sort_categories") ||
+                text.lowercase().contains("wants_sweep_mode") ||
+                    text.lowercase().contains("auto_sort_categories") ||
                     text.lowercase().contains("utilities_budget") ||
                     text.lowercase().contains("grocery_budget") ||
                     err.errorCode?.uppercase() in setOf("PGRST204", "42703")
                 )
             if (isMissingOptionalCol) {
+                val v28 = V28BudgetSettingsUpsert(
+                    userId = payload.userId,
+                    emergencyMode = payload.emergencyMode,
+                    emergencyValue = payload.emergencyValue,
+                    emergencyCurrentBalance = payload.emergencyCurrentBalance,
+                    emergencyTarget = payload.emergencyTarget,
+                    defaultSpilloverWantsPct = payload.defaultSpilloverWantsPct,
+                    groceryBudget = payload.groceryBudget,
+                    utilitiesBudget = payload.utilitiesBudget,
+                    autoSortCategories = payload.autoSortCategories,
+                    updatedAt = payload.updatedAt
+                )
+                val (v28Resp, v28Text) = executeAuthenticated { session ->
+                    httpClient.post("$baseUrl/rest/v1/budget_settings") {
+                        applySupabaseAuth(session, prefer = "resolution=merge-duplicates,return=representation")
+                        parameter("on_conflict", "user_id")
+                        contentType(ContentType.Application.Json)
+                        setBody(json.encodeToString(listOf(v28)))
+                    }
+                }
+                if (v28Resp.status.isSuccess()) {
+                    val v28List: List<BudgetSettings> = json.decodeFromString(v28Text)
+                    return v28List.firstOrNull()
+                        ?: throw SupabaseException("Budget settings save returned empty response")
+                }
+                val v28Err = SupabaseException(
+                    extractErrorMessage(v28Text, "Failed to save budget settings"),
+                    v28Resp.status.value,
+                    extractErrorCode(v28Text)
+                )
+                val isMissingV27Col = isSchemaMissingException(v28Err) && (
+                    v28Text.lowercase().contains("auto_sort_categories") ||
+                        v28Text.lowercase().contains("utilities_budget") ||
+                        v28Text.lowercase().contains("grocery_budget") ||
+                        v28Err.errorCode?.uppercase() in setOf("PGRST204", "42703")
+                    )
+                if (!isMissingV27Col) {
+                    if (isSchemaMissingException(v28Err)) {
+                        throw SupabaseException(MIGRATION_REQUIRED_ERROR, v28Err.statusCode, v28Err.errorCode)
+                    }
+                    throw v28Err
+                }
                 val v27 = V27BudgetSettingsUpsert(
                     userId = payload.userId,
                     emergencyMode = payload.emergencyMode,
@@ -1989,6 +2046,22 @@ class SupabaseClient(
                     val v27List: List<BudgetSettings> = json.decodeFromString(v27Text)
                     return v27List.firstOrNull()
                         ?: throw SupabaseException("Budget settings save returned empty response")
+                }
+                val v27Err = SupabaseException(
+                    extractErrorMessage(v27Text, "Failed to save budget settings"),
+                    v27Resp.status.value,
+                    extractErrorCode(v27Text)
+                )
+                val isMissingV23Col = isSchemaMissingException(v27Err) && (
+                    v27Text.lowercase().contains("utilities_budget") ||
+                        v27Text.lowercase().contains("grocery_budget") ||
+                        v27Err.errorCode?.uppercase() in setOf("PGRST204", "42703")
+                    )
+                if (!isMissingV23Col) {
+                    if (isSchemaMissingException(v27Err)) {
+                        throw SupabaseException(MIGRATION_REQUIRED_ERROR, v27Err.statusCode, v27Err.errorCode)
+                    }
+                    throw v27Err
                 }
                 val v23 = V23BudgetSettingsUpsert(
                     userId = payload.userId,

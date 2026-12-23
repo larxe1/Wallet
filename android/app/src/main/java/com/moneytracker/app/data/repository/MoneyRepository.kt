@@ -589,10 +589,12 @@ class MoneyRepository(
         defaultSpilloverWantsPct: Double,
         groceryBudget: Double = 8000.0,
         utilitiesBudget: Double = 0.0,
-        autoSortCategories: Boolean = true
+        autoSortCategories: Boolean = true,
+        wantsSweepMode: String = FinanceMath.WANTS_SWEEP_SPLIT_50_50
     ): BudgetSettings {
         val userId = requireUserId()
         val normalizedMode = if (emergencyMode.equals("fixed", ignoreCase = true)) "fixed" else "percent"
+        val normalizedSweepMode = FinanceMath.normalizeWantsSweepMode(wantsSweepMode)
         val saved = supabase.upsertBudgetSettings(
             BudgetSettingsUpsert(
                 userId = userId,
@@ -604,6 +606,7 @@ class MoneyRepository(
                 groceryBudget = groceryBudget.coerceAtLeast(0.0),
                 utilitiesBudget = utilitiesBudget.coerceAtLeast(0.0),
                 autoSortCategories = autoSortCategories,
+                wantsSweepMode = normalizedSweepMode,
                 updatedAt = Instant.now().toString()
             )
         )

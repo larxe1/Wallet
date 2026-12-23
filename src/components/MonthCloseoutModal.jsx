@@ -127,6 +127,17 @@ export default function MonthCloseoutModal({
     { key: 'wants', label: 'Wants Allowance', amount: summary.sweepableLeftovers.wants },
   ].filter((r) => r.amount > 0);
 
+  const wantsSweepMode =
+    plan.budgetSettings?.wants_sweep_mode ??
+    plan.priorMonthAutoSweep?.wantsSweepMode ??
+    'split_50_50';
+  const wantsSweepModeLabel =
+    wantsSweepMode === 'emergency_100'
+      ? '100% Emergency Fund'
+      : wantsSweepMode === 'wants_100'
+        ? '100% Next Month Wants'
+        : '50/50 Wants & Emergency';
+
   const handleSettleBill = async (ruleId) => {
     if (!onToggleVariableBillSettled) return;
     setBusyKey(`bill-${ruleId}`);
@@ -437,6 +448,14 @@ export default function MonthCloseoutModal({
                 </button>
               )}
             </div>
+
+            {wantsSweepMode !== 'manual' && (
+              <p className="ww-mc-autosweep-note">
+                Any remaining Wants leftover not manually swept here will auto-sweep next month
+                under your current setting (<strong>{wantsSweepModeLabel}</strong>). Manual sweeps
+                recorded here will not be double-counted.
+              </p>
+            )}
 
             {leftoverRows.length === 0 ? (
               <div className="ww-mc-done-box">

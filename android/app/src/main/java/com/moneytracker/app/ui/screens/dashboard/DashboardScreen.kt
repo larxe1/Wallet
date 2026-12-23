@@ -861,7 +861,7 @@ fun DashboardScreen(
             settings = state.budgetSettings,
             moneyLeftToAllocate = budgetPlan?.moneyLeftToAllocate ?: 0.0,
             onDismiss = { showEmergencySheet = false },
-            onSave = { mode, value, balance, target, spilloverPct, groceryBudget, utilitiesBudget, onComplete ->
+            onSave = { mode, value, balance, target, spilloverPct, groceryBudget, utilitiesBudget, wantsSweepMode, onComplete ->
                 viewModel.saveBudgetSettings(
                     emergencyMode = mode,
                     emergencyValue = value,
@@ -870,6 +870,7 @@ fun DashboardScreen(
                     defaultSpilloverWantsPct = spilloverPct,
                     groceryBudget = groceryBudget,
                     utilitiesBudget = utilitiesBudget,
+                    wantsSweepMode = wantsSweepMode,
                     onComplete = onComplete
                 )
             }
@@ -1167,6 +1168,7 @@ fun DashboardScreen(
         MonthCloseoutSheet(
             summary = closeoutSummary,
             sinkingFunds = state.sinkingFunds,
+            wantsSweepMode = state.budgetSettings.wantsSweepMode,
             onToggleVariableBillSettled = { ruleId, nextSettled ->
                 viewModel.toggleVariableBillSettled(ruleId, nextSettled)
             },
@@ -1803,6 +1805,22 @@ private fun MoneyLeftBreakdownCard(
         }
         append(" · Projected: $projectedEfStr")
     }
+    val spilloverToEf = plan.emergencyBreakdown.filter { it.kind == "spillover" }.sumOf { it.amount }
+    val autoSweepToEf = plan.priorMonthAutoSweep.toEmergency
+    val emergencyReserveSplitNote = if (autoSweepToEf > 0.0 || spilloverToEf > 0.0) {
+        val baseModeLabel = if (settings.emergencyMode.equals("fixed", ignoreCase = true)) "Fixed" else "Base"
+        buildList {
+            add("$baseModeLabel ${FinanceMath.formatPhpCurrency(plan.baseEmergencyAllocation, compact = true, masked = isPrivacyMode)}")
+            if (spilloverToEf > 0.0) {
+                add("+ ${FinanceMath.formatPhpCurrency(spilloverToEf, compact = true, masked = isPrivacyMode)} Spillover")
+            }
+            if (autoSweepToEf > 0.0) {
+                add("+ ${FinanceMath.formatPhpCurrency(autoSweepToEf, compact = true, masked = isPrivacyMode)} Auto-Sweep")
+            }
+        }.joinToString(" ")
+    } else {
+        null
+    }
     val hasEmergencyActivity = plan.monthDirectEmergencyIncome > 0.0 ||
         plan.monthEmergencyFundSpent > 0.0 ||
         plan.emergencyAllocation > 0.0 ||
@@ -2126,6 +2144,15 @@ private fun MoneyLeftBreakdownCard(
                     )
                 }
                 Spacer(modifier = Modifier.height(2.dp))
+                if (emergencyReserveSplitNote != null) {
+                    Text(
+                        text = emergencyReserveSplitNote,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.EmeraldPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 Text(
                     text = emergencyGoalCaption,
                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
@@ -2484,9 +2511,41 @@ private fun EmergencyFundBreakdownCard(
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = FinanceMath.formatPhpCurrency(item.amount, masked = isPrivacyMode),
+                        text = if (isPrivacyMode) {
+                            "••••••"
+                        } else {
+                            "+${FinanceMath.formatPhpCurrency(item.amount)}"
+                        },
                         style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                        color = if (isPrivacyMode) {
+                            ObsidianColors.TextSecondary
+                        } else {
+                            ObsidianColors.EmeraldPrimary
+                        },
+                        maxLines = 1
+                    )
+                }
+            }
+
+            if (otherItems.isNotEmpty() && baseItem != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Total EF Reserve + Sweeps",
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                         color = ObsidianColors.TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = FinanceMath.formatPhpCurrency(plan.emergencyAllocation, masked = isPrivacyMode),
+                        style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                        color = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.EmeraldBright,
                         maxLines = 1
                     )
                 }

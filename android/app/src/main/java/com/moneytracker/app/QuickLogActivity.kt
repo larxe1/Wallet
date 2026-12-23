@@ -63,6 +63,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -80,10 +81,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -175,6 +178,27 @@ private fun QuickLogOverlaySheet(
     var showCalculator by remember { mutableStateOf(false) }
     var showDatePicker by remember { mutableStateOf(false) }
     var showDueDatePicker by remember { mutableStateOf(false) }
+    var exprFieldValue by remember {
+        mutableStateOf(
+            TextFieldValue(
+                text = state.expression,
+                selection = TextRange(state.expression.length)
+            )
+        )
+    }
+    val syncedExprFieldValue = if (exprFieldValue.text == state.expression) {
+        exprFieldValue
+    } else {
+        TextFieldValue(
+            text = state.expression,
+            selection = TextRange(state.expression.length)
+        )
+    }
+    SideEffect {
+        if (exprFieldValue != syncedExprFieldValue) {
+            exprFieldValue = syncedExprFieldValue
+        }
+    }
 
     LaunchedEffect(state.isAuthenticated) {
         if (state.isAuthenticated) {
@@ -379,8 +403,13 @@ private fun QuickLogOverlaySheet(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             OutlinedTextField(
-                                value = state.expression,
-                                onValueChange = { viewModel.setExpression(it) },
+                                value = syncedExprFieldValue,
+                                onValueChange = { nextValue ->
+                                    exprFieldValue = nextValue
+                                    if (nextValue.text != state.expression) {
+                                        viewModel.setExpression(nextValue.text)
+                                    }
+                                },
                                 placeholder = {
                                     Text(
                                         text = "0.00",

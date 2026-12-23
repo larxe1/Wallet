@@ -2531,13 +2531,15 @@ class FinanceMathTest {
             ),
             allExpenses = listOf(decExpense)
         )
-        // Dec leftovers: Grocery 5000 + Utilities (3000 - 1000 = 2000) = 7000 -> 3500 Wants / 3500 EF
+        // Dec leftovers: Grocery 5000 + Utilities (3000 - 1000 = 2000) + Wants (20000 - 5000 - 3000 = 12000) = 19000
+        // Default wants_sweep_mode = split_50_50 -> 9500 Wants / 9500 EF
         assertEquals(5000.0, janPlan.priorMonthAutoSweep.groceryLeftover, 1e-6)
         assertEquals(2000.0, janPlan.priorMonthAutoSweep.utilitiesLeftover, 1e-6)
-        assertEquals(7000.0, janPlan.priorMonthAutoSweep.total, 1e-6)
-        assertEquals(3500.0, janPlan.priorMonthAutoSweep.toWants, 1e-6)
-        assertEquals(3500.0, janPlan.priorMonthAutoSweep.toEmergency, 1e-6)
-        assertEquals(3500.0, janPlan.emergencyAllocation, 1e-6)
+        assertEquals(12000.0, janPlan.priorMonthAutoSweep.wantsLeftover, 1e-6)
+        assertEquals(19000.0, janPlan.priorMonthAutoSweep.total, 1e-6)
+        assertEquals(9500.0, janPlan.priorMonthAutoSweep.toWants, 1e-6)
+        assertEquals(9500.0, janPlan.priorMonthAutoSweep.toEmergency, 1e-6)
+        assertEquals(9500.0, janPlan.emergencyAllocation, 1e-6)
     }
 
     // =====================================================================
@@ -3146,7 +3148,8 @@ class FinanceMathTest {
                 emergencyMode = "fixed",
                 emergencyValue = 0.0,
                 groceryBudget = 0.0,
-                utilitiesBudget = 0.0
+                utilitiesBudget = 0.0,
+                wantsSweepMode = FinanceMath.WANTS_SWEEP_MANUAL
             ),
             allExpenses = emptyList(),
             allIncome = emptyList(),
@@ -4333,5 +4336,309 @@ class FinanceMathTest {
         )
         assertFalse(badExpense.isValid)
         assertTrue(badExpense.errors.any { it.contains("Malformed expense row") })
+    }
+
+    @Test
+    fun v190_priorMonthWantsAutoSweep_modesOddCentavosFixedEfSeparationManualTransferNullIncomeAndForecast() {
+        assertEquals(FinanceMath.WANTS_SWEEP_SPLIT_50_50, BudgetSettings().wantsSweepMode)
+        assertEquals(FinanceMath.WANTS_SWEEP_SPLIT_50_50, FinanceMath.normalizeWantsSweepMode("split_50_50"))
+        assertEquals(FinanceMath.WANTS_SWEEP_EMERGENCY_100, FinanceMath.normalizeWantsSweepMode("  EMERGENCY_100 "))
+        assertEquals(FinanceMath.WANTS_SWEEP_WANTS_100, FinanceMath.normalizeWantsSweepMode("wants_100"))
+        assertEquals(FinanceMath.WANTS_SWEEP_MANUAL, FinanceMath.normalizeWantsSweepMode("manual"))
+        assertEquals(FinanceMath.WANTS_SWEEP_SPLIT_50_50, FinanceMath.normalizeWantsSweepMode("unknown"))
+        assertEquals(FinanceMath.WANTS_SWEEP_SPLIT_50_50, FinanceMath.normalizeWantsSweepMode(null))
+
+        // Dec 2026: income 20,000, grocery 5,000, fixed EF 3,000 -> base Wants 12,000
+        // Dec expenses: Grocery 4,000 (1,000 leftover), Restaurant 11,899.95 -> Dec unspent Wants = 100.05 (10005 cents)
+        val allExpenses = listOf(
+            Expense(
+                id = "e-dec-groc",
+                walletId = "w1",
+                amount = 4000.0,
+                expenseDate = "2026-12-10",
+                categories = CategorySummaryRef("Grocery", "grocery")
+            ),
+            Expense(
+                id = "e-dec-dine",
+                walletId = "w1",
+                amount = 11899.95,
+                expenseDate = "2026-12-15",
+                categories = CategorySummaryRef("Restaurant", "restaurant")
+            )
+        )
+        val decIncome = Income(
+            id = "i-dec",
+            walletId = "w1",
+            amount = 20000.0,
+            incomeDate = "2026-12-01",
+            budgetAllocation = FinanceMath.INCOME_ALLOC_BUDGET
+        )
+        val janIncome = Income(
+            id = "i-jan",
+            walletId = "w1",
+            amount = 20000.0,
+            incomeDate = "2027-01-01",
+            budgetAllocation = FinanceMath.INCOME_ALLOC_BUDGET
+        )
+        val allIncome = listOf(decIncome, janIncome)
+        val baseSettings = BudgetSettings(
+            emergencyMode = "fixed",
+            emergencyValue = 3000.0,
+            defaultSpilloverWantsPct = 50.0,
+            groceryBudget = 5000.0,
+            utilitiesBudget = 0.0
+        )
+
+        // 1. split_50_50 with odd centavo (100.05 -> 50.03 Wants / 50.02 EF) + fixed EF separation
+        val splitPlan = FinanceMath.computeBudgetPlan(
+            year = 2027,
+            month = 1,
+            monthExpenses = emptyList(),
+            monthIncome = listOf(janIncome),
+            recurring = emptyList(),
+            budgetSettings = baseSettings.copy(wantsSweepMode = FinanceMath.WANTS_SWEEP_SPLIT_50_50),
+            today = LocalDate.of(2027, 1, 5),
+            allIncome = allIncome,
+            allExpenses = allExpenses
+        )
+        assertEquals(FinanceMath.WANTS_SWEEP_SPLIT_50_50, splitPlan.priorMonthAutoSweep.wantsSweepMode)
+        assertEquals(1000.0, splitPlan.priorMonthAutoSweep.groceryLeftover, 1e-6)
+        assertEquals(100.05, splitPlan.priorMonthAutoSweep.wantsLeftover, 1e-6)
+        assertEquals(50.03, splitPlan.priorMonthAutoSweep.wantsToWants, 1e-6)
+        assertEquals(50.02, splitPlan.priorMonthAutoSweep.wantsToEmergency, 1e-6)
+        assertEquals(1100.05, splitPlan.priorMonthAutoSweep.total, 1e-6)
+        assertEquals(550.03, splitPlan.priorMonthAutoSweep.toWants, 1e-6)
+        assertEquals(550.02, splitPlan.priorMonthAutoSweep.toEmergency, 1e-6)
+        val wantsItem = splitPlan.priorMonthAutoSweep.items.firstOrNull { it.kind == "wants" }
+        assertNotNull(wantsItem)
+        assertEquals("Unspent Wants (Dec)", wantsItem!!.label)
+        assertEquals(100.05, wantsItem.leftover, 1e-6)
+        assertEquals(50.03, wantsItem.toWants, 1e-6)
+        assertEquals(50.02, wantsItem.toEmergency, 1e-6)
+        // Flat EF reserve (3000) stays separate from auto-swept EF (+550.02)
+        assertEquals(3000.0, splitPlan.baseEmergencyAllocation, 1e-6)
+        assertEquals(3550.02, splitPlan.emergencyAllocation, 1e-6)
+        assertEquals(12550.03, splitPlan.wantsAllowance, 1e-6)
+        assertTrue(splitPlan.emergencyBreakdown.any { it.kind == "base" && it.label == "Fixed Monthly Reserve" && it.amount == 3000.0 })
+        assertTrue(splitPlan.emergencyBreakdown.any { it.kind == "autosweep" && it.label == "Auto-Sweep: Unspent Wants (Dec)" && it.amount == 50.02 })
+        assertTrue(splitPlan.wantsAllowanceBreakdown.any { it.kind == "autosweep" && it.label == "Auto-Sweep: Unspent Wants (Dec)" && it.amount == 50.03 })
+
+        // 2. emergency_100: 100% EF, 0 Wants
+        val ef100Plan = FinanceMath.computeBudgetPlan(
+            year = 2027,
+            month = 1,
+            monthExpenses = emptyList(),
+            monthIncome = listOf(janIncome),
+            recurring = emptyList(),
+            budgetSettings = baseSettings.copy(wantsSweepMode = FinanceMath.WANTS_SWEEP_EMERGENCY_100),
+            today = LocalDate.of(2027, 1, 5),
+            allIncome = allIncome,
+            allExpenses = allExpenses
+        )
+        assertEquals(FinanceMath.WANTS_SWEEP_EMERGENCY_100, ef100Plan.priorMonthAutoSweep.wantsSweepMode)
+        assertEquals(100.05, ef100Plan.priorMonthAutoSweep.wantsLeftover, 1e-6)
+        assertEquals(0.0, ef100Plan.priorMonthAutoSweep.wantsToWants, 1e-6)
+        assertEquals(100.05, ef100Plan.priorMonthAutoSweep.wantsToEmergency, 1e-6)
+        assertEquals(3600.05, ef100Plan.emergencyAllocation, 1e-6)
+        assertEquals(12500.0, ef100Plan.wantsAllowance, 1e-6)
+        assertTrue(ef100Plan.emergencyBreakdown.any { it.kind == "autosweep" && it.label == "Auto-Sweep: Unspent Wants (Dec)" && it.amount == 100.05 })
+        assertFalse(ef100Plan.wantsAllowanceBreakdown.any { it.label == "Auto-Sweep: Unspent Wants (Dec)" })
+
+        // 3. wants_100: 100% Wants, 0 EF
+        val wants100Plan = FinanceMath.computeBudgetPlan(
+            year = 2027,
+            month = 1,
+            monthExpenses = emptyList(),
+            monthIncome = listOf(janIncome),
+            recurring = emptyList(),
+            budgetSettings = baseSettings.copy(wantsSweepMode = FinanceMath.WANTS_SWEEP_WANTS_100),
+            today = LocalDate.of(2027, 1, 5),
+            allIncome = allIncome,
+            allExpenses = allExpenses
+        )
+        assertEquals(FinanceMath.WANTS_SWEEP_WANTS_100, wants100Plan.priorMonthAutoSweep.wantsSweepMode)
+        assertEquals(100.05, wants100Plan.priorMonthAutoSweep.wantsLeftover, 1e-6)
+        assertEquals(100.05, wants100Plan.priorMonthAutoSweep.wantsToWants, 1e-6)
+        assertEquals(0.0, wants100Plan.priorMonthAutoSweep.wantsToEmergency, 1e-6)
+        assertEquals(3500.0, wants100Plan.emergencyAllocation, 1e-6)
+        assertEquals(12600.05, wants100Plan.wantsAllowance, 1e-6)
+        assertFalse(wants100Plan.emergencyBreakdown.any { it.label == "Auto-Sweep: Unspent Wants (Dec)" })
+
+        // 4. manual: skips Wants auto-sweep while Grocery still sweeps
+        val manualPlan = FinanceMath.computeBudgetPlan(
+            year = 2027,
+            month = 1,
+            monthExpenses = emptyList(),
+            monthIncome = listOf(janIncome),
+            recurring = emptyList(),
+            budgetSettings = baseSettings.copy(wantsSweepMode = FinanceMath.WANTS_SWEEP_MANUAL),
+            today = LocalDate.of(2027, 1, 5),
+            allIncome = allIncome,
+            allExpenses = allExpenses
+        )
+        assertEquals(FinanceMath.WANTS_SWEEP_MANUAL, manualPlan.priorMonthAutoSweep.wantsSweepMode)
+        assertEquals(0.0, manualPlan.priorMonthAutoSweep.wantsLeftover, 1e-6)
+        assertEquals(1000.0, manualPlan.priorMonthAutoSweep.total, 1e-6)
+        assertFalse(manualPlan.priorMonthAutoSweep.items.any { it.kind == "wants" })
+        assertEquals(3500.0, manualPlan.emergencyAllocation, 1e-6)
+        assertEquals(12500.0, manualPlan.wantsAllowance, 1e-6)
+
+        // 5. Manual Close Month wants -> emergency transfer in prevMonth prevents double-counting
+        val partialCloseoutPlan = FinanceMath.computeBudgetPlan(
+            year = 2027,
+            month = 1,
+            monthExpenses = emptyList(),
+            monthIncome = listOf(janIncome),
+            recurring = emptyList(),
+            budgetSettings = baseSettings.copy(wantsSweepMode = FinanceMath.WANTS_SWEEP_SPLIT_50_50),
+            today = LocalDate.of(2027, 1, 5),
+            allIncome = allIncome,
+            allExpenses = allExpenses,
+            bucketTransfers = listOf(
+                BucketTransfer(
+                    id = "bt-dec-close",
+                    transferDate = "2026-12-31",
+                    fromBucket = FinanceMath.BUCKET_WANTS,
+                    toBucket = FinanceMath.BUCKET_EMERGENCY,
+                    amount = 60.05
+                )
+            )
+        )
+        assertEquals(40.0, partialCloseoutPlan.priorMonthAutoSweep.wantsLeftover, 1e-6)
+        assertEquals(20.0, partialCloseoutPlan.priorMonthAutoSweep.wantsToWants, 1e-6)
+        assertEquals(20.0, partialCloseoutPlan.priorMonthAutoSweep.wantsToEmergency, 1e-6)
+
+        // 6. allIncome == null safely skips Wants auto-sweep while preserving Grocery sweep
+        val nullIncomePlan = FinanceMath.computeBudgetPlan(
+            year = 2027,
+            month = 1,
+            monthExpenses = emptyList(),
+            monthIncome = listOf(janIncome),
+            recurring = emptyList(),
+            budgetSettings = baseSettings.copy(wantsSweepMode = FinanceMath.WANTS_SWEEP_SPLIT_50_50),
+            today = LocalDate.of(2027, 1, 5),
+            allIncome = null,
+            allExpenses = allExpenses
+        )
+        assertEquals(0.0, nullIncomePlan.priorMonthAutoSweep.wantsLeftover, 1e-6)
+        assertEquals(1000.0, nullIncomePlan.priorMonthAutoSweep.groceryLeftover, 1e-6)
+        assertEquals(1000.0, nullIncomePlan.priorMonthAutoSweep.total, 1e-6)
+        assertFalse(nullIncomePlan.priorMonthAutoSweep.items.any { it.kind == "wants" })
+
+        // 7. Non-recursive single-pass check: Feb sweeps only Jan's own Wants (12,000), not Dec's swept +550.03
+        val febIncome = Income(
+            id = "i-feb",
+            walletId = "w1",
+            amount = 20000.0,
+            incomeDate = "2027-02-01",
+            budgetAllocation = FinanceMath.INCOME_ALLOC_BUDGET
+        )
+        val febPlan = FinanceMath.computeBudgetPlan(
+            year = 2027,
+            month = 2,
+            monthExpenses = emptyList(),
+            monthIncome = listOf(febIncome),
+            recurring = emptyList(),
+            budgetSettings = baseSettings.copy(wantsSweepMode = FinanceMath.WANTS_SWEEP_WANTS_100),
+            today = LocalDate.of(2027, 2, 5),
+            allIncome = listOf(decIncome, janIncome, febIncome),
+            allExpenses = allExpenses
+        )
+        assertEquals(12000.0, febPlan.priorMonthAutoSweep.wantsLeftover, 1e-6)
+        assertEquals(12000.0, febPlan.priorMonthAutoSweep.wantsToWants, 1e-6)
+
+        // 8. computeBudgetForecast continues excluding prior-month auto-sweeps
+        val forecast = FinanceMath.computeBudgetForecast(
+            startYear = 2027,
+            startMonth = 1,
+            monthsCount = 1,
+            currentYear = 2027,
+            currentMonth = 1,
+            recurring = listOf(
+                RecurringTransaction(
+                    id = "r-sal",
+                    type = "income",
+                    amount = 20000.0,
+                    walletId = "w1",
+                    frequencyType = "monthly",
+                    dayOfMonth = 1,
+                    isActive = true
+                )
+            ),
+            budgetSettings = baseSettings.copy(wantsSweepMode = FinanceMath.WANTS_SWEEP_EMERGENCY_100),
+            allIncome = allIncome,
+            allExpenses = allExpenses
+        )
+        assertEquals(3000.0, forecast.months[0].emergencyAllocation, 1e-6)
+        assertEquals(12000.0, forecast.months[0].wantsAllowance, 1e-6)
+    }
+
+    @Test
+    fun searchAllTransactions_tieBreaksSameDayByCreatedAtDescBlankLast() {
+        val expenses = listOf(
+            Expense(
+                id = "e-old",
+                walletId = "w1",
+                amount = 100.0,
+                description = "Morning Coffee",
+                expenseDate = "2027-01-15",
+                createdAt = "2027-01-15T08:00:00Z"
+            ),
+            Expense(
+                id = "e-newest",
+                walletId = "w1",
+                amount = 250.0,
+                description = "Late Dinner",
+                expenseDate = "2027-01-15",
+                createdAt = "2027-01-15T19:30:00.500Z"
+            ),
+            Expense(
+                id = "e-blank",
+                walletId = "w1",
+                amount = 50.0,
+                description = "Legacy Entry",
+                expenseDate = "2027-01-15",
+                createdAt = null
+            ),
+            Expense(
+                id = "e-prev-day",
+                walletId = "w1",
+                amount = 400.0,
+                description = "Yesterday Lunch",
+                expenseDate = "2027-01-14",
+                createdAt = "2027-01-14T23:59:00Z"
+            )
+        )
+        val income = listOf(
+            Income(
+                id = "i-midday",
+                walletId = "w1",
+                amount = 1500.0,
+                description = "Midday Refund",
+                incomeDate = "2027-01-15",
+                createdAt = "2027-01-15T20:00:00+08:00" // 12:00:00Z -> between 08:00Z and 19:30Z!
+            ),
+            Income(
+                id = "i-blank",
+                walletId = "w1",
+                amount = 500.0,
+                description = "Legacy Income",
+                incomeDate = "2027-01-15",
+                createdAt = ""
+            )
+        )
+
+        val results = FinanceMath.searchAllTransactions(
+            expenses = expenses,
+            income = income
+        )
+
+        assertEquals(
+            listOf("exp-e-newest", "inc-i-midday", "exp-e-old", "exp-e-blank", "inc-i-blank", "exp-e-prev-day"),
+            results.map { it.id }
+        )
+        assertEquals("2027-01-15T19:30:00.500Z", results[0].createdAt)
+        assertEquals("2027-01-15T20:00:00+08:00", results[1].createdAt)
+        assertEquals("", results[3].createdAt)
     }
 }
