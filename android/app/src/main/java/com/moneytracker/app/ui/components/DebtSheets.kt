@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -61,8 +63,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.moneytracker.app.data.model.Category
 import com.moneytracker.app.data.model.Debt
 import com.moneytracker.app.data.model.IncomeAllocationSplits
+import com.moneytracker.app.data.model.PaymentMethod
 import com.moneytracker.app.data.model.SinkingFund
 import com.moneytracker.app.data.model.Wallet
 import com.moneytracker.app.domain.FinanceMath
@@ -145,6 +149,9 @@ private fun presetFromAlloc(alloc: String?): DebtPaymentPreset {
 @Composable
 fun DebtFormSheet(
     editingDebt: Debt? = null,
+    onUploadReceipt: ((bytes: ByteArray, mimeType: String, onResult: (String?, String?) -> Unit) -> Unit)? = null,
+    onDownloadReceipt: ((path: String, onResult: (ByteArray?, String?) -> Unit) -> Unit)? = null,
+    onDeleteReceipt: ((path: String, onDone: ((Boolean) -> Unit)?) -> Unit)? = null,
     onDismiss: () -> Unit,
     onSave: (
         borrowerName: String,
@@ -154,10 +161,33 @@ fun DebtFormSheet(
         dueDate: String?,
         defaultTrackAsIncome: Boolean,
         defaultIncomeAllocation: String
-    ) -> Unit
+    ) -> Unit,
+    onSaveWithDetails: ((
+        borrowerName: String,
+        amount: Double,
+        description: String?,
+        lentDate: String,
+        dueDate: String?,
+        defaultTrackAsIncome: Boolean,
+        defaultIncomeAllocation: String,
+        direction: String,
+        receiptPath: String?,
+        clearReceiptPath: Boolean
+    ) -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val isEditing = editingDebt != null
+
+    var direction by remember(editingDebt?.id) {
+        mutableStateOf(FinanceMath.normalizeDebtDirection(editingDebt?.direction))
+    }
+    val isIOwe = direction == FinanceMath.DEBT_DIRECTION_I_OWE
+    var receiptPath by remember(editingDebt?.id) {
+        mutableStateOf(editingDebt?.receiptPath)
+    }
+    var clearReceiptPath by remember(editingDebt?.id) {
+        mutableStateOf(false)
+    }
 
     var borrowerName by remember(editingDebt?.id) {
         mutableStateOf(editingDebt?.borrowerName.orEmpty())
@@ -224,7 +254,12 @@ fun DebtFormSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (isEditing) "Edit IOU" else "Record Money Lent (IOU)",
+                    text = when {
+                        isEditing && isIOwe -> "Edit Debt (I Owe)"
+                        isEditing -> "Edit IOU (Owed to Me)"
+                        isIOwe -> "Record Money Borrowed"
+                        else -> "Record Money Lent (IOU)"
+                    },
                     style = MaterialTheme.typography.titleLarge,
                     color = ObsidianColors.TextPrimary,
                     maxLines = 1,
@@ -239,6 +274,24 @@ fun DebtFormSheet(
                     )
                 }
             }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            ObsidianSegmentedPill(
+                options = listOf(
+                    FinanceMath.DEBT_DIRECTION_OWED_TO_ME to "Owed to Me",
+                    FinanceMath.DEBT_DIRECTION_I_OWE to "I Owe"
+                ),
+                selected = direction,
+                onSelect = { next ->
+                    direction = next
+                    if (next == FinanceMath.DEBT_DIRECTION_I_OWE) {
+                        trackAsIncome = false
+                        defaultAllocation = FinanceMath.INCOME_ALLOC_EXCLUDE
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
 
             Spacer(modifier = Modifier.height(10.dp))
 
@@ -316,7 +369,7 @@ fun DebtFormSheet(
                     validationError = null
                     borrowerName = it
                 },
-                label = { Text("Who owes you?") },
+                label = { Text(if (isIOwe) "Who do you owe?" else "Who owes you?") },
                 placeholder = { Text("e.g., Alex, Mom, Office") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
@@ -348,7 +401,7 @@ fun DebtFormSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Lent Date",
+                    text = if (isIOwe) "Borrowed Date" else "Lent Date",
                     style = MaterialTheme.typography.labelLarge,
                     color = ObsidianColors.TextSecondary
                 )
@@ -392,6 +445,7 @@ fun DebtFormSheet(
 
             Spacer(modifier = Modifier.height(16.dp))
 
+            if (!isIOwe) {
             Text(
                 text = "When repaid, how should it count?",
                 style = MaterialTheme.typography.labelLarge,
@@ -466,6 +520,35 @@ fun DebtFormSheet(
                     }
                 }
             }
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = ObsidianColors.JadeMuted,
+                    border = BorderStroke(1.dp, ObsidianColors.Hairline),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "You can optionally log repayments as Expenses when recording a payment.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ObsidianColors.TextSecondary,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                    )
+                }
+            }
+
+            if (onUploadReceipt != null || onDownloadReceipt != null || !receiptPath.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(14.dp))
+                ReceiptAttachmentSection(
+                    receiptPath = receiptPath,
+                    onUploadReceipt = onUploadReceipt,
+                    onDownloadReceipt = onDownloadReceipt,
+                    onDeleteReceipt = onDeleteReceipt,
+                    onPathChanged = { newPath, cleared ->
+                        receiptPath = newPath
+                        clearReceiptPath = cleared
+                    }
+                )
+            }
 
             Spacer(modifier = Modifier.height(20.dp))
 
@@ -496,18 +579,35 @@ fun DebtFormSheet(
                                 validationError = "Enter an amount greater than 0"
                             }
                             cleanBorrower.isEmpty() -> {
-                                validationError = "Enter who owes you"
+                                validationError = if (isIOwe) "Enter who you owe" else "Enter who owes you"
                             }
                             else -> {
-                                onSave(
-                                    cleanBorrower,
-                                    parsedAmount,
-                                    description.trim().takeIf { it.isNotEmpty() },
-                                    lentDate,
-                                    dueDate.takeIf { it.isNotBlank() },
-                                    trackAsIncome,
-                                    if (trackAsIncome) defaultAllocation else FinanceMath.INCOME_ALLOC_EXCLUDE
-                                )
+                                val effectiveTrack = if (isIOwe) false else trackAsIncome
+                                val effectiveAlloc = if (effectiveTrack) defaultAllocation else FinanceMath.INCOME_ALLOC_EXCLUDE
+                                if (onSaveWithDetails != null) {
+                                    onSaveWithDetails(
+                                        cleanBorrower,
+                                        parsedAmount,
+                                        description.trim().takeIf { it.isNotEmpty() },
+                                        lentDate,
+                                        dueDate.takeIf { it.isNotBlank() },
+                                        effectiveTrack,
+                                        effectiveAlloc,
+                                        direction,
+                                        receiptPath,
+                                        clearReceiptPath
+                                    )
+                                } else {
+                                    onSave(
+                                        cleanBorrower,
+                                        parsedAmount,
+                                        description.trim().takeIf { it.isNotEmpty() },
+                                        lentDate,
+                                        dueDate.takeIf { it.isNotBlank() },
+                                        effectiveTrack,
+                                        effectiveAlloc
+                                    )
+                                }
                             }
                         }
                     },
@@ -573,6 +673,8 @@ fun DebtPaymentSheet(
     debt: Debt,
     wallets: List<Wallet>,
     sinkingFunds: List<SinkingFund>,
+    categories: List<Category> = emptyList(),
+    paymentMethods: List<PaymentMethod> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (
         amount: Double,
@@ -583,10 +685,29 @@ fun DebtPaymentSheet(
         sinkingFundId: String?,
         allocationSplits: IncomeAllocationSplits?,
         note: String?
-    ) -> Unit
+    ) -> Unit,
+    onSaveWithExpense: ((
+        amount: Double,
+        paidDate: String,
+        trackAsIncome: Boolean,
+        incomeAllocation: String?,
+        walletId: String?,
+        sinkingFundId: String?,
+        allocationSplits: IncomeAllocationSplits?,
+        note: String?,
+        trackAsExpense: Boolean,
+        categoryId: String?,
+        paymentMethodId: String?,
+        expenseClass: String
+    ) -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val activeSinkingFunds = remember(sinkingFunds) { sinkingFunds.filter { it.isActive } }
+    val isIOwe = FinanceMath.normalizeDebtDirection(debt.direction) == FinanceMath.DEBT_DIRECTION_I_OWE
+    var trackAsExpense by remember(debt.id) { mutableStateOf(false) }
+    var expenseCategoryId by remember(debt.id, categories) { mutableStateOf(categories.firstOrNull()?.id) }
+    var expensePaymentMethodId by remember(debt.id, paymentMethods) { mutableStateOf(paymentMethods.firstOrNull()?.id) }
+    var expenseClass by remember(debt.id) { mutableStateOf(FinanceMath.EXPENSE_CLASS_ESSENTIAL) }
 
     var amountText by remember(debt.id) {
         val defaultAmt = if (debt.remainingAmount > 0.0) debt.remainingAmount else debt.amount
@@ -811,31 +932,126 @@ fun DebtPaymentSheet(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                SettlementChoicePill(
-                    title = "Don't track",
-                    subtitle = "No income entry",
-                    selected = !trackAsIncome,
-                    accent = ObsidianColors.TextPrimary,
-                    onClick = {
-                        validationError = null
-                        trackAsIncome = false
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-                SettlementChoicePill(
-                    title = "Count as Income",
-                    subtitle = "Creates income row",
-                    selected = trackAsIncome,
-                    accent = ObsidianColors.EmeraldPrimary,
-                    onClick = {
-                        validationError = null
-                        trackAsIncome = true
-                    },
-                    modifier = Modifier.weight(1f)
-                )
+                if (isIOwe) {
+                    SettlementChoicePill(
+                        title = "Don't track",
+                        subtitle = "No expense entry",
+                        selected = !trackAsExpense,
+                        accent = ObsidianColors.TextPrimary,
+                        onClick = {
+                            validationError = null
+                            trackAsExpense = false
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    SettlementChoicePill(
+                        title = "Log as Expense",
+                        subtitle = "Creates expense row",
+                        selected = trackAsExpense,
+                        accent = ObsidianColors.Danger,
+                        onClick = {
+                            validationError = null
+                            trackAsExpense = true
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                } else {
+                    SettlementChoicePill(
+                        title = "Don't track",
+                        subtitle = "No income entry",
+                        selected = !trackAsIncome,
+                        accent = ObsidianColors.TextPrimary,
+                        onClick = {
+                            validationError = null
+                            trackAsIncome = false
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    SettlementChoicePill(
+                        title = "Count as Income",
+                        subtitle = "Creates income row",
+                        selected = trackAsIncome,
+                        accent = ObsidianColors.EmeraldPrimary,
+                        onClick = {
+                            validationError = null
+                            trackAsIncome = true
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
 
-            AnimatedVisibility(visible = trackAsIncome) {
+            AnimatedVisibility(visible = isIOwe && trackAsExpense) {
+                Column(
+                    modifier = Modifier.padding(top = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    ObsidianSegmentedPill(
+                        options = listOf(
+                            FinanceMath.EXPENSE_CLASS_ESSENTIAL to "Essential",
+                            FinanceMath.EXPENSE_CLASS_NON_ESSENTIAL to "Wants"
+                        ),
+                        selected = expenseClass,
+                        onSelect = { expenseClass = it },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (categories.isNotEmpty()) {
+                        Text(
+                            text = "Category",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = ObsidianColors.TextSecondary
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(categories, key = { "dp-cat-${it.id}" }) { cat ->
+                                val selected = expenseCategoryId == cat.id
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { expenseCategoryId = cat.id },
+                                    label = { Text(cat.name, maxLines = 1) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        containerColor = ObsidianColors.JadeMuted,
+                                        labelColor = ObsidianColors.TextSecondary,
+                                        selectedContainerColor = ObsidianColors.EmeraldPrimary.copy(alpha = 0.2f),
+                                        selectedLabelColor = ObsidianColors.EmeraldBright
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    if (paymentMethods.isNotEmpty()) {
+                        Text(
+                            text = "Payment Method",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = ObsidianColors.TextSecondary
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(paymentMethods, key = { "dp-pm-${it.id}" }) { pm ->
+                                val selected = expensePaymentMethodId == pm.id
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { expensePaymentMethodId = pm.id },
+                                    label = { Text(pm.label, maxLines = 1) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        containerColor = ObsidianColors.JadeMuted,
+                                        labelColor = ObsidianColors.TextSecondary,
+                                        selectedContainerColor = ObsidianColors.ElectricViolet.copy(alpha = 0.2f),
+                                        selectedLabelColor = ObsidianColors.TextPrimary
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    if (categories.isEmpty() && paymentMethods.isEmpty()) {
+                        Text(
+                            text = "Logs an expense entry using default category and payment method.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ObsidianColors.TextSecondary
+                        )
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = !isIOwe && trackAsIncome) {
                 Column(modifier = Modifier.padding(top = 12.dp)) {
                     if (wallets.size > 1) {
                         Text(
@@ -1080,7 +1296,9 @@ fun DebtPaymentSheet(
 
                         var resolvedSplits: IncomeAllocationSplits? = null
                         var resolvedFundId: String? = null
-                        val resolvedAlloc: String? = if (!trackAsIncome) {
+                        val effectiveTrackAsIncome = !isIOwe && trackAsIncome
+                        val effectiveTrackAsExpense = isIOwe && trackAsExpense
+                        val resolvedAlloc: String? = if (!effectiveTrackAsIncome) {
                             null
                         } else {
                             when (selectedPreset) {
@@ -1139,16 +1357,35 @@ fun DebtPaymentSheet(
                             }
                         }
 
-                        onSave(
-                            parsedAmount,
-                            paidDate,
-                            trackAsIncome,
-                            resolvedAlloc,
-                            if (trackAsIncome) selectedWalletId.takeIf { it.isNotBlank() } else null,
-                            resolvedFundId,
-                            resolvedSplits,
-                            note.trim().takeIf { it.isNotEmpty() }
-                        )
+                        if (onSaveWithExpense != null) {
+                            onSaveWithExpense(
+                                parsedAmount,
+                                paidDate,
+                                effectiveTrackAsIncome,
+                                resolvedAlloc,
+                                if (effectiveTrackAsIncome || effectiveTrackAsExpense) {
+                                    selectedWalletId.takeIf { it.isNotBlank() }
+                                } else null,
+                                resolvedFundId,
+                                resolvedSplits,
+                                note.trim().takeIf { it.isNotEmpty() },
+                                effectiveTrackAsExpense,
+                                if (effectiveTrackAsExpense) expenseCategoryId else null,
+                                if (effectiveTrackAsExpense) expensePaymentMethodId else null,
+                                expenseClass
+                            )
+                        } else {
+                            onSave(
+                                parsedAmount,
+                                paidDate,
+                                effectiveTrackAsIncome,
+                                resolvedAlloc,
+                                if (effectiveTrackAsIncome) selectedWalletId.takeIf { it.isNotBlank() } else null,
+                                resolvedFundId,
+                                resolvedSplits,
+                                note.trim().takeIf { it.isNotEmpty() }
+                            )
+                        }
                     },
                     modifier = Modifier.weight(1.4f)
                 )

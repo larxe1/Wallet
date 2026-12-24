@@ -18,9 +18,16 @@ import {
   Globe,
   AlertCircle,
   RefreshCw,
+  CheckSquare,
+  Square,
+  Paperclip,
+  Zap,
+  CalendarDays,
 } from 'lucide-react';
 import { format, addMonths } from 'date-fns';
+import { useActivePeriod } from '../context/ActivePeriodContext';
 import { useExpenses } from '../hooks/useExpenses';
+import { useExpenseTemplates } from '../hooks/useExpenseTemplates';
 import { useRecurring } from '../hooks/useRecurring';
 import { useDebts } from '../hooks/useDebts';
 import { useWallets } from '../hooks/useWallets';
@@ -30,17 +37,15 @@ import { useBudgetPlan } from '../hooks/useBudgetPlan';
 import { useFeedback } from '../context/FeedbackContext';
 import { formatCurrency, parseLocalDate, formatDate } from '../utils/format';
 import {
+  fromCents,
   isEssentialExpense,
   isGroceryBudgetExpense,
   isSinkingFundExpense,
   isUtilitiesBudgetExpense,
+  toCents,
   todayLocalYmd,
 } from '../utils/budgetMath';
-import {
-  LEDGER_START_MONTH,
-  LEDGER_START_YEAR,
-  clampToLedgerStart,
-} from '../utils/ledgerStart';
+import { getPrimaryWalletId, LEDGER_START_MONTH, LEDGER_START_YEAR } from '../utils/ledgerStart';
 import ExpenseForm from '../components/ExpenseForm';
 import InstallmentsPanel from '../components/InstallmentsPanel';
 import MonthSelector from '../components/MonthSelector';
@@ -85,37 +90,33 @@ function getInstallmentBadgeText(expense) {
   return null;
 }
 
+function groupByExpenseDate(rows) {
+  const groups = [];
+  let current = null;
+  for (const row of rows) {
+    const key = String(row.expense_date || '').slice(0, 10) || 'unknown';
+    if (!current || current.dateKey !== key) {
+      current = { dateKey: key, subtotalCents: 0, items: [] };
+      groups.push(current);
+    }
+    current.subtotalCents += toCents(row.amount);
+    current.items.push(row);
+  }
+  return groups;
+}
+
 const Expenses = () => {
-  const currentDate = new Date();
-  const initialPeriod = clampToLedgerStart(
-    currentDate.getMonth(),
-    currentDate.getFullYear(),
-  );
+  const {
+    selectedMonth,
+    selectedYear,
+    setPeriod,
+    resetToToday,
+    isCurrentMonth,
+  } = useActivePeriod();
+
   const [searchParams, setSearchParams] = useSearchParams();
   const urlQuery = searchParams.get('q') || '';
-  const urlMonthParam = searchParams.get('month');
-  const urlYearParam = searchParams.get('year');
 
-  const [selectedMonth, setSelectedMonth] = useState(() => {
-    if (urlMonthParam !== null && urlYearParam !== null) {
-      const m = Number(urlMonthParam);
-      const y = Number(urlYearParam);
-      if (Number.isInteger(m) && m >= 0 && m <= 11 && Number.isInteger(y)) {
-        return clampToLedgerStart(m, y).month;
-      }
-    }
-    return initialPeriod.month;
-  });
-  const [selectedYear, setSelectedYear] = useState(() => {
-    if (urlMonthParam !== null && urlYearParam !== null) {
-      const m = Number(urlMonthParam);
-      const y = Number(urlYearParam);
-      if (Number.isInteger(m) && m >= 0 && m <= 11 && Number.isInteger(y)) {
-        return clampToLedgerStart(m, y).year;
-      }
-    }
-    return initialPeriod.year;
-  });
   const [selectedCategoryIds, setSelectedCategoryIds] = useState(new Set());
   const [selectedPaymentMethodIds, setSelectedPaymentMethodIds] = useState(new Set());
   const [bucketFilter, setBucketFilter] = useState('all');
@@ -125,6 +126,13 @@ const Expenses = () => {
   const [editingExpense, setEditingExpense] = useState(null);
   const [allExpenses, setAllExpenses] = useState([]);
   const [allExpensesLoading, setAllExpensesLoading] = useState(false);
+
+  // TS-4 Bulk Selection state
+  const [isSelectMode, setIsSelectMode] = useState(false);
+  const [selectedRowIds, setSelectedRowIds] = useState(() => new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkCatId, setBulkCatId] = useState('');
+  const [bulkPmId, setBulkPmId] = useState('');
 
   const {
     expenses,
@@ -136,9 +144,13 @@ const Expenses = () => {
     addExpense,
     addMultipleExpenses,
     updateExpense,
+    bulkUpdateExpenses,
+    bulkDeleteExpenses,
+    restoreExpensesRows,
     updateInstallmentGroup,
     deleteFutureInstallments,
   } = useExpenses(selectedMonth, selectedYear);
+  const { templates, createTemplate } = useExpenseTemplates();
   const { recurring } = useRecurring();
   const { createDebtsBatch } = useDebts();
   const { wallets } = useWallets();
@@ -153,17 +165,10 @@ const Expenses = () => {
     setSearchQuery(urlQuery);
   }, [urlQuery]);
 
+  // Clear bulk selection when period changes
   useEffect(() => {
-    if (urlMonthParam !== null && urlYearParam !== null) {
-      const m = Number(urlMonthParam);
-      const y = Number(urlYearParam);
-      if (Number.isInteger(m) && m >= 0 && m <= 11 && Number.isInteger(y)) {
-        const clamped = clampToLedgerStart(m, y);
-        setSelectedMonth(clamped.month);
-        setSelectedYear(clamped.year);
-      }
-    }
-  }, [urlMonthParam, urlYearParam]);
+    setSelectedRowIds(new Set());
+  }, [selectedMonth, selectedYear]);
 
   const refreshAllExpenses = useCallback(async () => {
     setAllExpensesLoading(true);
@@ -212,6 +217,66 @@ const Expenses = () => {
     (sinkingFunds || []).forEach((f) => map.set(f.id, f));
     return map;
   }, [sinkingFunds]);
+
+  const quickLogDate = useMemo(() => {
+    if (isCurrentMonth) return todayLocalYmd();
+    return `${String(selectedYear).padStart(4, '0')}-${String(selectedMonth + 1).padStart(2, '0')}-01`;
+  }, [isCurrentMonth, selectedYear, selectedMonth]);
+
+  const handleQuickLogTemplate = async (tpl) => {
+    const walletId = getPrimaryWalletId(wallets);
+    if (!walletId) {
+      showToast('No active wallet found to log this template.', 'error');
+      return;
+    }
+    const categoryId = tpl.category_id || categories[0]?.id || null;
+    const pmId = tpl.payment_method_id || paymentMethods[0]?.id || null;
+    if (!categoryId || !pmId) {
+      handlePrefillTemplate(tpl);
+      return;
+    }
+    const payload = {
+      amount: Number(tpl.amount),
+      description: tpl.description || tpl.name,
+      wallet_id: walletId,
+      category_id: categoryId,
+      payment_method_id: pmId,
+      expense_date: quickLogDate,
+      expense_class: tpl.expense_class === 'essential' ? 'essential' : 'non_essential',
+    };
+    const res = await addExpense(payload);
+    if (res?.error) {
+      showToast(`Failed to log template: ${res.error}`, 'error');
+      return;
+    }
+    const createdId = res?.data?.id;
+    refreshAllExpenses();
+    showToast(`Logged ${tpl.name} (${formatCurrency(tpl.amount)})`, 'success', {
+      actionLabel: createdId ? 'Undo' : undefined,
+      onAction: createdId
+        ? async () => {
+            const delRes = await deleteExpense(createdId);
+            if (!delRes?.error) {
+              showToast('Template expense undone', 'info');
+              refreshAllExpenses();
+            }
+          }
+        : undefined,
+    });
+  };
+
+  const handlePrefillTemplate = (tpl) => {
+    setEditingExpense({
+      amount: tpl.amount,
+      description: tpl.description || tpl.name || '',
+      wallet_id: getPrimaryWalletId(wallets) || '',
+      category_id: tpl.category_id || '',
+      payment_method_id: tpl.payment_method_id || '',
+      expense_date: quickLogDate,
+      expense_class: tpl.expense_class === 'essential' ? 'essential' : 'non_essential',
+    });
+    setIsFormOpen(true);
+  };
 
   const handleEdit = (expense) => {
     setEditingExpense(expense);
@@ -275,6 +340,7 @@ const Expenses = () => {
       is_recurring: Boolean(expense.is_recurring),
       recurring_id: expense.recurring_id || null,
       recurring_occurrence_date: expense.recurring_occurrence_date || null,
+      receipt_path: expense.receipt_path || null,
     };
 
     const result = await deleteExpense(expense.id);
@@ -453,6 +519,13 @@ const Expenses = () => {
     paymentMethodMap,
   ]);
 
+  const useDateGrouping = sortOrder === 'date_desc' || sortOrder === 'date_asc';
+
+  const dateGroups = useMemo(
+    () => (useDateGrouping ? groupByExpenseDate(filteredExpenses) : []),
+    [useDateGrouping, filteredExpenses],
+  );
+
   const { totalAmount, essentialTotal, wantsTotal } = useMemo(() => {
     let total = 0;
     let essential = 0;
@@ -475,6 +548,363 @@ const Expenses = () => {
     return { totalAmount: total, essentialTotal: essential, wantsTotal: wants };
   }, [filteredExpenses, categoryMap, utilitiesBudgetActive]);
 
+  // Bulk handlers
+  const toggleRowSelection = (id) => {
+    setSelectedRowIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const allVisibleSelected =
+    filteredExpenses.length > 0 &&
+    filteredExpenses.every((e) => selectedRowIds.has(e.id));
+
+  const toggleSelectAllVisible = () => {
+    if (allVisibleSelected) {
+      setSelectedRowIds(new Set());
+    } else {
+      setSelectedRowIds(new Set(filteredExpenses.map((e) => e.id)));
+    }
+  };
+
+  const exitSelectMode = () => {
+    setIsSelectMode(false);
+    setSelectedRowIds(new Set());
+  };
+
+  const runBulkPatch = async (patch, successLabel) => {
+    const ids = Array.from(selectedRowIds);
+    if (ids.length === 0 || bulkBusy) return;
+    setBulkBusy(true);
+    try {
+      const res = await bulkUpdateExpenses(ids, patch);
+      if (res?.error) {
+        showToast(res.error, 'error');
+        return;
+      }
+      showToast(`${successLabel} (${res?.updatedCount ?? ids.length} updated)`, 'success');
+      setSelectedRowIds(new Set());
+      refreshAllExpenses();
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleBulkDelete = async () => {
+    const ids = Array.from(selectedRowIds);
+    if (ids.length === 0 || bulkBusy) return;
+    const confirmed = await confirm({
+      title: 'Delete Selected Expenses',
+      message: `Remove ${ids.length} selected expense${ids.length === 1 ? '' : 's'}? You can undo right after.`,
+      confirmText: 'Delete Selected',
+      cancelText: 'Cancel',
+      variant: 'danger',
+    });
+    if (!confirmed) return;
+
+    setBulkBusy(true);
+    try {
+      const res = await bulkDeleteExpenses(ids);
+      if (res?.error) {
+        showToast(res.error, 'error');
+        return;
+      }
+      const deletedRows = res?.deletedRows || [];
+      setSelectedRowIds(new Set());
+      refreshAllExpenses();
+      showToast(`Deleted ${deletedRows.length} expense${deletedRows.length === 1 ? '' : 's'}`, 'info', {
+        actionLabel: deletedRows.length > 0 ? 'Undo' : undefined,
+        onAction:
+          deletedRows.length > 0
+            ? async () => {
+                const restoreRes = await restoreExpensesRows(deletedRows);
+                if (restoreRes?.error) {
+                  showToast(`Failed to restore: ${restoreRes.error}`, 'error');
+                } else {
+                  showToast(`Restored ${restoreRes.insertedCount} expense(s)`, 'success');
+                  refreshAllExpenses();
+                }
+              }
+            : undefined,
+      });
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const renderExpenseBadges = (expense) => {
+    const cat = categoryMap.get(expense.category_id);
+    const catName = cat?.name || expense.categories?.name;
+    const isEmergencyFund = Boolean(expense.use_emergency_fund);
+    const isSinkingFund = isSinkingFundExpense(expense);
+    const linkedFund = isSinkingFund ? sinkingFundMap.get(expense.sinking_fund_id) : null;
+    const isEssential = !isEmergencyFund && !isSinkingFund && isEssentialExpense(expense, catName);
+    const isGrocery = !isEmergencyFund && !isSinkingFund && isGroceryBudgetExpense(expense, catName);
+    const isUtilities =
+      !isEmergencyFund &&
+      !isSinkingFund &&
+      utilitiesBudgetActive &&
+      isUtilitiesBudgetExpense(expense, catName);
+    const linkedBill =
+      !isEmergencyFund && !isSinkingFund && expense.variable_bill_id
+        ? variableBillMap.get(expense.variable_bill_id)
+        : null;
+    const installmentBadge = getInstallmentBadgeText(expense);
+
+    return (
+      <>
+        {isEmergencyFund ? (
+          <span
+            className="exp-class-pill"
+            style={{
+              background: 'rgba(142, 124, 248, 0.16)',
+              border: '1px solid rgba(142, 124, 248, 0.34)',
+              color: '#B4A8FC',
+            }}
+          >
+            Emergency Fund
+          </span>
+        ) : isSinkingFund ? (
+          <span
+            className="exp-class-pill"
+            style={{
+              background: 'rgba(40, 201, 145, 0.14)',
+              border: '1px solid rgba(40, 201, 145, 0.32)',
+              color: '#35D49A',
+            }}
+          >
+            {linkedFund ? `Sinking: ${linkedFund.name}` : 'Sinking Fund'}
+          </span>
+        ) : isEssential ? (
+          <span className="exp-class-pill is-essential">Essential</span>
+        ) : isGrocery ? (
+          <span
+            className="exp-class-pill"
+            style={{
+              background: 'rgba(56, 189, 248, 0.14)',
+              border: '1px solid rgba(56, 189, 248, 0.28)',
+              color: '#38BDF8',
+            }}
+          >
+            Grocery
+          </span>
+        ) : isUtilities ? (
+          <span
+            className="exp-class-pill"
+            style={{
+              background: 'rgba(45, 212, 191, 0.14)',
+              border: '1px solid rgba(45, 212, 191, 0.28)',
+              color: '#2DD4BF',
+            }}
+          >
+            Utilities
+          </span>
+        ) : (
+          <span className="exp-class-pill is-wants">Wants</span>
+        )}
+        {linkedBill && (
+          <span className="exp-bill-pill">{linkedBill.description || 'Variable Bill'}</span>
+        )}
+        {installmentBadge && <span className="exp-installment-pill">{installmentBadge}</span>}
+        {expense.receipt_path && (
+          <span className="exp-receipt-pill" title="Receipt attached" aria-label="Has receipt photo">
+            <Paperclip size={11} aria-hidden="true" />
+          </span>
+        )}
+      </>
+    );
+  };
+
+  const renderDesktopRow = (expense, idx) => {
+    const cat = categoryMap.get(expense.category_id);
+    const method = paymentMethodMap.get(expense.payment_method_id);
+    const isChecked = selectedRowIds.has(expense.id);
+
+    return (
+      <motion.tr
+        key={expense.id}
+        className={isChecked ? 'is-selected' : ''}
+        initial={{ opacity: 0, y: 6 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{
+          duration: 0.2,
+          delay: Math.min(idx * 0.015, 0.18),
+          ease: [0.16, 1, 0.3, 1],
+        }}
+      >
+        {isSelectMode && (
+          <td className="exp-col-check">
+            <input
+              type="checkbox"
+              checked={isChecked}
+              onChange={() => toggleRowSelection(expense.id)}
+              aria-label={`Select ${expense.description || 'expense'}`}
+            />
+          </td>
+        )}
+        <td className="exp-date-cell">{formatDate(expense.expense_date, 'MMM dd, yyyy')}</td>
+        <td className="exp-desc-cell">
+          <div className="exp-desc-wrap">
+            <span>
+              {expense.description || <span className="exp-muted-text">No description</span>}
+            </span>
+            <div className="exp-tag-row">{renderExpenseBadges(expense)}</div>
+          </div>
+        </td>
+        <td>
+          {cat ? (
+            <span className="exp-category-pill">
+              <span className="exp-category-emoji" aria-hidden="true">
+                <CategoryIcon categoryName={cat.name} storedIcon={cat.icon} size={14} />
+              </span>
+              <span>{cat.name}</span>
+            </span>
+          ) : (
+            <span className="exp-muted-text">Unknown</span>
+          )}
+        </td>
+        <td>
+          {method ? (
+            <span className="exp-method-cell">
+              <span className={`exp-pm-tag exp-pm-tag--${method.type || 'cash'}`}>
+                {method.type || 'other'}
+              </span>
+              <span className="exp-method-label">{method.label}</span>
+            </span>
+          ) : (
+            <span className="exp-muted-text">-</span>
+          )}
+        </td>
+        <td className="exp-col-right exp-amount-cell">{formatCurrency(expense.amount)}</td>
+        <td className="exp-col-right">
+          <div className="exp-row-actions">
+            <button
+              type="button"
+              className="exp-icon-btn exp-icon-btn--dup"
+              onClick={() => handleDuplicate(expense)}
+              aria-label={`Duplicate ${expense.description || 'expense'}`}
+              title="Duplicate expense"
+            >
+              <Copy size={14} />
+            </button>
+            <button
+              type="button"
+              className="exp-icon-btn exp-icon-btn--edit"
+              onClick={() => handleEdit(expense)}
+              aria-label={`Edit ${expense.description || 'expense'}`}
+              title="Edit expense"
+            >
+              <Pencil size={15} />
+            </button>
+            <button
+              type="button"
+              className="exp-icon-btn exp-icon-btn--delete"
+              onClick={() => handleDelete(expense)}
+              aria-label={`Delete ${expense.description || 'expense'}`}
+              title="Delete expense"
+            >
+              <Trash2 size={15} />
+            </button>
+          </div>
+        </td>
+      </motion.tr>
+    );
+  };
+
+  const renderMobileCard = (expense, idx) => {
+    const cat = categoryMap.get(expense.category_id);
+    const method = paymentMethodMap.get(expense.payment_method_id);
+    const isChecked = selectedRowIds.has(expense.id);
+
+    return (
+      <motion.article
+        key={expense.id}
+        className={`exp-mobile-card ${isChecked ? 'is-selected' : ''}`}
+        initial={{ opacity: 0, y: 6 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{
+          duration: 0.2,
+          delay: Math.min(idx * 0.015, 0.18),
+          ease: [0.16, 1, 0.3, 1],
+        }}
+      >
+        <div className="exp-mobile-top">
+          <div className="exp-mobile-title-wrap">
+            {isSelectMode && (
+              <input
+                type="checkbox"
+                className="exp-mobile-check"
+                checked={isChecked}
+                onChange={() => toggleRowSelection(expense.id)}
+                aria-label={`Select ${expense.description || 'expense'}`}
+              />
+            )}
+            <div className="exp-mobile-title">
+              {expense.description || <span className="exp-muted-text">No description</span>}
+            </div>
+          </div>
+          <div className="exp-mobile-amount">{formatCurrency(expense.amount)}</div>
+        </div>
+
+        <div className="exp-mobile-meta">
+          {cat && (
+            <span className="exp-category-pill">
+              <span className="exp-category-emoji" aria-hidden="true">
+                <CategoryIcon categoryName={cat.name} storedIcon={cat.icon} size={14} />
+              </span>
+              <span>{cat.name}</span>
+            </span>
+          )}
+          {renderExpenseBadges(expense)}
+        </div>
+
+        <div className="exp-mobile-bottom">
+          <div className="exp-mobile-sub">
+            <span>{formatDate(expense.expense_date, 'MMM dd, yyyy')}</span>
+            {method && (
+              <>
+                <span aria-hidden="true">•</span>
+                <span>{method.label}</span>
+              </>
+            )}
+          </div>
+          <div className="exp-row-actions">
+            <button
+              type="button"
+              className="exp-icon-btn exp-icon-btn--dup"
+              onClick={() => handleDuplicate(expense)}
+              aria-label={`Duplicate ${expense.description || 'expense'}`}
+              title="Duplicate expense"
+            >
+              <Copy size={14} />
+            </button>
+            <button
+              type="button"
+              className="exp-icon-btn exp-icon-btn--edit"
+              onClick={() => handleEdit(expense)}
+              aria-label={`Edit ${expense.description || 'expense'}`}
+            >
+              <Pencil size={15} />
+            </button>
+            <button
+              type="button"
+              className="exp-icon-btn exp-icon-btn--delete"
+              onClick={() => handleDelete(expense)}
+              aria-label={`Delete ${expense.description || 'expense'}`}
+            >
+              <Trash2 size={15} />
+            </button>
+          </div>
+        </div>
+      </motion.article>
+    );
+  };
+
+  const colCount = isSelectMode ? 7 : 6;
+
   return (
     <div className="expenses-page">
       <header className="exp-header">
@@ -485,11 +915,19 @@ const Expenses = () => {
             year={selectedYear}
             minMonth={LEDGER_START_MONTH}
             minYear={LEDGER_START_YEAR}
-            onChange={(m, y) => {
-              setSelectedMonth(m);
-              setSelectedYear(y);
-            }}
+            onChange={(m, y) => setPeriod(m, y)}
           />
+          {!isCurrentMonth && (
+            <button
+              type="button"
+              className="exp-today-pill"
+              onClick={resetToToday}
+              title="Jump back to current month"
+            >
+              <CalendarDays size={13} aria-hidden="true" />
+              <span>Today</span>
+            </button>
+          )}
           <button
             type="button"
             className="exp-add-btn"
@@ -563,6 +1001,41 @@ const Expenses = () => {
         </div>
       </section>
 
+      {templates.length > 0 && (
+        <section className="exp-templates-bar" aria-label="Quick expense templates">
+          <span className="exp-templates-label">
+            <Zap size={13} aria-hidden="true" />
+            <span>Quick Log</span>
+          </span>
+          <div className="exp-templates-scroll">
+            {templates.map((tpl) => (
+              <div key={tpl.id} className="exp-template-chip">
+                <button
+                  type="button"
+                  className="exp-template-log-btn"
+                  onClick={() => handleQuickLogTemplate(tpl)}
+                  title={`1-tap log ${tpl.name} (${formatCurrency(tpl.amount)}) on ${quickLogDate}`}
+                >
+                  <span className="exp-template-name">{tpl.name}</span>
+                  <span className="exp-template-amt tabular-nums">
+                    {formatCurrency(tpl.amount)}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="exp-template-edit-btn"
+                  onClick={() => handlePrefillTemplate(tpl)}
+                  aria-label={`Prefill form with ${tpl.name}`}
+                  title="Edit before saving"
+                >
+                  <Pencil size={11} aria-hidden="true" />
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       <InstallmentsPanel
         allExpenses={allExpenses}
         loading={allExpensesLoading}
@@ -624,6 +1097,20 @@ const Expenses = () => {
             <span>All Months</span>
           </button>
 
+          <button
+            type="button"
+            className={`exp-select-toggle-btn ${isSelectMode ? 'is-active' : ''}`}
+            aria-pressed={isSelectMode}
+            onClick={() => (isSelectMode ? exitSelectMode() : setIsSelectMode(true))}
+          >
+            {isSelectMode ? (
+              <CheckSquare size={14} aria-hidden="true" />
+            ) : (
+              <Square size={14} aria-hidden="true" />
+            )}
+            <span>{isSelectMode ? 'Done' : 'Select'}</span>
+          </button>
+
           <MultiSelectDropdown
             options={categories.map((c) => ({ id: c.id, label: c.name }))}
             selectedIds={selectedCategoryIds}
@@ -658,11 +1145,7 @@ const Expenses = () => {
           </div>
 
           {hasActiveFilters && (
-            <button
-              type="button"
-              className="exp-reset-btn"
-              onClick={handleResetFilters}
-            >
+            <button type="button" className="exp-reset-btn" onClick={handleResetFilters}>
               <RotateCcw size={14} aria-hidden="true" />
               <span>Reset filters</span>
             </button>
@@ -686,6 +1169,109 @@ const Expenses = () => {
           })}
         </div>
       </section>
+
+      {isSelectMode && selectedRowIds.size > 0 && (
+        <div className="exp-bulk-bar" role="region" aria-label="Bulk expense actions">
+          <div className="exp-bulk-info">
+            <strong className="tabular-nums">{selectedRowIds.size} selected</strong>
+            <button
+              type="button"
+              className="exp-bulk-clear"
+              onClick={() => setSelectedRowIds(new Set())}
+              disabled={bulkBusy}
+            >
+              Clear
+            </button>
+          </div>
+
+          <div className="exp-bulk-controls">
+            <div className="exp-bulk-group">
+              <select
+                className="exp-bulk-select"
+                aria-label="Bulk category"
+                value={bulkCatId}
+                onChange={(e) => setBulkCatId(e.target.value)}
+                disabled={bulkBusy}
+              >
+                <option value="">Change Category...</option>
+                {categories.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="exp-bulk-btn"
+                disabled={!bulkCatId || bulkBusy}
+                onClick={() => runBulkPatch({ category_id: bulkCatId }, 'Category updated')}
+              >
+                Apply
+              </button>
+            </div>
+
+            <div className="exp-bulk-group">
+              <button
+                type="button"
+                className="exp-bulk-btn"
+                disabled={bulkBusy}
+                onClick={() =>
+                  runBulkPatch({ expense_class: 'essential' }, 'Marked Essential')
+                }
+              >
+                Essential
+              </button>
+              <button
+                type="button"
+                className="exp-bulk-btn"
+                disabled={bulkBusy}
+                onClick={() =>
+                  runBulkPatch({ expense_class: 'non_essential' }, 'Marked Wants')
+                }
+              >
+                Wants
+              </button>
+            </div>
+
+            <div className="exp-bulk-group">
+              <select
+                className="exp-bulk-select"
+                aria-label="Bulk payment method"
+                value={bulkPmId}
+                onChange={(e) => setBulkPmId(e.target.value)}
+                disabled={bulkBusy}
+              >
+                <option value="">Change Method...</option>
+                {paymentMethods.map((pm) => (
+                  <option key={pm.id} value={pm.id}>
+                    {pm.label}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="exp-bulk-btn"
+                disabled={!bulkPmId || bulkBusy}
+                onClick={() =>
+                  runBulkPatch({ payment_method_id: bulkPmId }, 'Payment method updated')
+                }
+              >
+                Apply
+              </button>
+            </div>
+
+            <button
+              type="button"
+              className="exp-bulk-btn exp-bulk-btn--danger"
+              disabled={bulkBusy}
+              onClick={handleBulkDelete}
+            >
+              <Trash2 size={13} aria-hidden="true" />
+              <span>Delete Selected</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {loading && expenses.length === 0 ? (
         <div className="exp-table-shell">
@@ -727,6 +1313,16 @@ const Expenses = () => {
             <table className="exp-table">
               <thead>
                 <tr>
+                  {isSelectMode && (
+                    <th className="exp-col-check">
+                      <input
+                        type="checkbox"
+                        checked={allVisibleSelected}
+                        onChange={toggleSelectAllVisible}
+                        aria-label="Select all visible expenses"
+                      />
+                    </th>
+                  )}
                   <th aria-sort={getAriaSort('date')}>
                     <button
                       type="button"
@@ -772,177 +1368,31 @@ const Expenses = () => {
                 </tr>
               </thead>
               <tbody>
-                {filteredExpenses.map((expense, idx) => {
-                  const cat = categoryMap.get(expense.category_id);
-                  const method = paymentMethodMap.get(expense.payment_method_id);
-                  const catName = cat?.name || expense.categories?.name;
-                  const isEmergencyFund = Boolean(expense.use_emergency_fund);
-                  const isSinkingFund = isSinkingFundExpense(expense);
-                  const linkedFund = isSinkingFund
-                    ? sinkingFundMap.get(expense.sinking_fund_id)
-                    : null;
-                  const isEssential =
-                    !isEmergencyFund && !isSinkingFund && isEssentialExpense(expense, catName);
-                  const isGrocery =
-                    !isEmergencyFund && !isSinkingFund && isGroceryBudgetExpense(expense, catName);
-                  const isUtilities =
-                    !isEmergencyFund &&
-                    !isSinkingFund &&
-                    utilitiesBudgetActive &&
-                    isUtilitiesBudgetExpense(expense, catName);
-                  const linkedBill =
-                    !isEmergencyFund && !isSinkingFund && expense.variable_bill_id
-                      ? variableBillMap.get(expense.variable_bill_id)
-                      : null;
-                  const installmentBadge = getInstallmentBadgeText(expense);
-
-                  return (
-                    <motion.tr
-                      key={expense.id}
-                      initial={{ opacity: 0, y: 6 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      transition={{
-                        duration: 0.2,
-                        delay: Math.min(idx * 0.02, 0.2),
-                        ease: [0.16, 1, 0.3, 1],
-                      }}
-                    >
-                      <td className="exp-date-cell">
-                        {formatDate(expense.expense_date, 'MMM dd, yyyy')}
-                      </td>
-                      <td className="exp-desc-cell">
-                        <div className="exp-desc-wrap">
-                          <span>
-                            {expense.description || (
-                              <span className="exp-muted-text">No description</span>
-                            )}
-                          </span>
-                          <div className="exp-tag-row">
-                            {isEmergencyFund ? (
-                              <span
-                                className="exp-class-pill"
-                                style={{
-                                  background: 'rgba(142, 124, 248, 0.16)',
-                                  border: '1px solid rgba(142, 124, 248, 0.34)',
-                                  color: '#B4A8FC',
-                                }}
-                              >
-                                Emergency Fund
+                {useDateGrouping
+                  ? dateGroups.map((group) => (
+                      <React.Fragment key={group.dateKey}>
+                        <tr className="exp-date-group-row">
+                          <td colSpan={colCount}>
+                            <div className="exp-date-group-inner">
+                              <span className="exp-date-group-title">
+                                {group.dateKey === 'unknown'
+                                  ? 'Undated'
+                                  : formatDate(group.dateKey, 'EEE, MMM dd, yyyy')}
                               </span>
-                            ) : isSinkingFund ? (
-                              <span
-                                className="exp-class-pill"
-                                style={{
-                                  background: 'rgba(40, 201, 145, 0.14)',
-                                  border: '1px solid rgba(40, 201, 145, 0.32)',
-                                  color: '#35D49A',
-                                }}
-                              >
-                                {linkedFund ? `Sinking: ${linkedFund.name}` : 'Sinking Fund'}
+                              <span className="exp-date-group-subtotal tabular-nums">
+                                {formatCurrency(fromCents(group.subtotalCents))}
                               </span>
-                            ) : isEssential ? (
-                              <span className="exp-class-pill is-essential">Essential</span>
-                            ) : isGrocery ? (
-                              <span
-                                className="exp-class-pill"
-                                style={{
-                                  background: 'rgba(56, 189, 248, 0.14)',
-                                  border: '1px solid rgba(56, 189, 248, 0.28)',
-                                  color: '#38BDF8',
-                                }}
-                              >
-                                Grocery
-                              </span>
-                            ) : isUtilities ? (
-                              <span
-                                className="exp-class-pill"
-                                style={{
-                                  background: 'rgba(45, 212, 191, 0.14)',
-                                  border: '1px solid rgba(45, 212, 191, 0.28)',
-                                  color: '#2DD4BF',
-                                }}
-                              >
-                                Utilities
-                              </span>
-                            ) : (
-                              <span className="exp-class-pill is-wants">Wants</span>
-                            )}
-                            {linkedBill && (
-                              <span className="exp-bill-pill">
-                                {linkedBill.description || 'Variable Bill'}
-                              </span>
-                            )}
-                            {installmentBadge && (
-                              <span className="exp-installment-pill">{installmentBadge}</span>
-                            )}
-                          </div>
-                        </div>
-                      </td>
-                      <td>
-                        {cat ? (
-                          <span className="exp-category-pill">
-                            <span className="exp-category-emoji" aria-hidden="true">
-                              <CategoryIcon categoryName={cat.name} storedIcon={cat.icon} size={14} />
-                            </span>
-                            <span>{cat.name}</span>
-                          </span>
-                        ) : (
-                          <span className="exp-muted-text">Unknown</span>
-                        )}
-                      </td>
-                      <td>
-                        {method ? (
-                          <span className="exp-method-cell">
-                            <span className={`exp-pm-tag exp-pm-tag--${method.type || 'cash'}`}>
-                              {method.type || 'other'}
-                            </span>
-                            <span className="exp-method-label">{method.label}</span>
-                          </span>
-                        ) : (
-                          <span className="exp-muted-text">-</span>
-                        )}
-                      </td>
-                      <td className="exp-col-right exp-amount-cell">
-                        {formatCurrency(expense.amount)}
-                      </td>
-                      <td className="exp-col-right">
-                        <div className="exp-row-actions">
-                          <button
-                            type="button"
-                            className="exp-icon-btn exp-icon-btn--dup"
-                            onClick={() => handleDuplicate(expense)}
-                            aria-label={`Duplicate ${expense.description || 'expense'}`}
-                            title="Duplicate expense"
-                          >
-                            <Copy size={14} />
-                          </button>
-                          <button
-                            type="button"
-                            className="exp-icon-btn exp-icon-btn--edit"
-                            onClick={() => handleEdit(expense)}
-                            aria-label={`Edit ${expense.description || 'expense'}`}
-                            title="Edit expense"
-                          >
-                            <Pencil size={15} />
-                          </button>
-                          <button
-                            type="button"
-                            className="exp-icon-btn exp-icon-btn--delete"
-                            onClick={() => handleDelete(expense)}
-                            aria-label={`Delete ${expense.description || 'expense'}`}
-                            title="Delete expense"
-                          >
-                            <Trash2 size={15} />
-                          </button>
-                        </div>
-                      </td>
-                    </motion.tr>
-                  );
-                })}
+                            </div>
+                          </td>
+                        </tr>
+                        {group.items.map((exp, idx) => renderDesktopRow(exp, idx))}
+                      </React.Fragment>
+                    ))
+                  : filteredExpenses.map((exp, idx) => renderDesktopRow(exp, idx))}
               </tbody>
               <tfoot>
                 <tr>
-                  <td colSpan={4} className="exp-total-label">
+                  <td colSpan={isSelectMode ? 5 : 4} className="exp-total-label">
                     Total
                   </td>
                   <td className="exp-col-right exp-total-value">
@@ -955,151 +1405,23 @@ const Expenses = () => {
           </div>
 
           <div className="exp-mobile-list" aria-label="Expenses list">
-            {filteredExpenses.map((expense, idx) => {
-              const cat = categoryMap.get(expense.category_id);
-              const method = paymentMethodMap.get(expense.payment_method_id);
-              const catName = cat?.name || expense.categories?.name;
-              const isEmergencyFund = Boolean(expense.use_emergency_fund);
-              const isSinkingFund = isSinkingFundExpense(expense);
-              const linkedFund = isSinkingFund
-                ? sinkingFundMap.get(expense.sinking_fund_id)
-                : null;
-              const isEssential =
-                !isEmergencyFund && !isSinkingFund && isEssentialExpense(expense, catName);
-              const isGrocery =
-                !isEmergencyFund && !isSinkingFund && isGroceryBudgetExpense(expense, catName);
-              const isUtilities =
-                !isEmergencyFund &&
-                !isSinkingFund &&
-                utilitiesBudgetActive &&
-                isUtilitiesBudgetExpense(expense, catName);
-              const installmentBadge = getInstallmentBadgeText(expense);
-
-              return (
-                <motion.article
-                  key={expense.id}
-                  className="exp-mobile-card"
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{
-                    duration: 0.2,
-                    delay: Math.min(idx * 0.02, 0.2),
-                    ease: [0.16, 1, 0.3, 1],
-                  }}
-                >
-                  <div className="exp-mobile-top">
-                    <div className="exp-mobile-title">
-                      {expense.description || (
-                        <span className="exp-muted-text">No description</span>
-                      )}
+            {useDateGrouping
+              ? dateGroups.map((group) => (
+                  <section key={group.dateKey} className="exp-mobile-date-group">
+                    <div className="exp-mobile-date-header">
+                      <span>
+                        {group.dateKey === 'unknown'
+                          ? 'Undated'
+                          : formatDate(group.dateKey, 'EEE, MMM dd, yyyy')}
+                      </span>
+                      <span className="exp-mobile-date-subtotal tabular-nums">
+                        {formatCurrency(fromCents(group.subtotalCents))}
+                      </span>
                     </div>
-                    <div className="exp-mobile-amount">{formatCurrency(expense.amount)}</div>
-                  </div>
-
-                  <div className="exp-mobile-meta">
-                    {cat && (
-                      <span className="exp-category-pill">
-                        <span className="exp-category-emoji" aria-hidden="true">
-                          <CategoryIcon categoryName={cat.name} storedIcon={cat.icon} size={14} />
-                        </span>
-                        <span>{cat.name}</span>
-                      </span>
-                    )}
-                    {isEmergencyFund ? (
-                      <span
-                        className="exp-class-pill"
-                        style={{
-                          background: 'rgba(142, 124, 248, 0.16)',
-                          border: '1px solid rgba(142, 124, 248, 0.34)',
-                          color: '#B4A8FC',
-                        }}
-                      >
-                        Emergency Fund
-                      </span>
-                    ) : isSinkingFund ? (
-                      <span
-                        className="exp-class-pill"
-                        style={{
-                          background: 'rgba(40, 201, 145, 0.14)',
-                          border: '1px solid rgba(40, 201, 145, 0.32)',
-                          color: '#35D49A',
-                        }}
-                      >
-                        {linkedFund ? `Sinking: ${linkedFund.name}` : 'Sinking Fund'}
-                      </span>
-                    ) : isEssential ? (
-                      <span className="exp-class-pill is-essential">Essential</span>
-                    ) : isGrocery ? (
-                      <span
-                        className="exp-class-pill"
-                        style={{
-                          background: 'rgba(56, 189, 248, 0.14)',
-                          border: '1px solid rgba(56, 189, 248, 0.28)',
-                          color: '#38BDF8',
-                        }}
-                      >
-                        Grocery
-                      </span>
-                    ) : isUtilities ? (
-                      <span
-                        className="exp-class-pill"
-                        style={{
-                          background: 'rgba(45, 212, 191, 0.14)',
-                          border: '1px solid rgba(45, 212, 191, 0.28)',
-                          color: '#2DD4BF',
-                        }}
-                      >
-                        Utilities
-                      </span>
-                    ) : (
-                      <span className="exp-class-pill is-wants">Wants</span>
-                    )}
-                    {installmentBadge && (
-                      <span className="exp-installment-pill">{installmentBadge}</span>
-                    )}
-                  </div>
-
-                  <div className="exp-mobile-bottom">
-                    <div className="exp-mobile-sub">
-                      <span>{formatDate(expense.expense_date, 'MMM dd, yyyy')}</span>
-                      {method && (
-                        <>
-                          <span aria-hidden="true">•</span>
-                          <span>{method.label}</span>
-                        </>
-                      )}
-                    </div>
-                    <div className="exp-row-actions">
-                      <button
-                        type="button"
-                        className="exp-icon-btn exp-icon-btn--dup"
-                        onClick={() => handleDuplicate(expense)}
-                        aria-label={`Duplicate ${expense.description || 'expense'}`}
-                        title="Duplicate expense"
-                      >
-                        <Copy size={14} />
-                      </button>
-                      <button
-                        type="button"
-                        className="exp-icon-btn exp-icon-btn--edit"
-                        onClick={() => handleEdit(expense)}
-                        aria-label={`Edit ${expense.description || 'expense'}`}
-                      >
-                        <Pencil size={15} />
-                      </button>
-                      <button
-                        type="button"
-                        className="exp-icon-btn exp-icon-btn--delete"
-                        onClick={() => handleDelete(expense)}
-                        aria-label={`Delete ${expense.description || 'expense'}`}
-                      >
-                        <Trash2 size={15} />
-                      </button>
-                    </div>
-                  </div>
-                </motion.article>
-              );
-            })}
+                    {group.items.map((exp, idx) => renderMobileCard(exp, idx))}
+                  </section>
+                ))
+              : filteredExpenses.map((exp, idx) => renderMobileCard(exp, idx))}
 
             <div className="exp-mobile-total">
               <span>Total</span>
@@ -1204,6 +1526,8 @@ const Expenses = () => {
         keywordStats={keywordStats}
         usageMap={usageMap}
         autoSortEnabled={budgetSettings?.auto_sort_categories !== false}
+        templates={templates}
+        onCreateTemplate={createTemplate}
       />
     </div>
   );

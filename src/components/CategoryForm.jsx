@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useId } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { X, Tag } from 'lucide-react';
+import { fromCents, toCents } from '../utils/budgetMath';
 import CategoryIcon, {
   CATEGORY_ICON_OPTIONS,
   normalizeCategoryIconKey,
@@ -12,20 +13,30 @@ const CategoryForm = ({ isOpen, onClose, onSave, category, initialCategory }) =>
   const uid = useId();
   const titleId = `cat-modal-title-${uid}`;
   const nameFieldId = `cat-name-${uid}`;
+  const capFieldId = `cat-cap-${uid}`;
 
   const [name, setName] = useState('');
   const [icon, setIcon] = useState('home');
+  const [monthlyCap, setMonthlyCap] = useState('');
+  const [formError, setFormError] = useState('');
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      setFormError('');
+      return;
+    }
 
     if (activeCategory) {
       setName(activeCategory.name || '');
       setIcon(normalizeCategoryIconKey(activeCategory.icon, activeCategory.name));
+      const rawCap = Number(activeCategory.monthly_cap);
+      setMonthlyCap(Number.isFinite(rawCap) && rawCap > 0 ? String(rawCap) : '');
     } else {
       setName('');
       setIcon('home');
+      setMonthlyCap('');
     }
+    setFormError('');
   }, [activeCategory, isOpen]);
 
   useEffect(() => {
@@ -41,11 +52,28 @@ const CategoryForm = ({ isOpen, onClose, onSave, category, initialCategory }) =>
 
   const handleSubmit = (e) => {
     e.preventDefault();
-    if (!name.trim()) return;
+    const trimmedName = name.trim();
+    if (!trimmedName) {
+      setFormError('Category name is required.');
+      return;
+    }
 
+    const rawCap = monthlyCap.trim();
+    let parsedCap = null;
+    if (rawCap !== '') {
+      const numericCap = Number(rawCap);
+      if (!Number.isFinite(numericCap) || numericCap <= 0) {
+        setFormError('Monthly cap must be a positive amount, or leave blank for no cap.');
+        return;
+      }
+      parsedCap = fromCents(toCents(numericCap));
+    }
+
+    setFormError('');
     onSave({
-      name: name.trim(),
+      name: trimmedName,
       icon,
+      monthly_cap: parsedCap,
     });
   };
 
@@ -137,6 +165,39 @@ const CategoryForm = ({ isOpen, onClose, onSave, category, initialCategory }) =>
                   })}
                 </div>
               </div>
+
+              <div className="ww-cat-field">
+                <div className="ww-cat-label-row">
+                  <label htmlFor={capFieldId}>Monthly Cap (₱) — Optional</label>
+                  {monthlyCap && (
+                    <button
+                      type="button"
+                      className="ww-cat-clear-link"
+                      onClick={() => setMonthlyCap('')}
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+                <input
+                  id={capFieldId}
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  value={monthlyCap}
+                  onChange={(e) => setMonthlyCap(e.target.value)}
+                  placeholder="Optional — e.g. 5000"
+                />
+                <p className="ww-cat-hint">
+                  Leave empty to remove cap. Shows progress bars when spending approaches or exceeds this limit.
+                </p>
+              </div>
+
+              {formError && (
+                <p className="ww-cat-error" role="alert">
+                  {formError}
+                </p>
+              )}
 
               <div className="ww-cat-actions">
                 <button type="button" onClick={onClose} className="ww-cat-cancel">

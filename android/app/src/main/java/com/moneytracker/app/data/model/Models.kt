@@ -63,6 +63,7 @@ data class Category(
     val icon: String = "tag",
     @SerialName("sort_order") val sortOrder: Int = 0,
     @SerialName("is_default") val isDefault: Boolean = false,
+    @SerialName("monthly_cap") val monthlyCap: Double? = null,
     @SerialName("created_at") val createdAt: String? = null
 )
 
@@ -109,6 +110,7 @@ data class Expense(
     @SerialName("installment_index") val installmentIndex: Int? = null,
     @SerialName("installment_total") val installmentTotal: Int? = null,
     @SerialName("client_request_id") val clientRequestId: String? = null,
+    @SerialName("receipt_path") val receiptPath: String? = null,
     @SerialName("created_at") val createdAt: String? = null,
     val wallets: WalletSummaryRef? = null,
     val categories: CategorySummaryRef? = null,
@@ -244,13 +246,15 @@ data class CategoryInsert(
     @SerialName("user_id") val userId: String,
     val name: String,
     val icon: String,
-    @SerialName("sort_order") val sortOrder: Int = 0
+    @SerialName("sort_order") val sortOrder: Int = 0,
+    @SerialName("monthly_cap") val monthlyCap: Double? = null
 )
 
 @Serializable
 data class CategoryUpdate(
     val name: String,
-    val icon: String
+    val icon: String,
+    @SerialName("monthly_cap") val monthlyCap: Double? = null
 )
 
 @Serializable
@@ -306,7 +310,8 @@ data class ExpenseInsert(
     @SerialName("installment_group_id") val installmentGroupId: String? = null,
     @SerialName("installment_index") val installmentIndex: Int? = null,
     @SerialName("installment_total") val installmentTotal: Int? = null,
-    @SerialName("client_request_id") val clientRequestId: String? = null
+    @SerialName("client_request_id") val clientRequestId: String? = null,
+    @SerialName("receipt_path") val receiptPath: String? = null
 )
 
 @Serializable
@@ -324,7 +329,15 @@ data class ExpenseUpdate(
     @SerialName("installment_group_id") val installmentGroupId: String? = null,
     @SerialName("installment_index") val installmentIndex: Int? = null,
     @SerialName("installment_total") val installmentTotal: Int? = null,
-    @SerialName("client_request_id") val clientRequestId: String? = null
+    @SerialName("client_request_id") val clientRequestId: String? = null,
+    @SerialName("receipt_path") val receiptPath: String? = null
+)
+
+@Serializable
+data class ExpenseBulkUpdate(
+    @SerialName("category_id") val categoryId: String? = null,
+    @SerialName("expense_class") val expenseClass: String? = null,
+    @SerialName("payment_method_id") val paymentMethodId: String? = null
 )
 
 @Serializable
@@ -957,7 +970,9 @@ data class UpcomingBillReminder(
     val cardId: String? = null,
     val statementKey: String? = null,
     val isDueEstimated: Boolean = false,
-    val debtId: String? = null
+    val debtId: String? = null,
+    val debtDirection: String? = null,
+    val badge: String? = null
 )
 
 data class GlobalSearchFilters(
@@ -1069,8 +1084,10 @@ data class Debt(
     @SerialName("lent_date") val lentDate: String,
     @SerialName("due_date") val dueDate: String? = null,
     val status: String = "open", // "open" | "partial" | "paid"
+    val direction: String = "owed_to_me", // "owed_to_me" | "i_owe"
     @SerialName("default_track_as_income") val defaultTrackAsIncome: Boolean = false,
     @SerialName("default_income_allocation") val defaultIncomeAllocation: String = "exclude",
+    @SerialName("receipt_path") val receiptPath: String? = null,
     @SerialName("settled_at") val settledAt: String? = null,
     @SerialName("created_at") val createdAt: String? = null,
     @SerialName("updated_at") val updatedAt: String? = null
@@ -1089,8 +1106,10 @@ data class DebtInsert(
     @SerialName("lent_date") val lentDate: String,
     @SerialName("due_date") val dueDate: String? = null,
     val status: String = "open",
+    val direction: String = "owed_to_me",
     @SerialName("default_track_as_income") val defaultTrackAsIncome: Boolean = false,
     @SerialName("default_income_allocation") val defaultIncomeAllocation: String = "exclude",
+    @SerialName("receipt_path") val receiptPath: String? = null,
     @SerialName("settled_at") val settledAt: String? = null
 )
 
@@ -1103,8 +1122,10 @@ data class DebtUpdate(
     @SerialName("lent_date") val lentDate: String? = null,
     @SerialName("due_date") val dueDate: String? = null,
     val status: String? = null,
+    val direction: String? = null,
     @SerialName("default_track_as_income") val defaultTrackAsIncome: Boolean? = null,
     @SerialName("default_income_allocation") val defaultIncomeAllocation: String? = null,
+    @SerialName("receipt_path") val receiptPath: String? = null,
     @SerialName("settled_at") val settledAt: String? = null,
     @SerialName("updated_at") val updatedAt: String? = null
 )
@@ -1119,6 +1140,8 @@ data class DebtPayment(
     @SerialName("track_as_income") val trackAsIncome: Boolean = false,
     @SerialName("income_allocation") val incomeAllocation: String? = null,
     @SerialName("income_id") val incomeId: String? = null,
+    @SerialName("track_as_expense") val trackAsExpense: Boolean = false,
+    @SerialName("expense_id") val expenseId: String? = null,
     val note: String? = null,
     @SerialName("created_at") val createdAt: String? = null
 )
@@ -1132,6 +1155,8 @@ data class DebtPaymentInsert(
     @SerialName("track_as_income") val trackAsIncome: Boolean = false,
     @SerialName("income_allocation") val incomeAllocation: String? = null,
     @SerialName("income_id") val incomeId: String? = null,
+    @SerialName("track_as_expense") val trackAsExpense: Boolean = false,
+    @SerialName("expense_id") val expenseId: String? = null,
     val note: String? = null
 )
 
@@ -1212,10 +1237,146 @@ data class BackupValidationResult(
     val counts: Map<String, Int> = emptyMap(),
     val errors: List<String> = emptyList(),
     val warnings: List<String> = emptyList()
-)
+) {
+    val expenseTemplates: Int get() = counts["expense_templates"] ?: 0
+}
 
 enum class AiExportFormat {
     MARKDOWN,
     JSON,
     PRINT_HTML
 }
+
+// --- v2.0.0 (Migration v2.10): Expense Templates, Caps, Net Cash, Month Comparison, Restore & Statement CSV ---
+
+@Serializable
+data class ExpenseTemplate(
+    val id: String,
+    @SerialName("user_id") val userId: String = "",
+    val name: String,
+    val amount: Double,
+    val description: String? = null,
+    @SerialName("category_id") val categoryId: String? = null,
+    @SerialName("payment_method_id") val paymentMethodId: String? = null,
+    @SerialName("expense_class") val expenseClass: String = "non_essential",
+    @SerialName("sort_order") val sortOrder: Int = 0,
+    @SerialName("created_at") val createdAt: String? = null
+)
+
+@Serializable
+data class ExpenseTemplateInsert(
+    @SerialName("user_id") val userId: String,
+    val name: String,
+    val amount: Double,
+    val description: String? = null,
+    @SerialName("category_id") val categoryId: String? = null,
+    @SerialName("payment_method_id") val paymentMethodId: String? = null,
+    @SerialName("expense_class") val expenseClass: String = "non_essential",
+    @SerialName("sort_order") val sortOrder: Int = 0
+)
+
+@Serializable
+data class ExpenseTemplateUpdate(
+    val name: String? = null,
+    val amount: Double? = null,
+    val description: String? = null,
+    @SerialName("category_id") val categoryId: String? = null,
+    @SerialName("payment_method_id") val paymentMethodId: String? = null,
+    @SerialName("expense_class") val expenseClass: String? = null,
+    @SerialName("sort_order") val sortOrder: Int? = null
+)
+
+data class CategoryCapStatus(
+    val categoryId: String,
+    val categoryName: String,
+    val categoryIcon: String,
+    val capAmount: Double,
+    val spentAmount: Double,
+    val remainingAmount: Double,
+    val capCents: Long,
+    val spentCents: Long,
+    val remainingCents: Long,
+    val pct: Int,
+    val isOverBudget: Boolean,
+    val isNearLimit: Boolean
+)
+
+data class NetCashPosition(
+    val cashOnHand: Double,
+    val emergencyFundBalance: Double,
+    val sinkingFundsTotalSaved: Double,
+    val earmarkedTotal: Double,
+    val unpaidCreditCardStatementsTotal: Double,
+    val openOwedToMeTotal: Double,
+    val openIOweTotal: Double,
+    val freeCash: Double,
+    val freeCashWithReceivables: Double,
+    val cashCents: Long,
+    val earmarkedCents: Long,
+    val unpaidCcCents: Long,
+    val owedToMeCents: Long,
+    val iOweCents: Long,
+    val freeCashCents: Long,
+    val freeCashWithReceivablesCents: Long
+)
+
+data class MonthComparisonPill(
+    val kind: String, // "total" | "increase" | "decrease"
+    val label: String,
+    val deltaAmount: Double,
+    val deltaCents: Long,
+    val pctChange: Int? = null,
+    val direction: String, // "up" | "down" | "flat"
+    val shortText: String
+)
+
+data class MonthComparisonResult(
+    val hasPreviousData: Boolean,
+    val pills: List<MonthComparisonPill> = emptyList()
+)
+
+data class BackupRestoreTablePlan(
+    val toInsert: List<kotlinx.serialization.json.JsonObject> = emptyList(),
+    val skippedCount: Int = 0
+)
+
+data class BackupRestorePlan(
+    val isValid: Boolean = true,
+    val mode: String = "merge",
+    val deleteOrder: List<String> = emptyList(),
+    val insertOrder: List<String> = emptyList(),
+    val tables: Map<String, BackupRestoreTablePlan> = emptyMap(),
+    val totalToInsert: Int = 0,
+    val totalSkipped: Int = 0,
+    val errors: List<String> = emptyList()
+)
+
+data class BackupRestoreResult(
+    val ok: Boolean,
+    val insertedCounts: Map<String, Int> = emptyMap(),
+    val skippedCounts: Map<String, Int> = emptyMap(),
+    val errors: List<String> = emptyList()
+)
+
+data class ParsedStatementRow(
+    val rowIndex: Int,
+    val date: String,
+    val description: String,
+    val amount: Double,
+    val amountCents: Long,
+    val type: String = "expense", // "expense" | "income"
+    val categoryName: String? = null,
+    val paymentMethodLabel: String? = null,
+    val raw: Map<String, String> = emptyMap(),
+    val error: String? = null,
+    val isDuplicate: Boolean = false,
+    val matchedId: String? = null,
+    val selected: Boolean = false
+)
+
+data class StatementCsvParseResult(
+    val headers: List<String> = emptyList(),
+    val columnMap: Map<String, Int> = emptyMap(),
+    val rows: List<ParsedStatementRow> = emptyList(),
+    val errors: List<String> = emptyList()
+)

@@ -20,6 +20,7 @@ import { useRecurring } from '../hooks/useRecurring';
 import { useWallets } from '../hooks/useWallets';
 import { useBudgetPlan } from '../hooks/useBudgetPlan';
 import { useFeedback } from '../context/FeedbackContext';
+import { useActivePeriod } from '../context/ActivePeriodContext';
 import { formatCurrency, formatDate } from '../utils/format';
 import { computeBudgetPlan, resolveIncomeAllocation, todayLocalYmd } from '../utils/budgetMath';
 import {
@@ -47,36 +48,18 @@ function compareCreatedAt(aVal, bVal, descending = true) {
 }
 
 const Income = () => {
-  const currentDate = new Date();
-  const initialPeriod = clampToLedgerStart(
-    currentDate.getMonth(),
-    currentDate.getFullYear(),
-  );
+  const {
+    selectedMonth,
+    selectedYear,
+    setPeriod,
+    resetToToday,
+    isCurrentMonth,
+  } = useActivePeriod();
   const [searchParams, setSearchParams] = useSearchParams();
   const urlQuery = searchParams.get('q') || '';
   const urlMonthParam = searchParams.get('month');
   const urlYearParam = searchParams.get('year');
 
-  const [selectedMonth, setSelectedMonth] = useState(() => {
-    if (urlMonthParam !== null && urlYearParam !== null) {
-      const m = Number(urlMonthParam);
-      const y = Number(urlYearParam);
-      if (Number.isInteger(m) && m >= 0 && m <= 11 && Number.isInteger(y)) {
-        return clampToLedgerStart(m, y).month;
-      }
-    }
-    return initialPeriod.month;
-  });
-  const [selectedYear, setSelectedYear] = useState(() => {
-    if (urlMonthParam !== null && urlYearParam !== null) {
-      const m = Number(urlMonthParam);
-      const y = Number(urlYearParam);
-      if (Number.isInteger(m) && m >= 0 && m <= 11 && Number.isInteger(y)) {
-        return clampToLedgerStart(m, y).year;
-      }
-    }
-    return initialPeriod.year;
-  });
   const [searchQuery, setSearchQuery] = useState(urlQuery);
   const [sortOrder, setSortOrder] = useState('date_desc');
   const [isFormOpen, setIsFormOpen] = useState(false);
@@ -172,11 +155,10 @@ const Income = () => {
       const y = Number(urlYearParam);
       if (Number.isInteger(m) && m >= 0 && m <= 11 && Number.isInteger(y)) {
         const clamped = clampToLedgerStart(m, y);
-        setSelectedMonth(clamped.month);
-        setSelectedYear(clamped.year);
+        setPeriod(clamped.month, clamped.year);
       }
     }
-  }, [urlMonthParam, urlYearParam]);
+  }, [urlMonthParam, urlYearParam, setPeriod]);
 
   const handleEdit = (inc) => {
     setEditingIncome(inc);
@@ -346,10 +328,19 @@ const Income = () => {
             minMonth={LEDGER_START_MONTH}
             minYear={LEDGER_START_YEAR}
             onChange={(m, y) => {
-              setSelectedMonth(m);
-              setSelectedYear(y);
+              setPeriod(m, y);
             }}
           />
+          {!isCurrentMonth && (
+            <button
+              type="button"
+              className="inc-secondary-btn"
+              onClick={resetToToday}
+              title="Jump to current month"
+            >
+              Today
+            </button>
+          )}
           <button
             type="button"
             className="inc-add-btn"

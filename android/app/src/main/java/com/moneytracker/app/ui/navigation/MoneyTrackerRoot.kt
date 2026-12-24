@@ -13,18 +13,25 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.Handshake
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Repeat
@@ -32,11 +39,14 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.TrendingUp
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -54,6 +64,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -73,6 +84,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -80,6 +92,8 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.moneytracker.app.data.model.UpcomingBillReminder
+import com.moneytracker.app.domain.FinanceMath
 import com.moneytracker.app.ui.components.GlobalSearchSheet
 import com.moneytracker.app.ui.components.MoneyTrackerLogoMark
 import com.moneytracker.app.ui.screens.calendar.CalendarScreen
@@ -90,6 +104,7 @@ import com.moneytracker.app.ui.screens.income.IncomeScreen
 import com.moneytracker.app.ui.screens.login.LoginScreen
 import com.moneytracker.app.ui.screens.recurring.RecurringScreen
 import com.moneytracker.app.ui.screens.settings.SettingsScreen
+import com.moneytracker.app.ui.theme.MonoStyle
 import com.moneytracker.app.ui.theme.ObsidianColors
 import com.moneytracker.app.viewmodel.AppContainer
 import com.moneytracker.app.viewmodel.AuthViewModel
@@ -100,6 +115,7 @@ import com.moneytracker.app.viewmodel.ExpensesViewModel
 import com.moneytracker.app.viewmodel.IncomeViewModel
 import com.moneytracker.app.viewmodel.RecurringViewModel
 import com.moneytracker.app.viewmodel.SettingsViewModel
+import java.time.LocalDate
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -179,6 +195,8 @@ private fun AuthenticatedShell(
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     var showGlobalSearchSheet by remember { mutableStateOf(false) }
+    var showAlertsSheet by remember { mutableStateOf(false) }
+    var dismissedAlertIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     val showSnackbar: (String, String?, (() -> Unit)?) -> Unit = remember(snackbarHostState, coroutineScope) {
         { message, actionLabel, onAction ->
@@ -213,6 +231,25 @@ private fun AuthenticatedShell(
     val dashboardState by dashboardViewModel.uiState.collectAsStateWithLifecycle()
     val expensesState by expensesViewModel.uiState.collectAsStateWithLifecycle()
     val requestedRoute by pendingNavRoute.collectAsStateWithLifecycle()
+
+    val todayStr = remember { LocalDate.now().format(FinanceMath.ISO_DATE) }
+    val tomorrowStr = remember { LocalDate.now().plusDays(1).format(FinanceMath.ISO_DATE) }
+    val activeReminders = remember(dashboardState.upcomingReminders, dismissedAlertIds, todayStr) {
+        dashboardState.upcomingReminders.filter { r ->
+            r.id !in dismissedAlertIds && !container.billReminderStore.isSnoozedOnDate(r.id, todayStr)
+        }
+    }
+    val unreadAlertCount = activeReminders.size
+    val debtBadgeCount = if (dashboardState.overdueDebtCount > 0) {
+        dashboardState.overdueDebtCount
+    } else {
+        dashboardState.openDebtCount
+    }
+    val debtBadgeColor = if (dashboardState.overdueDebtCount > 0) {
+        ObsidianColors.Danger
+    } else {
+        ObsidianColors.Warning
+    }
 
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route ?: Routes.DASHBOARD
@@ -328,10 +365,26 @@ private fun AuthenticatedShell(
                         selected = isDebtsRoute,
                         onClick = { navigateToDebts() },
                         icon = {
-                            Icon(
-                                imageVector = Icons.Rounded.Handshake,
-                                contentDescription = "Debts"
-                            )
+                            BadgedBox(
+                                badge = {
+                                    if (debtBadgeCount > 0) {
+                                        Badge(
+                                            containerColor = debtBadgeColor,
+                                            contentColor = Color.White
+                                        ) {
+                                            Text(
+                                                text = if (debtBadgeCount > 99) "99+" else debtBadgeCount.toString(),
+                                                style = MonoStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                            )
+                                        }
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Handshake,
+                                    contentDescription = "Debts"
+                                )
+                            }
                         },
                         label = {
                             Text(
@@ -434,6 +487,44 @@ private fun AuthenticatedShell(
                             if (!isSubRoute) {
                                 val actionBtnSize = if (useNavRail) 48.dp else 42.dp
                                 IconButton(
+                                    onClick = { showAlertsSheet = true },
+                                    modifier = Modifier.size(actionBtnSize)
+                                ) {
+                                    BadgedBox(
+                                        badge = {
+                                            if (unreadAlertCount > 0) {
+                                                Badge(
+                                                    containerColor = if (activeReminders.any { it.isOverdue }) {
+                                                        ObsidianColors.Danger
+                                                    } else {
+                                                        ObsidianColors.Warning
+                                                    },
+                                                    contentColor = Color.White
+                                                ) {
+                                                    Text(
+                                                        text = if (unreadAlertCount > 99) "99+" else unreadAlertCount.toString(),
+                                                        style = MonoStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = if (unreadAlertCount > 0) {
+                                                Icons.Rounded.Notifications
+                                            } else {
+                                                Icons.Rounded.NotificationsNone
+                                            },
+                                            contentDescription = "Upcoming bill alerts",
+                                            tint = if (unreadAlertCount > 0) {
+                                                ObsidianColors.TextPrimary
+                                            } else {
+                                                ObsidianColors.TextSecondary
+                                            }
+                                        )
+                                    }
+                                }
+                                IconButton(
                                     onClick = { showGlobalSearchSheet = true },
                                     modifier = Modifier.size(actionBtnSize)
                                 ) {
@@ -458,11 +549,27 @@ private fun AuthenticatedShell(
                                         onClick = { navigateToDebts() },
                                         modifier = Modifier.size(actionBtnSize)
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Handshake,
-                                            contentDescription = "Debts",
-                                            tint = ObsidianColors.Warning
-                                        )
+                                        BadgedBox(
+                                            badge = {
+                                                if (debtBadgeCount > 0) {
+                                                    Badge(
+                                                        containerColor = debtBadgeColor,
+                                                        contentColor = Color.White
+                                                    ) {
+                                                        Text(
+                                                            text = if (debtBadgeCount > 99) "99+" else debtBadgeCount.toString(),
+                                                            style = MonoStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Handshake,
+                                                contentDescription = "Debts",
+                                                tint = ObsidianColors.Warning
+                                            )
+                                        }
                                     }
                                     IconButton(
                                         onClick = { navigateToSettings() },
@@ -624,6 +731,31 @@ private fun AuthenticatedShell(
         }
     }
 
+    if (showAlertsSheet) {
+        UpcomingAlertsSheet(
+            reminders = activeReminders,
+            onDismissReminder = { reminderId ->
+                container.billReminderStore.snoozeReminderUntil(reminderId, tomorrowStr)
+                dismissedAlertIds = dismissedAlertIds + reminderId
+            },
+            onDismissAll = {
+                activeReminders.forEach { r ->
+                    container.billReminderStore.snoozeReminderUntil(r.id, tomorrowStr)
+                }
+                dismissedAlertIds = dismissedAlertIds + activeReminders.map { it.id }
+            },
+            onNavigate = { reminder ->
+                showAlertsSheet = false
+                when (reminder.kind) {
+                    "debt_due" -> navigateToDebts()
+                    "credit_card_due" -> navigateToTab(Routes.DASHBOARD)
+                    else -> navigateToTab(Routes.RECURRING)
+                }
+            },
+            onDismiss = { showAlertsSheet = false }
+        )
+    }
+
     if (showGlobalSearchSheet) {
         GlobalSearchSheet(
             categories = expensesState.categories.ifEmpty { dashboardState.categories },
@@ -633,6 +765,194 @@ private fun AuthenticatedShell(
             onSnackbar = showSimpleSnackbar,
             onDismiss = { showGlobalSearchSheet = false }
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun UpcomingAlertsSheet(
+    reminders: List<UpcomingBillReminder>,
+    onDismissReminder: (String) -> Unit,
+    onDismissAll: () -> Unit,
+    onNavigate: (UpcomingBillReminder) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = ObsidianColors.JadeSurface,
+        contentColor = ObsidianColors.TextPrimary
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Upcoming Alerts",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = ObsidianColors.TextPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                if (reminders.isNotEmpty()) {
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(role = Role.Button, onClick = onDismissAll),
+                        shape = RoundedCornerShape(999.dp),
+                        color = ObsidianColors.JadeElevated,
+                        border = BorderStroke(1.dp, ObsidianColors.HairlineHover)
+                    ) {
+                        Text(
+                            text = "Dismiss all",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = ObsidianColors.TextSecondary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
+
+            if (reminders.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 28.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "All caught up for today",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = ObsidianColors.TextMuted
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 400.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(reminders, key = { it.id }) { reminder ->
+                        val icon = when (reminder.kind) {
+                            "credit_card_due" -> Icons.Rounded.CreditCard
+                            "debt_due" -> Icons.Rounded.Handshake
+                            else -> Icons.Rounded.Repeat
+                        }
+                        val accent = when {
+                            reminder.isOverdue -> ObsidianColors.Danger
+                            reminder.kind == "debt_due" && reminder.debtDirection == FinanceMath.DEBT_DIRECTION_OWED_TO_ME ->
+                                ObsidianColors.EmeraldPrimary
+                            reminder.kind == "debt_due" -> ObsidianColors.Warning
+                            reminder.kind == "credit_card_due" -> ObsidianColors.ElectricViolet
+                            else -> ObsidianColors.Warning
+                        }
+                        val dueLabel = when {
+                            reminder.isOverdue -> "Overdue"
+                            reminder.daysUntilDue == 0 -> "Due today"
+                            reminder.daysUntilDue == 1 -> "Due tomorrow"
+                            else -> "Due in ${reminder.daysUntilDue}d"
+                        }
+                        val kindBadge = reminder.badge ?: when (reminder.kind) {
+                            "credit_card_due" -> "Card"
+                            "variable_bill" -> "Variable Bill"
+                            "flexible_expense" -> "Flexible"
+                            "debt_due" -> if (reminder.debtDirection == FinanceMath.DEBT_DIRECTION_I_OWE) {
+                                "You owe"
+                            } else {
+                                "Owed to you"
+                            }
+                            else -> "Bill"
+                        }
+
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(role = Role.Button) { onNavigate(reminder) },
+                            shape = RoundedCornerShape(14.dp),
+                            color = ObsidianColors.JadeElevated,
+                            border = BorderStroke(
+                                1.dp,
+                                if (reminder.isOverdue) accent.copy(alpha = 0.45f) else ObsidianColors.Hairline
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(accent.copy(alpha = 0.14f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = null,
+                                        tint = accent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = reminder.title,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = ObsidianColors.TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "$kindBadge · $dueLabel",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (reminder.isOverdue) ObsidianColors.Danger else ObsidianColors.TextSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = FinanceMath.formatPhpCurrency(reminder.amount),
+                                            style = MonoStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                                            color = accent,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { onDismissReminder(reminder.id) },
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Dismiss for today",
+                                        tint = ObsidianColors.TextMuted,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

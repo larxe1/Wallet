@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,11 +28,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Category
+import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.ManageSearch
 import androidx.compose.material.icons.rounded.Receipt
@@ -40,6 +46,9 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.ShoppingBag
 import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material.icons.rounded.Today
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
@@ -83,6 +92,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.moneytracker.app.data.model.Category
 import com.moneytracker.app.data.model.Expense
+import com.moneytracker.app.data.model.ExpenseTemplate
 import com.moneytracker.app.data.model.PaymentMethod
 import com.moneytracker.app.data.model.TransactionSortOrder
 import com.moneytracker.app.domain.FinanceMath
@@ -99,6 +109,7 @@ import com.moneytracker.app.ui.components.ObsidianSurfaceCard
 import com.moneytracker.app.ui.theme.MonoStyle
 import com.moneytracker.app.ui.theme.ObsidianColors
 import com.moneytracker.app.viewmodel.ExpensesViewModel
+import java.time.LocalDate
 
 private fun TransactionSortOrder.displayLabel(): String = when (this) {
     TransactionSortOrder.DATE_DESC -> "Newest"
@@ -135,14 +146,31 @@ fun ExpensesScreen(
     var showInstallmentsSheet by remember { mutableStateOf(false) }
     var showGlobalSearchSheet by remember { mutableStateOf(false) }
 
+    var selectMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showBulkCategorySheet by remember { mutableStateOf(false) }
+    var showBulkPaymentSheet by remember { mutableStateOf(false) }
+    var showBulkClassDialog by remember { mutableStateOf(false) }
+    var showBulkDeleteConfirm by remember { mutableStateOf(false) }
+
+    // Android Invariant #4: suppress plain delete messages so Undo snackbar is never dismissed
     LaunchedEffect(uiState.message, uiState.error) {
         val msg = uiState.error ?: uiState.message
         if (msg != null) {
-            if (!(uiState.error == null && msg == "Expense deleted")) {
+            val isSuppressedDelete = uiState.error == null &&
+                (msg == "Expense deleted" || msg.startsWith("Deleted "))
+            if (!isSuppressedDelete) {
                 onSnackbar(msg)
             }
             viewModel.clearMessage()
         }
+    }
+
+    val visibleIds = remember(uiState.filteredExpenses) {
+        uiState.filteredExpenses.map { it.id }.toSet()
+    }
+    val activeSelectedIds = remember(selectedIds, visibleIds) {
+        selectedIds.intersect(visibleIds)
     }
 
     val categoryMap = remember(uiState.categories) { uiState.categories.associateBy { it.id } }
@@ -163,21 +191,125 @@ fun ExpensesScreen(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 88.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Month Selector
+                // Month Selector + Today reset pill
                 item(key = "header") {
-                    MonthSelectorPill(
-                        month = uiState.selectedMonth,
-                        year = uiState.selectedYear,
-                        onChange = { month, year -> viewModel.setMonthYear(year, month) },
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        MonthSelectorPill(
+                            month = uiState.selectedMonth,
+                            year = uiState.selectedYear,
+                            onChange = { month, year -> viewModel.setMonthYear(year, month) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (!uiState.isCurrentMonth) {
+                            FilterChip(
+                                selected = true,
+                                onClick = { viewModel.resetToToday() },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Today,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                label = { Text("Today", maxLines = 1) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = ObsidianColors.EmeraldPrimary.copy(alpha = 0.18f),
+                                    selectedLabelColor = ObsidianColors.EmeraldBright,
+                                    selectedLeadingIconColor = ObsidianColors.EmeraldBright
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = true,
+                                    borderColor = ObsidianColors.EmeraldPrimary
+                                ),
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            )
+                        }
+                    }
                 }
 
-                // Installments Tracker + All-Time Search Action Row
+                // TS-1: 1-Tap Quick Expense Templates
+                if (uiState.templates.isNotEmpty() && !selectMode) {
+                    item(key = "templates_row") {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            item(key = "tpl_label") {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Bolt,
+                                        contentDescription = null,
+                                        tint = ObsidianColors.EmeraldPrimary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Quick:",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = ObsidianColors.TextSecondary
+                                    )
+                                }
+                            }
+                            items(uiState.templates, key = { "tpl-${it.id}" }) { tpl ->
+                                TemplateQuickChip(
+                                    template = tpl,
+                                    onQuickLog = {
+                                        val walletId = FinanceMath.primaryWallet(uiState.wallets)?.id
+                                        if (walletId.isNullOrBlank()) {
+                                            onSnackbar("Wallet not loaded yet. Please try again.")
+                                        } else {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            viewModel.addExpense(
+                                                walletId = walletId,
+                                                categoryId = tpl.categoryId,
+                                                paymentMethodId = tpl.paymentMethodId,
+                                                amount = tpl.amount,
+                                                description = tpl.description?.takeIf { it.isNotBlank() } ?: tpl.name,
+                                                expenseDate = LocalDate.now().format(FinanceMath.ISO_DATE),
+                                                installmentMonths = 1,
+                                                expenseClass = tpl.expenseClass,
+                                                variableBillId = null,
+                                                useEmergencyFund = false,
+                                                sinkingFundId = null
+                                            ) { ok ->
+                                                if (ok) onSnackbar("Logged \"${tpl.name}\"")
+                                            }
+                                        }
+                                    },
+                                    onPrefill = {
+                                        val walletId = FinanceMath.primaryWallet(uiState.wallets)?.id.orEmpty()
+                                        editingExpense = Expense(
+                                            id = "tpl-prefill-${tpl.id}",
+                                            walletId = walletId,
+                                            categoryId = tpl.categoryId,
+                                            paymentMethodId = tpl.paymentMethodId,
+                                            amount = tpl.amount,
+                                            description = tpl.description?.takeIf { it.isNotBlank() } ?: tpl.name,
+                                            expenseDate = LocalDate.now().format(FinanceMath.ISO_DATE),
+                                            expenseClass = tpl.expenseClass
+                                        )
+                                        isDuplicating = true
+                                        isFormOpen = true
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Installments Tracker + All-Time Search + Select Mode Action Row
                 item(key = "tools_row") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         val activePlans = uiState.installmentPlans.activeCount
                         OutlinedButton(
@@ -191,7 +323,7 @@ fun ExpensesScreen(
                                 containerColor = if (activePlans > 0) ObsidianColors.ElectricViolet.copy(alpha = 0.12f) else ObsidianColors.JadeSurface,
                                 contentColor = ObsidianColors.TextPrimary
                             ),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .defaultMinSize(minHeight = 48.dp)
@@ -200,11 +332,11 @@ fun ExpensesScreen(
                                 imageVector = Icons.Rounded.Layers,
                                 contentDescription = null,
                                 tint = ObsidianColors.ElectricViolet,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(16.dp)
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = if (activePlans > 0) "Installments ($activePlans)" else "Installments",
+                                text = if (activePlans > 0) "Plans ($activePlans)" else "Plans",
                                 style = MaterialTheme.typography.labelLarge,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -219,7 +351,7 @@ fun ExpensesScreen(
                                 containerColor = ObsidianColors.JadeSurface,
                                 contentColor = ObsidianColors.EmeraldBright
                             ),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .defaultMinSize(minHeight = 48.dp)
@@ -228,15 +360,101 @@ fun ExpensesScreen(
                                 imageVector = Icons.Rounded.ManageSearch,
                                 contentDescription = null,
                                 tint = ObsidianColors.EmeraldPrimary,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(16.dp)
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = "All-Time Search",
+                                text = "Search",
                                 style = MaterialTheme.typography.labelLarge,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                selectMode = !selectMode
+                                if (!selectMode) selectedIds = emptySet()
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (selectMode) ObsidianColors.EmeraldPrimary else ObsidianColors.Hairline
+                            ),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = if (selectMode) {
+                                    ObsidianColors.EmeraldPrimary.copy(alpha = 0.16f)
+                                } else {
+                                    ObsidianColors.JadeSurface
+                                },
+                                contentColor = if (selectMode) ObsidianColors.EmeraldBright else ObsidianColors.TextPrimary
+                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(0.9f)
+                                .defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckBox,
+                                contentDescription = null,
+                                tint = if (selectMode) ObsidianColors.EmeraldBright else ObsidianColors.TextSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = if (selectMode) "Done" else "Select",
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
+                if (selectMode && uiState.filteredExpenses.isNotEmpty()) {
+                    item(key = "select_all_bar") {
+                        val allSelected = visibleIds.isNotEmpty() && activeSelectedIds.size == visibleIds.size
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = ObsidianColors.JadeElevated,
+                            border = BorderStroke(1.dp, ObsidianColors.EmeraldPrimary.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.clickable {
+                                        selectedIds = if (allSelected) emptySet() else visibleIds
+                                    }
+                                ) {
+                                    Checkbox(
+                                        checked = allSelected,
+                                        onCheckedChange = {
+                                            selectedIds = if (allSelected) emptySet() else visibleIds
+                                        },
+                                        colors = CheckboxDefaults.colors(
+                                            checkedColor = ObsidianColors.EmeraldPrimary,
+                                            checkmarkColor = ObsidianColors.TextOnAccent,
+                                            uncheckedColor = ObsidianColors.TextSecondary
+                                        )
+                                    )
+                                    Text(
+                                        text = if (allSelected) "Deselect All" else "Select All (${visibleIds.size})",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = ObsidianColors.TextPrimary
+                                    )
+                                }
+                                Text(
+                                    text = "${activeSelectedIds.size} selected",
+                                    style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                                    color = ObsidianColors.EmeraldBright
+                                )
+                            }
                         }
                     }
                 }
@@ -594,85 +812,116 @@ fun ExpensesScreen(
                         val category = categoryMap[expense.categoryId]
                         val method = paymentMethodMap[expense.paymentMethodId]
                         val sfName = expense.sinkingFundId?.let { sinkingFundMap[it]?.name }
+                        val isSelected = activeSelectedIds.contains(expense.id)
 
-                        val dismissState = rememberSwipeToDismissBoxState(
-                            confirmValueChange = { value ->
-                                when (value) {
-                                    SwipeToDismissBoxValue.StartToEnd -> {
-                                        editingExpense = expense
-                                        isDuplicating = false
-                                        isFormOpen = true
-                                        false
-                                    }
-                                    SwipeToDismissBoxValue.EndToStart -> {
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        viewModel.deleteExpense(expense.id)
-                                        val catName = category?.name ?: expense.categories?.name
-                                        val label = expense.description?.takeIf { it.isNotBlank() } ?: catName ?: "expense"
-                                        onUndoSnackbar("Deleted \"$label\"", "Undo") {
-                                            viewModel.restoreExpense(expense)
-                                        }
-                                        true
-                                    }
-                                    else -> false
-                                }
-                            }
-                        )
-
-                        SwipeToDismissBox(
-                            state = dismissState,
-                            backgroundContent = {
-                                val direction = dismissState.dismissDirection
-                                val bgColor = when (direction) {
-                                    SwipeToDismissBoxValue.StartToEnd -> ObsidianColors.EmeraldPrimary.copy(alpha = 0.2f)
-                                    SwipeToDismissBoxValue.EndToStart -> ObsidianColors.Danger.copy(alpha = 0.2f)
-                                    else -> ObsidianColors.ObsidianCanvas
-                                }
-                                val align = when (direction) {
-                                    SwipeToDismissBoxValue.StartToEnd -> Alignment.CenterStart
-                                    else -> Alignment.CenterEnd
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(bgColor)
-                                        .padding(horizontal = 20.dp),
-                                    contentAlignment = align
-                                ) {
-                                    if (direction == SwipeToDismissBoxValue.StartToEnd) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Edit,
-                                            contentDescription = "Edit",
-                                            tint = ObsidianColors.EmeraldBright
-                                        )
-                                    } else if (direction == SwipeToDismissBoxValue.EndToStart) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.DeleteOutline,
-                                            contentDescription = "Delete",
-                                            tint = ObsidianColors.Danger
-                                        )
-                                    }
-                                }
-                            }
-                        ) {
+                        if (selectMode) {
                             ExpenseLedgerCard(
                                 expense = expense,
                                 category = category,
                                 paymentMethod = method,
                                 sinkingFundName = sfName,
-                                onDuplicate = {
-                                    editingExpense = expense
-                                    isDuplicating = true
-                                    isFormOpen = true
+                                selectMode = true,
+                                isSelected = isSelected,
+                                onToggleSelect = {
+                                    selectedIds = if (isSelected) {
+                                        selectedIds - expense.id
+                                    } else {
+                                        selectedIds + expense.id
+                                    }
                                 },
-                                onEdit = {
-                                    editingExpense = expense
-                                    isDuplicating = false
-                                    isFormOpen = true
-                                },
-                                onDelete = { pendingDeleteExpense = expense }
+                                onLongPressSelect = {},
+                                onDuplicate = {},
+                                onEdit = {},
+                                onDelete = {}
                             )
+                        } else {
+                            val dismissState = rememberSwipeToDismissBoxState(
+                                confirmValueChange = { value ->
+                                    when (value) {
+                                        SwipeToDismissBoxValue.StartToEnd -> {
+                                            editingExpense = expense
+                                            isDuplicating = false
+                                            isFormOpen = true
+                                            false
+                                        }
+                                        SwipeToDismissBoxValue.EndToStart -> {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            viewModel.deleteExpense(expense.id)
+                                            val catName = category?.name ?: expense.categories?.name
+                                            val label = expense.description?.takeIf { it.isNotBlank() } ?: catName ?: "expense"
+                                            onUndoSnackbar("Deleted \"$label\"", "Undo") {
+                                                viewModel.restoreExpense(expense)
+                                            }
+                                            true
+                                        }
+                                        else -> false
+                                    }
+                                }
+                            )
+
+                            SwipeToDismissBox(
+                                state = dismissState,
+                                backgroundContent = {
+                                    val direction = dismissState.dismissDirection
+                                    val bgColor = when (direction) {
+                                        SwipeToDismissBoxValue.StartToEnd -> ObsidianColors.EmeraldPrimary.copy(alpha = 0.2f)
+                                        SwipeToDismissBoxValue.EndToStart -> ObsidianColors.Danger.copy(alpha = 0.2f)
+                                        else -> ObsidianColors.ObsidianCanvas
+                                    }
+                                    val align = when (direction) {
+                                        SwipeToDismissBoxValue.StartToEnd -> Alignment.CenterStart
+                                        else -> Alignment.CenterEnd
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(bgColor)
+                                            .padding(horizontal = 20.dp),
+                                        contentAlignment = align
+                                    ) {
+                                        if (direction == SwipeToDismissBoxValue.StartToEnd) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Edit,
+                                                contentDescription = "Edit",
+                                                tint = ObsidianColors.EmeraldBright
+                                            )
+                                        } else if (direction == SwipeToDismissBoxValue.EndToStart) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.DeleteOutline,
+                                                contentDescription = "Delete",
+                                                tint = ObsidianColors.Danger
+                                            )
+                                        }
+                                    }
+                                }
+                            ) {
+                                ExpenseLedgerCard(
+                                    expense = expense,
+                                    category = category,
+                                    paymentMethod = method,
+                                    sinkingFundName = sfName,
+                                    selectMode = false,
+                                    isSelected = false,
+                                    onToggleSelect = {},
+                                    onLongPressSelect = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        selectMode = true
+                                        selectedIds = selectedIds + expense.id
+                                    },
+                                    onDuplicate = {
+                                        editingExpense = expense
+                                        isDuplicating = true
+                                        isFormOpen = true
+                                    },
+                                    onEdit = {
+                                        editingExpense = expense
+                                        isDuplicating = false
+                                        isFormOpen = true
+                                    },
+                                    onDelete = { pendingDeleteExpense = expense }
+                                )
+                            }
                         }
                     }
                 }
@@ -710,24 +959,203 @@ fun ExpensesScreen(
         }
     }
 
-        FloatingActionButton(
-            onClick = {
-                editingExpense = null
-                isDuplicating = false
-                isFormOpen = true
-            },
-            containerColor = ObsidianColors.EmeraldPrimary,
-            contentColor = ObsidianColors.TextOnAccent,
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 16.dp, bottom = 16.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Add,
-                contentDescription = "Add expense"
-            )
+        if (selectMode) {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = ObsidianColors.JadeElevated,
+                border = BorderStroke(1.dp, ObsidianColors.EmeraldPrimary.copy(alpha = 0.5f)),
+                shadowElevation = 8.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 12.dp)
+            ) {
+                val hasSelection = activeSelectedIds.isNotEmpty()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    BulkActionChip(
+                        icon = Icons.Rounded.Category,
+                        label = "Category",
+                        enabled = hasSelection,
+                        onClick = { showBulkCategorySheet = true },
+                        modifier = Modifier.weight(1f)
+                    )
+                    BulkActionChip(
+                        icon = Icons.Rounded.Tune,
+                        label = "Class",
+                        enabled = hasSelection,
+                        onClick = { showBulkClassDialog = true },
+                        modifier = Modifier.weight(0.9f)
+                    )
+                    BulkActionChip(
+                        icon = Icons.Rounded.CreditCard,
+                        label = "Method",
+                        enabled = hasSelection,
+                        onClick = { showBulkPaymentSheet = true },
+                        modifier = Modifier.weight(0.95f)
+                    )
+                    BulkActionChip(
+                        icon = Icons.Rounded.DeleteOutline,
+                        label = "Delete",
+                        enabled = hasSelection,
+                        tint = ObsidianColors.Danger,
+                        onClick = { showBulkDeleteConfirm = true },
+                        modifier = Modifier.weight(0.9f)
+                    )
+                }
+            }
+        } else {
+            FloatingActionButton(
+                onClick = {
+                    editingExpense = null
+                    isDuplicating = false
+                    isFormOpen = true
+                },
+                containerColor = ObsidianColors.EmeraldPrimary,
+                contentColor = ObsidianColors.TextOnAccent,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 16.dp, bottom = 16.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = "Add expense"
+                )
+            }
         }
+    }
+
+    if (showBulkCategorySheet) {
+        SingleSelectActionSheet(
+            title = "Set Category (${activeSelectedIds.size})",
+            items = uiState.categories.map { c ->
+                FilterOption(id = c.id, label = c.name, tag = null, categoryName = c.name, categoryIcon = c.icon)
+            },
+            onSelect = { catId ->
+                val ids = activeSelectedIds.toList()
+                showBulkCategorySheet = false
+                viewModel.bulkUpdateExpenses(ids = ids, categoryId = catId) { ok ->
+                    if (ok) {
+                        selectMode = false
+                        selectedIds = emptySet()
+                    }
+                }
+            },
+            onDismiss = { showBulkCategorySheet = false }
+        )
+    }
+
+    if (showBulkPaymentSheet) {
+        SingleSelectActionSheet(
+            title = "Set Payment Method (${activeSelectedIds.size})",
+            items = uiState.paymentMethods.map { pm ->
+                FilterOption(id = pm.id, label = pm.label, tag = pm.type.uppercase())
+            },
+            onSelect = { pmId ->
+                val ids = activeSelectedIds.toList()
+                showBulkPaymentSheet = false
+                viewModel.bulkUpdateExpenses(ids = ids, paymentMethodId = pmId) { ok ->
+                    if (ok) {
+                        selectMode = false
+                        selectedIds = emptySet()
+                    }
+                }
+            },
+            onDismiss = { showBulkPaymentSheet = false }
+        )
+    }
+
+    if (showBulkClassDialog) {
+        AlertDialog(
+            onDismissRequest = { showBulkClassDialog = false },
+            containerColor = ObsidianColors.JadeElevated,
+            title = {
+                Text("Set Expense Class (${activeSelectedIds.size})", color = ObsidianColors.TextPrimary, fontWeight = FontWeight.SemiBold)
+            },
+            text = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            val ids = activeSelectedIds.toList()
+                            showBulkClassDialog = false
+                            viewModel.bulkUpdateExpenses(ids = ids, expenseClass = FinanceMath.EXPENSE_CLASS_ESSENTIAL) { ok ->
+                                if (ok) {
+                                    selectMode = false
+                                    selectedIds = emptySet()
+                                }
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, ObsidianColors.EmeraldPrimary),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = ObsidianColors.EmeraldPrimary.copy(alpha = 0.14f),
+                            contentColor = ObsidianColors.EmeraldBright
+                        ),
+                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                    ) {
+                        Text("Essential", fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val ids = activeSelectedIds.toList()
+                            showBulkClassDialog = false
+                            viewModel.bulkUpdateExpenses(ids = ids, expenseClass = FinanceMath.EXPENSE_CLASS_NON_ESSENTIAL) { ok ->
+                                if (ok) {
+                                    selectMode = false
+                                    selectedIds = emptySet()
+                                }
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, ObsidianColors.Warning),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = ObsidianColors.Warning.copy(alpha = 0.14f),
+                            contentColor = ObsidianColors.Warning
+                        ),
+                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                    ) {
+                        Text("Wants", fontWeight = FontWeight.Bold)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showBulkClassDialog = false }) {
+                    Text("Cancel", color = ObsidianColors.TextSecondary)
+                }
+            }
+        )
+    }
+
+    if (showBulkDeleteConfirm) {
+        ConfirmDeleteDialog(
+            title = "Delete ${activeSelectedIds.size} Expenses",
+            message = "Delete ${activeSelectedIds.size} selected expense(s)? You can undo right after.",
+            onConfirm = {
+                val ids = activeSelectedIds.toList()
+                showBulkDeleteConfirm = false
+                selectMode = false
+                selectedIds = emptySet()
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                viewModel.bulkDeleteExpenses(ids) { deletedRows ->
+                    if (deletedRows.isNotEmpty()) {
+                        onUndoSnackbar("Deleted ${deletedRows.size} expense(s)", "Undo") {
+                            viewModel.restoreExpenses(deletedRows)
+                        }
+                    }
+                }
+            },
+            onDismiss = { showBulkDeleteConfirm = false }
+        )
     }
 
     if (showCategoryFilterSheet) {
@@ -796,6 +1224,19 @@ fun ExpensesScreen(
             keywordStats = uiState.keywordStats,
             usageSummaries = uiState.usageSummaries,
             autoSortCategories = uiState.autoSortCategories,
+            templates = uiState.templates,
+            onSaveTemplate = { name, amount, desc, catId, pmId, expClass ->
+                viewModel.createTemplate(name, amount, desc, catId, pmId, expClass)
+            },
+            onUploadReceipt = { bytes, mime, kind, onResult ->
+                viewModel.uploadReceipt(bytes, mime, kind, onResult)
+            },
+            onDownloadReceipt = { path, onResult ->
+                viewModel.downloadReceiptBytes(path, onResult)
+            },
+            onDeleteReceipt = { path, onDone ->
+                viewModel.deleteReceipt(path, onDone)
+            },
             onDismiss = {
                 isFormOpen = false
                 editingExpense = null
@@ -844,6 +1285,69 @@ fun ExpensesScreen(
                         }
                     }
                 }
+            },
+            onSaveWithReceipt = { walletId, categoryId, paymentMethodId, amount, description, expenseDate, installmentMonths, expenseClass, variableBillId, useEmergencyFund, sinkingFundId, receiptPath, clearReceiptPath ->
+                val currentEditing = if (isDuplicating) null else editingExpense
+                if (currentEditing != null) {
+                    viewModel.updateExpense(
+                        id = currentEditing.id,
+                        walletId = walletId,
+                        categoryId = categoryId,
+                        paymentMethodId = paymentMethodId,
+                        amount = amount,
+                        description = description,
+                        expenseDate = expenseDate,
+                        expenseClass = expenseClass,
+                        variableBillId = variableBillId,
+                        useEmergencyFund = useEmergencyFund,
+                        sinkingFundId = sinkingFundId,
+                        receiptPath = receiptPath,
+                        clearReceiptPath = clearReceiptPath
+                    ) { success ->
+                        if (success) {
+                            isFormOpen = false
+                            editingExpense = null
+                            isDuplicating = false
+                        }
+                    }
+                } else {
+                    viewModel.addExpense(
+                        walletId = walletId,
+                        categoryId = categoryId,
+                        paymentMethodId = paymentMethodId,
+                        amount = amount,
+                        description = description,
+                        expenseDate = expenseDate,
+                        installmentMonths = installmentMonths,
+                        expenseClass = expenseClass,
+                        variableBillId = variableBillId,
+                        useEmergencyFund = useEmergencyFund,
+                        sinkingFundId = sinkingFundId,
+                        receiptPath = receiptPath
+                    ) { success ->
+                        if (success) {
+                            isFormOpen = false
+                            editingExpense = null
+                            isDuplicating = false
+                        }
+                    }
+                }
+            },
+            onSaveAnotherWithReceipt = { walletId, categoryId, paymentMethodId, amount, description, expenseDate, installmentMonths, expenseClass, variableBillId, useEmergencyFund, sinkingFundId, receiptPath ->
+                viewModel.addExpense(
+                    walletId = walletId,
+                    categoryId = categoryId,
+                    paymentMethodId = paymentMethodId,
+                    amount = amount,
+                    description = description,
+                    expenseDate = expenseDate,
+                    installmentMonths = installmentMonths,
+                    expenseClass = expenseClass,
+                    variableBillId = variableBillId,
+                    useEmergencyFund = useEmergencyFund,
+                    sinkingFundId = sinkingFundId,
+                    receiptPath = receiptPath
+                )
             },
             onSaveAnother = { walletId, categoryId, paymentMethodId, amount, description, expenseDate, installmentMonths, expenseClass, variableBillId, useEmergencyFund, sinkingFundId ->
                 viewModel.addExpense(
@@ -911,13 +1415,17 @@ fun ExpensesScreen(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun ExpenseLedgerCard(
     expense: Expense,
     category: Category?,
     paymentMethod: PaymentMethod?,
     sinkingFundName: String? = null,
+    selectMode: Boolean = false,
+    isSelected: Boolean = false,
+    onToggleSelect: () -> Unit = {},
+    onLongPressSelect: () -> Unit = {},
     onDuplicate: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
@@ -930,13 +1438,30 @@ private fun ExpenseLedgerCard(
     val isEssential = FinanceMath.isEssentialExpense(expense, catName)
 
     ObsidianSurfaceCard(
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+        containerColor = if (isSelected) ObsidianColors.EmeraldPrimary.copy(alpha = 0.12f) else ObsidianColors.JadeSurface,
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+        modifier = Modifier.combinedClickable(
+            onClick = { if (selectMode) onToggleSelect() },
+            onLongClick = { if (!selectMode) onLongPressSelect() }
+        )
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.Top
         ) {
+            if (selectMode) {
+                Checkbox(
+                    checked = isSelected,
+                    onCheckedChange = { onToggleSelect() },
+                    colors = CheckboxDefaults.colors(
+                        checkedColor = ObsidianColors.EmeraldPrimary,
+                        checkmarkColor = ObsidianColors.TextOnAccent,
+                        uncheckedColor = ObsidianColors.TextSecondary
+                    ),
+                    modifier = Modifier.padding(end = 6.dp)
+                )
+            }
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -1063,6 +1588,33 @@ private fun ExpenseLedgerCard(
                             )
                         }
                     }
+
+                    if (!expense.receiptPath.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = ObsidianColors.SkyBlue.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, ObsidianColors.SkyBlue.copy(alpha = 0.35f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Image,
+                                    contentDescription = "Has receipt",
+                                    tint = ObsidianColors.SkyBlue,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Text(
+                                    text = "Receipt",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ObsidianColors.SkyBlue,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1079,55 +1631,217 @@ private fun ExpenseLedgerCard(
             )
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
+        if (!selectMode) {
+            Spacer(modifier = Modifier.height(6.dp))
 
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = FinanceMath.formatDateDisplay(expense.expenseDate, "MMM dd, yyyy")
+                        .ifBlank { expense.expenseDate },
+                    style = MonoStyle.copy(fontSize = 12.sp),
+                    color = ObsidianColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    IconButton(
+                        onClick = onDuplicate,
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentCopy,
+                            contentDescription = "Duplicate expense",
+                            tint = ObsidianColors.TextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onEdit,
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = "Edit expense",
+                            tint = ObsidianColors.TextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onDelete,
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = "Delete expense",
+                            tint = ObsidianColors.Danger,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun TemplateQuickChip(
+    template: ExpenseTemplate,
+    onQuickLog: () -> Unit,
+    onPrefill: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = ObsidianColors.JadeSurface,
+        border = BorderStroke(1.dp, ObsidianColors.EmeraldPrimary.copy(alpha = 0.45f)),
+        modifier = Modifier
+            .heightIn(min = 42.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .combinedClickable(
+                onClick = onQuickLog,
+                onLongClick = onPrefill
+            )
+    ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text(
-                text = FinanceMath.formatDateDisplay(expense.expenseDate, "MMM dd, yyyy")
-                    .ifBlank { expense.expenseDate },
-                style = MonoStyle.copy(fontSize = 12.sp),
-                color = ObsidianColors.TextSecondary,
+                text = template.name,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = ObsidianColors.TextPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            Text(
+                text = FinanceMath.formatPhpCurrency(template.amount, compact = true),
+                style = MonoStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                color = ObsidianColors.EmeraldBright,
+                maxLines = 1
+            )
+            Icon(
+                imageVector = Icons.Rounded.Edit,
+                contentDescription = "Prefill ${template.name}",
+                tint = ObsidianColors.TextSecondary,
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable(onClick = onPrefill)
+                    .padding(3.dp)
+            )
+        }
+    }
+}
 
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                IconButton(
-                    onClick = onDuplicate,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ContentCopy,
-                        contentDescription = "Duplicate expense",
-                        tint = ObsidianColors.TextSecondary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-                IconButton(
-                    onClick = onEdit,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Edit,
-                        contentDescription = "Edit expense",
-                        tint = ObsidianColors.TextSecondary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-                IconButton(
-                    onClick = onDelete,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.DeleteOutline,
-                        contentDescription = "Delete expense",
-                        tint = ObsidianColors.Danger,
-                        modifier = Modifier.size(18.dp)
-                    )
+@Composable
+private fun BulkActionChip(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    enabled: Boolean,
+    tint: androidx.compose.ui.graphics.Color = ObsidianColors.TextPrimary,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val activeColor = if (enabled) tint else ObsidianColors.TextMuted.copy(alpha = 0.5f)
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(vertical = 8.dp, horizontal = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = activeColor,
+            modifier = Modifier.size(18.dp)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = activeColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SingleSelectActionSheet(
+    title: String,
+    items: List<FilterOption>,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = ObsidianColors.JadeElevated,
+        contentColor = ObsidianColors.TextPrimary
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                color = ObsidianColors.TextPrimary
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 360.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                items(items, key = { it.id }) { option ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onSelect(option.id) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (option.categoryName != null || option.categoryIcon != null) {
+                            CategoryIcon(
+                                categoryName = option.categoryName,
+                                storedIcon = option.categoryIcon,
+                                tint = ObsidianColors.EmeraldPrimary,
+                                size = 18.dp
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                        }
+                        Text(
+                            text = option.label,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = ObsidianColors.TextPrimary,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (!option.tag.isNullOrBlank()) {
+                            Text(
+                                text = option.tag,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ObsidianColors.ElectricViolet
+                            )
+                        }
+                    }
                 }
             }
         }

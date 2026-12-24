@@ -132,7 +132,8 @@
   font-weight: 600;
 }
 
-.ww-cat-field input[type="text"] {
+.ww-cat-field input[type="text"],
+.ww-cat-field input[type="number"] {
   width: 100%;
   background: var(--bg-surface-elevated, #172622);
   border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
@@ -144,10 +145,61 @@
   transition: border-color 0.18s ease, box-shadow 0.18s ease;
 }
 
-.ww-cat-field input[type="text"]:focus-visible {
+.ww-cat-field input[type="number"] {
+  font-family: var(--font-mono, 'JetBrains Mono', monospace);
+  font-variant-numeric: tabular-nums;
+}
+
+.ww-cat-field input[type="text"]:focus-visible,
+.ww-cat-field input[type="number"]:focus-visible {
   outline: 2px solid var(--accent-emerald, #28C991);
   outline-offset: 1px;
   border-color: var(--accent-emerald, #28C991);
+}
+
+.ww-cat-hint {
+  margin: 0;
+  font-size: 0.74rem;
+  color: var(--text-muted, #688676);
+}
+
+.ww-cat-error {
+  margin: 0;
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: rgba(240, 100, 120, 0.14);
+  border: 1px solid rgba(240, 100, 120, 0.34);
+  color: #ff9ba9;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.ww-cat-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ww-cat-clear-link {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: transparent;
+  color: var(--text-secondary, #98B3AA);
+  font-size: 0.7rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ww-cat-clear-link:hover {
+  border-color: rgba(255, 255, 255, 0.22);
+  color: var(--text-primary, #EEF6F1);
+}
+
+.ww-cat-clear-link:focus-visible {
+  outline: 2px solid var(--accent-emerald, #28C991);
+  outline-offset: 1px;
 }
 
 .emoji-picker {

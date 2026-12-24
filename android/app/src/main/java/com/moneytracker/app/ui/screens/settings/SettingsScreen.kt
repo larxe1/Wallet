@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddToHomeScreen
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CallMerge
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreditCard
@@ -57,9 +58,11 @@ import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlaylistAddCheck
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Widgets
@@ -111,11 +114,14 @@ import com.moneytracker.app.data.model.AiExportFormat
 import com.moneytracker.app.data.model.BillReminderSettings
 import com.moneytracker.app.data.model.Category
 import com.moneytracker.app.data.model.EntityUsageCount
+import com.moneytracker.app.data.model.ExpenseTemplate
 import com.moneytracker.app.data.model.PaymentMethod
 import com.moneytracker.app.domain.FinanceMath
 import com.moneytracker.app.ui.components.AiExportSheet
+import com.moneytracker.app.ui.components.BackupRestoreSheet
 import com.moneytracker.app.ui.components.CATEGORY_ICON_OPTIONS
 import com.moneytracker.app.ui.components.CategoryIcon
+import com.moneytracker.app.ui.components.CsvImportSheet
 import com.moneytracker.app.ui.components.EmeraldPrimaryButton
 import com.moneytracker.app.ui.components.MonthSelectorPill
 import com.moneytracker.app.ui.components.ObsidianSegmentedPill
@@ -147,12 +153,17 @@ fun SettingsScreen(
     var pmCutoffDay by remember { mutableStateOf("") }
     var pmDueDaysAfter by remember { mutableStateOf("25") }
 
+    var settingsTab by remember { mutableStateOf("accounts") } // "accounts" | "reminders" | "backups"
     var showCategorySheet by remember { mutableStateOf(false) }
     var editingCategory by remember { mutableStateOf<Category?>(null) }
     var mergingCategory by remember { mutableStateOf<Category?>(null) }
     var editingBillingCard by remember { mutableStateOf<PaymentMethod?>(null) }
     var showAiExportSheet by remember { mutableStateOf(false) }
     var showReminderTimeDialog by remember { mutableStateOf(false) }
+    var showTemplateSheet by remember { mutableStateOf(false) }
+    var editingTemplate by remember { mutableStateOf<ExpenseTemplate?>(null) }
+    var showRestoreSheet by remember { mutableStateOf(false) }
+    var showCsvImportSheet by remember { mutableStateOf(false) }
 
     var pendingDeletePm by remember { mutableStateOf<PaymentMethod?>(null) }
     var pendingDeletePmUsage by remember { mutableStateOf<EntityUsageCount?>(null) }
@@ -288,7 +299,22 @@ fun SettingsScreen(
             }
         }
 
-        // 1. Home Screen Widget Card
+        // 0. 3-Tab Segmented Navigation (UI-3)
+        item(key = "settings_tabs") {
+            ObsidianSegmentedPill(
+                options = listOf(
+                    "accounts" to "Accounts",
+                    "reminders" to "Reminders",
+                    "backups" to "Backups"
+                ),
+                selected = settingsTab,
+                onSelect = { settingsTab = it },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        // 1. Home Screen Widget Card (Accounts tab)
+        if (settingsTab == "accounts") {
         item {
             ObsidianSurfaceCard(modifier = Modifier.fillMaxWidth()) {
                 Row(
@@ -330,8 +356,10 @@ fun SettingsScreen(
                 )
             }
         }
+        }
 
-        // 1b. AI Finance Export Card
+        // 1b. AI Finance Export Card (Backups tab)
+        if (settingsTab == "backups") {
         item {
             ObsidianSurfaceCard(modifier = Modifier.fillMaxWidth()) {
                 Row(
@@ -498,8 +526,10 @@ fun SettingsScreen(
                 }
             }
         }
+        }
 
-        // 1c. Local Bill Reminders Card (Zero pacing warnings)
+        // 1c. Local Bill Reminders + Quick Expense Templates (Reminders tab)
+        if (settingsTab == "reminders") {
         item {
             SectionHeader(
                 icon = Icons.Rounded.NotificationsActive,
@@ -691,7 +721,105 @@ fun SettingsScreen(
             }
         }
 
-        // 2. Payment Methods
+        // Quick Expense Templates Manager (TS-1)
+        item {
+            SectionHeader(
+                icon = Icons.Rounded.Bolt,
+                tint = ObsidianColors.EmeraldPrimary,
+                title = "Quick Expense Templates",
+                count = state.templates.size
+            )
+        }
+
+        item {
+            val catMap = remember(state.categories) { state.categories.associateBy { it.id } }
+            val pmMap = remember(state.paymentMethods) { state.paymentMethods.associateBy { it.id } }
+            ObsidianSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                EmeraldPrimaryButton(
+                    text = "Add Template",
+                    icon = Icons.Rounded.Add,
+                    onClick = {
+                        editingTemplate = null
+                        showTemplateSheet = true
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                if (state.templates.isEmpty()) {
+                    Text(
+                        text = "No templates yet. Create one for 1-tap logging on the Expenses tab.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ObsidianColors.TextMuted
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        state.templates.forEach { tpl ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(ObsidianColors.JadeElevated)
+                                    .border(1.dp, ObsidianColors.Hairline, RoundedCornerShape(12.dp))
+                                    .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = tpl.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = ObsidianColors.TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val meta = buildList {
+                                        add(FinanceMath.formatPhpCurrency(tpl.amount))
+                                        tpl.categoryId?.let { catMap[it]?.name }?.let { add(it) }
+                                        tpl.paymentMethodId?.let { pmMap[it]?.label }?.let { add(it) }
+                                        add(if (tpl.expenseClass == FinanceMath.EXPENSE_CLASS_ESSENTIAL) "Essential" else "Wants")
+                                    }.joinToString(" · ")
+                                    Text(
+                                        text = meta,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ObsidianColors.TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        editingTemplate = tpl
+                                        showTemplateSheet = true
+                                    },
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Edit,
+                                        contentDescription = "Edit template",
+                                        tint = ObsidianColors.TextSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { viewModel.deleteTemplate(tpl.id) },
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = "Delete template",
+                                        tint = ObsidianColors.Danger,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        }
+
+        // 2. Payment Methods (Accounts tab)
+        if (settingsTab == "accounts") {
         item {
             SectionHeader(
                 icon = Icons.Rounded.CreditCard,
@@ -1010,8 +1138,10 @@ fun SettingsScreen(
                 }
             }
         }
+        }
 
-        // 4b. Data Safety & Backups
+        // 4b. Data Safety & Backups (Backups tab)
+        if (settingsTab == "backups") {
         item {
             SectionHeader(
                 icon = Icons.Rounded.Backup,
@@ -1176,6 +1306,57 @@ fun SettingsScreen(
                     Text("Verify Backup JSON", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
 
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { showRestoreSheet = true },
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, ObsidianColors.SkyBlue.copy(alpha = 0.5f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = ObsidianColors.SkyBlue.copy(alpha = 0.12f),
+                            contentColor = ObsidianColors.SkyBlue
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Restore,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Restore Backup", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(
+                        onClick = { showCsvImportSheet = true },
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, ObsidianColors.ElectricViolet.copy(alpha = 0.5f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = ObsidianColors.ElectricViolet.copy(alpha = 0.12f),
+                            contentColor = ObsidianColors.TextPrimary
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.TableChart,
+                            contentDescription = null,
+                            tint = ObsidianColors.ElectricViolet,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Import CSV", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+
                 state.backupValidation?.let { validation ->
                     Spacer(modifier = Modifier.height(10.dp))
                     Surface(
@@ -1262,8 +1443,10 @@ fun SettingsScreen(
                 }
             }
         }
+        }
 
-        // 5. Account
+        // 5. Account (Accounts tab)
+        if (settingsTab == "accounts") {
         item {
             SectionHeader(
                 icon = Icons.Rounded.Person,
@@ -1315,6 +1498,7 @@ fun SettingsScreen(
                     }
                 }
             }
+        }
         }
 
         // App Version Footer
@@ -1413,19 +1597,101 @@ fun SettingsScreen(
                 showCategorySheet = false
                 editingCategory = null
             },
-            onSave = { name, icon ->
+            onSave = { name, icon, monthlyCap, clearCap ->
                 if (currentEditingCat != null) {
-                    viewModel.updateCategory(currentEditingCat.id, name, icon) { ok ->
+                    viewModel.updateCategory(
+                        id = currentEditingCat.id,
+                        name = name,
+                        icon = icon,
+                        monthlyCap = monthlyCap,
+                        clearMonthlyCap = clearCap
+                    ) { ok ->
                         if (ok) {
                             showCategorySheet = false
                             editingCategory = null
                         }
                     }
                 } else {
-                    viewModel.addCategory(name, icon)
+                    viewModel.addCategory(
+                        name = name,
+                        icon = icon,
+                        monthlyCap = monthlyCap
+                    )
                     showCategorySheet = false
                 }
             }
+        )
+    }
+
+    if (showTemplateSheet) {
+        val currentTpl = editingTemplate
+        TemplateFormBottomSheet(
+            editingTemplate = currentTpl,
+            categories = state.categories,
+            paymentMethods = state.paymentMethods,
+            onDismiss = {
+                showTemplateSheet = false
+                editingTemplate = null
+            },
+            onSave = { name, amount, desc, catId, pmId, expClass ->
+                if (currentTpl != null) {
+                    viewModel.updateTemplate(
+                        id = currentTpl.id,
+                        name = name,
+                        amount = amount,
+                        description = desc,
+                        categoryId = catId,
+                        paymentMethodId = pmId,
+                        expenseClass = expClass
+                    ) { ok ->
+                        if (ok) {
+                            showTemplateSheet = false
+                            editingTemplate = null
+                        }
+                    }
+                } else {
+                    viewModel.createTemplate(
+                        name = name,
+                        amount = amount,
+                        description = desc,
+                        categoryId = catId,
+                        paymentMethodId = pmId,
+                        expenseClass = expClass
+                    ) { ok ->
+                        if (ok) {
+                            showTemplateSheet = false
+                            editingTemplate = null
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    if (showRestoreSheet) {
+        BackupRestoreSheet(
+            restoreInProgress = state.restoreInProgress,
+            restoreResult = state.restoreResult,
+            onExecuteRestore = { rawJson, mode, onResult ->
+                viewModel.executeBackupRestore(rawJson, mode, onResult)
+            },
+            onClearRestoreResult = { viewModel.clearRestoreResult() },
+            onDismiss = { showRestoreSheet = false }
+        )
+    }
+
+    if (showCsvImportSheet) {
+        CsvImportSheet(
+            categories = state.categories,
+            paymentMethods = state.paymentMethods,
+            importInProgress = state.csvImportInProgress,
+            onParseAndDetect = { rawCsv, onResult ->
+                viewModel.parseAndDetectCsvDuplicates(rawCsv, onResult)
+            },
+            onImportRows = { rows, defCatId, defPmId, onResult ->
+                viewModel.importCsvRows(rows, defCatId, defPmId, onResult)
+            },
+            onDismiss = { showCsvImportSheet = false }
         )
     }
 
@@ -1872,6 +2138,21 @@ private fun CategoryChipItem(
                 )
             }
         }
+        val cap = category.monthlyCap
+        if (cap != null && cap > 0.0) {
+            Surface(
+                color = ObsidianColors.ElectricViolet.copy(alpha = 0.16f),
+                shape = RoundedCornerShape(6.dp)
+            ) {
+                Text(
+                    text = "Cap ${FinanceMath.formatPhpCurrency(cap, compact = true)}",
+                    style = MonoStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                    color = ObsidianColors.ElectricViolet,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    maxLines = 1
+                )
+            }
+        }
         IconButton(
             onClick = onEdit,
             modifier = Modifier.size(42.dp)
@@ -1917,12 +2198,19 @@ private fun CategoryChipItem(
 private fun CategoryFormBottomSheet(
     editingCategory: Category?,
     onDismiss: () -> Unit,
-    onSave: (name: String, icon: String) -> Unit
+    onSave: (name: String, icon: String, monthlyCap: Double?, clearMonthlyCap: Boolean) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var name by remember(editingCategory?.id) { mutableStateOf(editingCategory?.name.orEmpty()) }
     var iconKey by remember(editingCategory?.id) {
         mutableStateOf(editingCategory?.icon?.takeIf { it.isNotBlank() } ?: CATEGORY_ICON_OPTIONS.first().key)
+    }
+    var monthlyCapText by remember(editingCategory?.id) {
+        mutableStateOf(
+            editingCategory?.monthlyCap?.takeIf { it > 0.0 }?.let { cap ->
+                if (cap % 1.0 == 0.0) cap.toLong().toString() else String.format(Locale.US, "%.2f", cap)
+            }.orEmpty()
+        )
     }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
@@ -2011,6 +2299,31 @@ private fun CategoryFormBottomSheet(
                 modifier = Modifier.fillMaxWidth()
             )
 
+            OutlinedTextField(
+                value = monthlyCapText,
+                onValueChange = { raw ->
+                    val cleaned = buildString {
+                        var dot = false
+                        for (ch in raw) {
+                            if (ch.isDigit()) append(ch)
+                            else if (ch == '.' && !dot) {
+                                dot = true
+                                append(ch)
+                            }
+                        }
+                    }
+                    monthlyCapText = cleaned
+                    errorMsg = null
+                },
+                label = { Text("Monthly Cap (₱, optional)") },
+                placeholder = { Text("e.g. 5000", color = ObsidianColors.TextMuted) },
+                singleLine = true,
+                textStyle = MonoStyle.copy(color = ObsidianColors.TextPrimary),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                colors = fieldColors,
+                modifier = Modifier.fillMaxWidth()
+            )
+
             Text(
                 text = "Icon",
                 style = MaterialTheme.typography.labelMedium,
@@ -2084,10 +2397,14 @@ private fun CategoryFormBottomSheet(
                     text = if (editingCategory != null) "Update Category" else "Save Category",
                     onClick = {
                         val trimmed = name.trim()
-                        if (trimmed.isEmpty()) {
-                            errorMsg = "Enter a category name."
-                        } else {
-                            onSave(trimmed, iconKey)
+                        val rawCap = monthlyCapText.trim()
+                        val parsedCap = if (rawCap.isEmpty()) null else rawCap.toDoubleOrNull()
+                        val clearCap = editingCategory != null && rawCap.isEmpty() && editingCategory.monthlyCap != null
+                        when {
+                            trimmed.isEmpty() -> errorMsg = "Enter a category name."
+                            rawCap.isNotEmpty() && (parsedCap == null || parsedCap <= 0.0) ->
+                                errorMsg = "Monthly cap must be greater than 0."
+                            else -> onSave(trimmed, iconKey, parsedCap, clearCap)
                         }
                     },
                     modifier = Modifier.weight(1.3f)
@@ -2406,4 +2723,226 @@ private fun MergeCategoryDialog(
             )
         }
     )
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun TemplateFormBottomSheet(
+    editingTemplate: ExpenseTemplate?,
+    categories: List<Category>,
+    paymentMethods: List<PaymentMethod>,
+    onDismiss: () -> Unit,
+    onSave: (
+        name: String,
+        amount: Double,
+        description: String?,
+        categoryId: String?,
+        paymentMethodId: String?,
+        expenseClass: String
+    ) -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var name by remember(editingTemplate?.id) { mutableStateOf(editingTemplate?.name.orEmpty()) }
+    var amountText by remember(editingTemplate?.id) {
+        mutableStateOf(
+            editingTemplate?.amount?.let { amt ->
+                if (amt % 1.0 == 0.0) amt.toLong().toString() else String.format(Locale.US, "%.2f", amt)
+            }.orEmpty()
+        )
+    }
+    var description by remember(editingTemplate?.id) { mutableStateOf(editingTemplate?.description.orEmpty()) }
+    var selectedCategoryId by remember(editingTemplate?.id, categories) {
+        mutableStateOf(editingTemplate?.categoryId ?: categories.firstOrNull()?.id)
+    }
+    var selectedPaymentMethodId by remember(editingTemplate?.id, paymentMethods) {
+        mutableStateOf(editingTemplate?.paymentMethodId ?: paymentMethods.firstOrNull()?.id)
+    }
+    var expenseClass by remember(editingTemplate?.id) {
+        mutableStateOf(editingTemplate?.expenseClass ?: FinanceMath.EXPENSE_CLASS_NON_ESSENTIAL)
+    }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = ObsidianColors.EmeraldPrimary,
+        unfocusedBorderColor = ObsidianColors.Hairline,
+        focusedTextColor = ObsidianColors.TextPrimary,
+        unfocusedTextColor = ObsidianColors.TextPrimary,
+        focusedLabelColor = ObsidianColors.EmeraldPrimary,
+        unfocusedLabelColor = ObsidianColors.TextSecondary,
+        cursorColor = ObsidianColors.EmeraldPrimary
+    )
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = ObsidianColors.JadeElevated,
+        contentColor = ObsidianColors.TextPrimary
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (editingTemplate != null) "Edit Template" else "New Expense Template",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = ObsidianColors.TextPrimary
+                )
+                IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = ObsidianColors.TextSecondary)
+                }
+            }
+
+            OutlinedTextField(
+                value = name,
+                onValueChange = {
+                    name = it
+                    errorMsg = null
+                },
+                label = { Text("Template Name") },
+                placeholder = { Text("e.g. Morning Coffee") },
+                singleLine = true,
+                colors = fieldColors,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            OutlinedTextField(
+                value = amountText,
+                onValueChange = { raw ->
+                    val cleaned = buildString {
+                        var dot = false
+                        for (ch in raw) {
+                            if (ch.isDigit()) append(ch)
+                            else if (ch == '.' && !dot) {
+                                dot = true
+                                append(ch)
+                            }
+                        }
+                    }
+                    amountText = cleaned
+                    errorMsg = null
+                },
+                label = { Text("Amount (₱)") },
+                textStyle = MonoStyle.copy(color = ObsidianColors.TextPrimary),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                singleLine = true,
+                colors = fieldColors,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            OutlinedTextField(
+                value = description,
+                onValueChange = { description = it },
+                label = { Text("Default Description (optional)") },
+                singleLine = true,
+                colors = fieldColors,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            ObsidianSegmentedPill(
+                options = listOf(
+                    FinanceMath.EXPENSE_CLASS_ESSENTIAL to "Essential",
+                    FinanceMath.EXPENSE_CLASS_NON_ESSENTIAL to "Wants"
+                ),
+                selected = expenseClass,
+                onSelect = { expenseClass = it },
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            if (categories.isNotEmpty()) {
+                Text("Category", style = MaterialTheme.typography.labelMedium, color = ObsidianColors.TextSecondary)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    categories.forEach { cat ->
+                        val selected = selectedCategoryId == cat.id
+                        FilterChip(
+                            selected = selected,
+                            onClick = { selectedCategoryId = cat.id },
+                            label = { Text(cat.name, maxLines = 1) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = ObsidianColors.JadeSurface,
+                                labelColor = ObsidianColors.TextSecondary,
+                                selectedContainerColor = ObsidianColors.EmeraldPrimary.copy(alpha = 0.2f),
+                                selectedLabelColor = ObsidianColors.EmeraldBright
+                            )
+                        )
+                    }
+                }
+            }
+
+            if (paymentMethods.isNotEmpty()) {
+                Text("Payment Method", style = MaterialTheme.typography.labelMedium, color = ObsidianColors.TextSecondary)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    paymentMethods.forEach { pm ->
+                        val selected = selectedPaymentMethodId == pm.id
+                        FilterChip(
+                            selected = selected,
+                            onClick = { selectedPaymentMethodId = pm.id },
+                            label = { Text(pm.label, maxLines = 1) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = ObsidianColors.JadeSurface,
+                                labelColor = ObsidianColors.TextSecondary,
+                                selectedContainerColor = ObsidianColors.ElectricViolet.copy(alpha = 0.2f),
+                                selectedLabelColor = ObsidianColors.TextPrimary
+                            )
+                        )
+                    }
+                }
+            }
+
+            if (!errorMsg.isNullOrBlank()) {
+                Text(errorMsg.orEmpty(), style = MaterialTheme.typography.bodySmall, color = ObsidianColors.Danger)
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, ObsidianColors.Hairline),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = ObsidianColors.TextSecondary),
+                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text("Cancel", maxLines = 1)
+                }
+                EmeraldPrimaryButton(
+                    text = if (editingTemplate != null) "Update" else "Save Template",
+                    onClick = {
+                        val cleanName = name.trim()
+                        val parsed = amountText.toDoubleOrNull()
+                        when {
+                            cleanName.isEmpty() -> errorMsg = "Enter a template name."
+                            parsed == null || parsed <= 0.0 -> errorMsg = "Enter an amount greater than 0."
+                            else -> onSave(
+                                cleanName,
+                                parsed,
+                                description.trim().ifBlank { null },
+                                selectedCategoryId,
+                                selectedPaymentMethodId,
+                                expenseClass
+                            )
+                        }
+                    },
+                    modifier = Modifier.weight(1.3f)
+                )
+            }
+        }
+    }
 }

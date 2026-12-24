@@ -348,7 +348,82 @@
 .topbar-user {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+}
+
+.topbar-quickadd-btn {
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  background: var(--grad-emerald, linear-gradient(135deg, #35D49A 0%, #17A376 100%));
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #051A13;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  box-shadow: 0 6px 16px -4px rgba(40, 201, 145, 0.45);
+  transition: filter var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.topbar-quickadd-btn:hover {
+  filter: brightness(1.08);
+  box-shadow: 0 8px 20px -4px rgba(40, 201, 145, 0.6);
+}
+
+.topbar-quickadd-btn:focus-visible,
+.topbar-mobile-nav-btn:focus-visible,
+.topbar-alerts-btn:focus-visible,
+.topbar-mobile-logout:focus-visible {
+  outline: 2px solid var(--accent-primary, #28C991);
+  outline-offset: 2px;
+}
+
+.topbar-mobile-nav-btn {
+  position: relative;
+  display: none;
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+}
+
+.topbar-mobile-nav-btn:hover,
+.topbar-mobile-nav-btn.is-active {
+  background: rgba(40, 201, 145, 0.14);
+  border-color: rgba(40, 201, 145, 0.36);
+  color: var(--accent-emerald-bright, #35D49A);
+}
+
+.topbar-mobile-badge {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--accent-violet, #8E7CF8);
+  color: #fff;
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid var(--bg-canvas, #09110F);
+  line-height: 1;
+}
+
+.topbar-mobile-badge.is-overdue {
+  background: var(--accent-danger, #F06478);
 }
 
 /* Upcoming Bill Alerts */
@@ -586,24 +661,29 @@
 @media (max-width: 899px) {
   .main-content {
     margin-left: 0;
-    padding: 14px 16px 96px;
+    padding: 14px 16px 104px;
   }
 
   .shell-container {
     gap: 18px;
   }
 
+  .topbar-mobile-nav-btn,
   .topbar-mobile-logout {
     display: inline-flex;
+  }
+
+  .topbar-greeting {
+    display: none;
   }
 }
 
 @media (max-width: 720px) {
   .shell-topbar {
-    grid-template-columns: 1fr auto;
+    grid-template-columns: minmax(0, 1fr) auto;
     grid-template-rows: auto auto;
-    gap: 12px;
-    padding: 12px;
+    gap: 10px;
+    padding: 10px 12px;
   }
 
   .topbar-brand {
@@ -614,6 +694,7 @@
   .topbar-user {
     grid-column: 2;
     grid-row: 1;
+    gap: 6px;
   }
 
   .topbar-search-wrap {
@@ -621,13 +702,33 @@
     grid-row: 2;
   }
 
+  .topbar-quickadd-btn,
+  .topbar-mobile-nav-btn,
+  .topbar-alerts-btn,
+  .topbar-mobile-logout {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+  }
+
   .topbar-greeting-text,
   .topbar-search-kbd,
   .topbar-alltime-trigger span {
     display: none;
   }
+}
 
-  .topbar-greeting {
-    padding: 3px;
+@media (max-width: 460px) {
+  .topbar-version-pill {
+    display: none;
+  }
+
+  .topbar-wordmark {
+    font-size: 0.94rem;
+  }
+
+  .topbar-logo-mark {
+    width: 32px;
+    height: 32px;
   }
 }

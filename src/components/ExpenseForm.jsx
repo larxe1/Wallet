@@ -13,7 +13,18 @@ import {
   Users,
   Plus,
   Trash2,
+  Paperclip,
+  BookmarkPlus,
+  Zap,
+  Image as ImageIcon,
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
+import {
+  deleteReceipt,
+  getReceiptSignedUrl,
+  MAX_RECEIPT_BYTES,
+  uploadReceipt,
+} from '../utils/receiptStorage';
 import { formatCurrency, parseLocalDate } from '../utils/format';
 import { getPrimaryWalletId } from '../utils/ledgerStart';
 import {
@@ -74,7 +85,10 @@ const ExpenseForm = ({
   keywordStats = [],
   usageMap = null,
   autoSortEnabled = true,
+  templates = [],
+  onCreateTemplate = null,
 }) => {
+  const { user } = useAuth();
   const uid = useId();
   const titleId = `expense-modal-title-${uid}`;
   const amountId = `expense-amount-${uid}`;
@@ -97,6 +111,7 @@ const ExpenseForm = ({
   const isEditing = Boolean(expense?.id);
   const amountInputRef = useRef(null);
   const participantSeqRef = useRef(1);
+  const receiptInputRef = useRef(null);
 
   const [amount, setAmount] = useState('');
   const [description, setDescription] = useState('');
@@ -126,6 +141,15 @@ const ExpenseForm = ({
   const [splitRefundManual, setSplitRefundManual] = useState(false);
   const [splitError, setSplitError] = useState('');
   const [showCalc, setShowCalc] = useState(false);
+  const [receiptPath, setReceiptPath] = useState(null);
+  const [receiptUrl, setReceiptUrl] = useState('');
+  const [receiptUploading, setReceiptUploading] = useState(false);
+  const [receiptError, setReceiptError] = useState('');
+  const [receiptLightboxOpen, setReceiptLightboxOpen] = useState(false);
+  const [showSaveTemplate, setShowSaveTemplate] = useState(false);
+  const [templateName, setTemplateName] = useState('');
+  const [savingTemplate, setSavingTemplate] = useState(false);
+  const [templateMsg, setTemplateMsg] = useState(null);
 
   const smartConfigRef = useRef({ usageMap, keywordStats, autoSortEnabled });
   smartConfigRef.current = { usageMap, keywordStats, autoSortEnabled };
@@ -358,6 +382,14 @@ const ExpenseForm = ({
       setCategoryManuallyPicked(Boolean(catId));
       setIsInstallment(false);
       setInstallmentMonths(2);
+      const existingReceipt = expense.receipt_path || null;
+      setReceiptPath(existingReceipt);
+      setReceiptUrl('');
+      if (existingReceipt) {
+        getReceiptSignedUrl(existingReceipt).then((res) => {
+          if (!res?.error && res?.url) setReceiptUrl(res.url);
+        });
+      }
     } else {
       const initialRanked = rankCategories({
         categories,
@@ -393,7 +425,14 @@ const ExpenseForm = ({
       setVariableBillManuallySet(false);
       setIsInstallment(false);
       setInstallmentMonths(2);
+      setReceiptPath(null);
+      setReceiptUrl('');
     }
+    setReceiptError('');
+    setReceiptLightboxOpen(false);
+    setShowSaveTemplate(false);
+    setTemplateName('');
+    setTemplateMsg(null);
     setSplitEnabled(false);
     setSplitMode('group');
     setSplitTotalPeople(2);
@@ -449,12 +488,112 @@ const ExpenseForm = ({
     if (!isOpen) return;
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') {
+        if (receiptLightboxOpen) {
+          e.stopPropagation();
+          setReceiptLightboxOpen(false);
+          return;
+        }
         onClose();
       }
     };
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, receiptLightboxOpen]);
+
+  const handleApplyTemplate = (tpl) => {
+    if (!tpl) return;
+    setAmount(tpl.amount !== undefined && tpl.amount !== null ? String(tpl.amount) : '');
+    setDescription(tpl.description || tpl.name || '');
+    if (tpl.category_id && categories.some((c) => c.id === tpl.category_id)) {
+      setCategoryManuallyPicked(true);
+      setCategoryId(tpl.category_id);
+    }
+    if (tpl.payment_method_id && paymentMethods.some((p) => p.id === tpl.payment_method_id)) {
+      setPaymentMethodId(tpl.payment_method_id);
+    }
+    if (tpl.expense_class) {
+      setExpenseClass(tpl.expense_class === 'essential' ? 'essential' : 'non_essential');
+    }
+    setWalletError('');
+  };
+
+  const handleSaveAsTemplate = async () => {
+    if (typeof onCreateTemplate !== 'function') return;
+    const name = (templateName || description || '').trim();
+    const numericAmount = Number(amount);
+    if (!name) {
+      setTemplateMsg({ type: 'error', text: 'Enter a name for this template.' });
+      return;
+    }
+    if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+      setTemplateMsg({ type: 'error', text: 'Enter an amount greater than zero first.' });
+      return;
+    }
+    setSavingTemplate(true);
+    setTemplateMsg(null);
+    try {
+      const res = await onCreateTemplate({
+        name,
+        amount: numericAmount,
+        description: description.trim() || null,
+        category_id: categoryId || null,
+        payment_method_id: paymentMethodId || null,
+        expense_class: effectiveExpenseClass,
+      });
+      if (res?.error) {
+        setTemplateMsg({ type: 'error', text: res.error });
+      } else {
+        setTemplateMsg({ type: 'ok', text: `Saved "${name}" template` });
+        setTemplateName('');
+      }
+    } finally {
+      setSavingTemplate(false);
+    }
+  };
+
+  const handleReceiptPick = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > MAX_RECEIPT_BYTES) {
+      setReceiptError('Receipt image must be 5 MB or smaller.');
+      return;
+    }
+    if (!user?.id) {
+      setReceiptError('Sign in required to attach receipts.');
+      return;
+    }
+    setReceiptError('');
+    setReceiptUploading(true);
+    try {
+      const recordId =
+        expense?.id ||
+        (typeof crypto !== 'undefined' && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `tmp-${Date.now()}`);
+      const res = await uploadReceipt(file, { userId: user.id, kind: 'expense', recordId });
+      if (res?.error || !res?.path) {
+        setReceiptError(res?.error || 'Failed to upload receipt.');
+        return;
+      }
+      setReceiptPath(res.path);
+      const signed = await getReceiptSignedUrl(res.path);
+      if (signed?.url) setReceiptUrl(signed.url);
+    } finally {
+      setReceiptUploading(false);
+    }
+  };
+
+  const handleReceiptRemove = async () => {
+    const toRemove = receiptPath;
+    setReceiptPath(null);
+    setReceiptUrl('');
+    setReceiptError('');
+    setReceiptLightboxOpen(false);
+    if (toRemove) {
+      await deleteReceipt(toRemove);
+    }
+  };
 
   const handleCategoryChange = (nextCatId, manual = true) => {
     if (manual) {
@@ -615,6 +754,7 @@ const ExpenseForm = ({
       variable_bill_id: useEmergencyFund || useSinkingFund ? null : variableBillId || null,
       use_emergency_fund: useEmergencyFund,
       sinking_fund_id: !useEmergencyFund && useSinkingFund ? sinkingFundId || null : null,
+      receipt_path: receiptPath || null,
       is_installment: !isEditing && isInstallment,
       installment_months:
         !isEditing && isInstallment
@@ -642,6 +782,9 @@ const ExpenseForm = ({
       setSplitError('');
       setIsInstallment(false);
       setInstallmentMonths(2);
+      setReceiptPath(null);
+      setReceiptUrl('');
+      setReceiptError('');
       setShowCalc(false);
       requestAnimationFrame(() => {
         amountInputRef.current?.focus();
@@ -700,6 +843,31 @@ const ExpenseForm = ({
             </div>
 
             <form onSubmit={handleSubmit} className="ww-expense-form">
+              {!isEditing && Array.isArray(templates) && templates.length > 0 && (
+                <div className="ww-tpl-strip" role="group" aria-label="Quick-fill templates">
+                  <span className="ww-tpl-strip-label">
+                    <Zap size={12} aria-hidden="true" />
+                    <span>Templates</span>
+                  </span>
+                  <div className="ww-tpl-strip-chips">
+                    {templates.map((tpl) => (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        className="ww-tpl-chip"
+                        onClick={() => handleApplyTemplate(tpl)}
+                        title={`Prefill ${tpl.name} (${formatCurrency(tpl.amount)})`}
+                      >
+                        <span>{tpl.name}</span>
+                        <span className="ww-tpl-chip-amt tabular-nums">
+                          {formatCurrency(tpl.amount)}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div className="ww-field">
                 <label htmlFor={amountId} className="ww-sr-only">
                   Amount (PHP)
@@ -1479,6 +1647,112 @@ const ExpenseForm = ({
                 </div>
               )}
 
+              <div className="ww-field">
+                <div className="ww-field-label-row">
+                  <label>Receipt Photo (optional, max 5 MB)</label>
+                  <button
+                    type="button"
+                    className="ww-date-pill"
+                    disabled={receiptUploading}
+                    onClick={() => receiptInputRef.current?.click()}
+                  >
+                    <Paperclip
+                      size={11}
+                      style={{ marginRight: 4, verticalAlign: -1 }}
+                      aria-hidden="true"
+                    />
+                    {receiptUploading ? 'Uploading...' : receiptPath ? 'Replace' : 'Attach'}
+                  </button>
+                  <input
+                    ref={receiptInputRef}
+                    type="file"
+                    accept="image/*"
+                    className="ww-sr-only"
+                    onChange={handleReceiptPick}
+                    aria-label="Attach receipt photo"
+                  />
+                </div>
+                {receiptError && (
+                  <p className="ww-form-error" role="alert">
+                    {receiptError}
+                  </p>
+                )}
+                {receiptPath && (
+                  <div className="ww-receipt-preview-row">
+                    {receiptUrl ? (
+                      <button
+                        type="button"
+                        className="ww-receipt-thumb-btn"
+                        onClick={() => setReceiptLightboxOpen(true)}
+                        title="View full receipt"
+                      >
+                        <img src={receiptUrl} alt="Receipt thumbnail" className="ww-receipt-thumb" />
+                      </button>
+                    ) : (
+                      <span className="ww-receipt-hint">
+                        <ImageIcon size={13} style={{ marginRight: 4, verticalAlign: -2 }} aria-hidden="true" />
+                        Receipt attached
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      className="ww-split-remove-btn"
+                      onClick={handleReceiptRemove}
+                      aria-label="Remove receipt photo"
+                      title="Remove receipt"
+                    >
+                      <Trash2 size={14} aria-hidden="true" />
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {typeof onCreateTemplate === 'function' && (
+                <div className="ww-tpl-save-box">
+                  <div className="ww-field-label-row">
+                    <button
+                      type="button"
+                      className="ww-tpl-save-toggle"
+                      onClick={() => {
+                        setShowSaveTemplate((prev) => !prev);
+                        setTemplateMsg(null);
+                        if (!templateName && description) setTemplateName(description);
+                      }}
+                    >
+                      <BookmarkPlus size={14} aria-hidden="true" />
+                      <span>{showSaveTemplate ? 'Hide Save as Template' : 'Save as Template'}</span>
+                    </button>
+                  </div>
+                  {showSaveTemplate && (
+                    <div className="ww-tpl-save-row">
+                      <input
+                        type="text"
+                        value={templateName}
+                        onChange={(e) => setTemplateName(e.target.value)}
+                        placeholder="Template name (e.g. Morning Coffee)"
+                        aria-label="Template name"
+                      />
+                      <button
+                        type="button"
+                        className="ww-btn-save-another"
+                        disabled={savingTemplate}
+                        onClick={handleSaveAsTemplate}
+                      >
+                        {savingTemplate ? 'Saving...' : 'Save'}
+                      </button>
+                    </div>
+                  )}
+                  {templateMsg && (
+                    <p
+                      className={templateMsg.type === 'error' ? 'ww-form-error' : 'ww-receipt-ok'}
+                      role="status"
+                    >
+                      {templateMsg.text}
+                    </p>
+                  )}
+                </div>
+              )}
+
               {walletError && (
                 <p className="ww-form-error" role="alert">
                   {walletError}
@@ -1494,15 +1768,41 @@ const ExpenseForm = ({
                     type="button"
                     onClick={() => submitExpense(true)}
                     className="ww-btn-save-another"
+                    disabled={receiptUploading}
                   >
                     Save &amp; Add Another
                   </button>
                 )}
-                <button type="submit" className="ww-btn-save">
+                <button type="submit" className="ww-btn-save" disabled={receiptUploading}>
                   {isEditing ? 'Save Changes' : 'Save Expense'}
                 </button>
               </div>
             </form>
+
+            {receiptLightboxOpen && receiptUrl && (
+              <div
+                className="ww-lightbox-backdrop"
+                role="dialog"
+                aria-modal="true"
+                aria-label="Receipt full view"
+                onClick={() => setReceiptLightboxOpen(false)}
+              >
+                <button
+                  type="button"
+                  className="ww-lightbox-close"
+                  onClick={() => setReceiptLightboxOpen(false)}
+                  aria-label="Close receipt viewer"
+                >
+                  <X size={20} />
+                </button>
+                <img
+                  src={receiptUrl}
+                  alt="Attached receipt"
+                  className="ww-lightbox-img"
+                  onClick={(e) => e.stopPropagation()}
+                />
+              </div>
+            )}
           </motion.div>
         </motion.div>
       )}

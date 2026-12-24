@@ -5,6 +5,16 @@ import './ChangelogModal.css';
 
 const CHANGELOG = [
   {
+    version: 'v2.0.0',
+    date: '2026-12-24',
+    changes: [
+      'Refined navigation and layout: mobile 5-tab bottom dock with Debts and Settings in the top bar, Settings reorganized into 3 focused tabs, Android in-app alerts bell and debt badge, restored emerald focus-visible outlines, collapsible Budget Plan cards, and sticky date headers on Web Expenses',
+      'Added faster logging workflows: 1-tap expense templates, global quick-add shortcut across pages, shared active month across views, and bulk actions on transaction ledgers',
+      'Added smarter financial controls: per-category monthly caps, net Free Cash position, compact numbers-only month comparison pills, and two-way debts tracking both money owed to you and money you owe',
+      'Added data safety tools: receipt photo attachments, JSON backup restore, and bank/card CSV statement import',
+    ],
+  },
+  {
     version: 'v1.9.0',
     date: '2026-12-23',
     changes: [

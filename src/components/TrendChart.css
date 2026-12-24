@@ -42,12 +42,12 @@
 }
 
 .trend-bar-group:focus-visible {
-  outline: 2px solid #28C991;
+  outline: 2px solid var(--accent-primary, #28C991);
   outline-offset: 2px;
 }
 
 .trend-bar-group:focus-visible path {
-  stroke: #28C991;
+  stroke: var(--accent-primary, #28C991);
   stroke-width: 2;
 }
 

@@ -27,28 +27,30 @@ A visible-only web personal ledger engineered around single-wallet accounting, z
 
 ## Capabilities and Constraints
 
-- **Brand & Release**: `Money Tracker` (`v1.9.0`, build `15`), preserving release history from `v1.0.0` (formerly WalletWatch).
+- **Brand & Release**: `Money Tracker` (`v2.0.0`, build `16`), preserving release history from `v1.0.0` (formerly WalletWatch).
 - **Dashboard, Cash on Hand & Money Left Waterfall**:
-  - `BalanceCard` displays cumulative **Cash on Hand** (`allTotalIncome - allTotalExpenses`), while period KPI cards show selected **Monthly Income** (`periodIncome`) and **Monthly Spent** (`periodExpenses`), plus a **Spending Trend** chart (`Trend | Categories | Averages`) fetched via parallel queries in `useDashboard`.
+  - `BalanceCard` displays cumulative **Cash on Hand** (`allTotalIncome - allTotalExpenses`) alongside the net **Free Cash** position, while period KPI cards show selected **Monthly Income** (`periodIncome`) and **Monthly Spent** (`periodExpenses`) with compact numbers-only month comparison pills, plus a **Spending Trend** chart (`Trend | Categories | Averages`) fetched via parallel queries in `useDashboard`.
   - `BudgetPlanPanel` wires `useBudgetPlan` and `budgetMath.js` to calculate the zero-based **Monthly Money Left** waterfall (`Monthly Income` -> `- Essential Commitments` -> `- Sinking Funds` -> `= Money Left to Allocate` -> `- Emergency Fund` (`%` or `₱`) -> `= Wants Allowance` -> `- Non-Essential Recurring & Wants Spent` -> `= Wants Left`) with **Left This Month**, **Safe / Day**, and **Safe / Week** pacing, configurable prior-month leftover **Wants auto-sweep** (`50/50 Wants & Emergency`, `100% Emergency Fund`, `100% Next Month Wants`, or `Manual Only`, with swept Emergency amounts tracked separately on top of the flat or percentage monthly reserve), plus a guided **Month-End Closeout Wizard** for settling variable bills, locking Projected EF, sweeping unspent leftovers, and reviewing the month scorecard.
   - **Credit Card Billing Cycles & Statements**: Cards configured with `statement_cutoff_day` and `due_days_after_cutoff` or `payment_due_day` display cross-month statement coverage windows, due dates (with weekend roll-forward and per-statement overrides), paid status toggles, and itemized charges.
-- **Group Split -> Auto-Debt & Quick Logging**:
+- **Two-Way Debts, Group Split -> Auto-Debt & Quick Logging**:
+  - **Two-Way Debts** track both money owed to you (receivable) and money you owe (payable), surfaced with a live debt badge and overdue alerts.
   - New expenses can split the full logged amount into `1 Group Debt` or `Per Person` (equal or custom) centavo-exact debt records via `computeGroupSplitDebts`, with refund allocation auto-inferred via `inferSplitRefundAllocation`.
-  - Expenses and Income support Duplicate mode (opening pre-filled as a new record), Save & Add Another, Undo Delete toasts, and last-used payment method persistence.
+  - Logging supports 1-tap **expense templates**, a **global quick-add** entry point across views, a **shared active month** synchronized across ledgers and Dashboard, Duplicate mode (opening pre-filled as a new record), Save & Add Another, Undo Delete toasts, **receipt photo attachments**, and last-used payment method persistence.
 - **Upcoming Bill Alerts & Cross-Device Auto-Refresh**:
-  - The top bar displays an Upcoming Alerts bell aggregating recurring expenses, unsettled variable bills, credit card statement dues, and open/overdue debts, with per-day dismissal, optional browser notifications, and 20-second throttled `moneytracker:refresh-data` sync on tab focus/visibility.
+  - Web and Android both display an Upcoming Alerts bell aggregating recurring expenses, unsettled variable bills, credit card statement dues, and open/overdue debts (with a live debt badge), per-day dismissal, optional browser notifications, and 20-second throttled `moneytracker:refresh-data` sync on tab focus/visibility.
 - **Installments & All-Time Search**:
   - Multi-month installments created from Expenses, Calendar, or Dashboard share an `installment_group_id` (`1..N`) and surface in the collapsible **Installment Tracker** on Expenses with progress bars, next due/end dates, group editing, and future installment cleanup.
   - **All-Time Global Search** (`Ctrl K` / `"All-Time Search"` / `"All Months"`) searches across all expenses and income with type, date range, category, and payment method filters, live totals, jump-to-month navigation, and 1-click CSV export.
 - **Data Safety, Categories & Settings**:
-  - Categories support renaming/icon editing, server-backed merging (`merge_categories`), and usage count warnings before deletion; payment methods show usage counts before deletion and inline billing cycle configuration for credit cards.
-  - **Data Safety & Backups** exports all transactions to formula-safe CSV, downloads schema-versioned full JSON backups, and validates backup files before storage.
+  - Settings is organized into **3 tabs** for cleaner navigation across account/app preferences, categories & payment methods, and data safety.
+  - Categories support renaming/icon editing, optional **monthly caps**, server-backed merging (`merge_categories`), and usage count warnings before deletion; payment methods show usage counts before deletion and inline billing cycle configuration for credit cards.
+  - **Data Safety & Backups** exports all transactions to formula-safe CSV, downloads schema-versioned full JSON backups, validates and **restores JSON backups**, and supports **bank/card CSV statement import**.
 - **Variable Bills & Sinking Funds**:
   - Variable/capped expense rules reserve their monthly cap while unsettled, deduct overages from Wants immediately, and split settled leftovers by `spillover_wants_pct` (50% Wants / 50% Emergency default) when marked settled.
   - Sinking funds track goal targets, saved amounts, target dates, cadence (`one_time`, `semi_annual`, `annual`), optional monthly overrides, and quick top-ups.
 - **Expenses & Income Ledgers**:
-  - Month-scoped Expense ledger tracks **Total Spent**, **Essential**, and **Wants** totals, Essential/Non-Essential classification (auto-defaulted from category), optional linkage to a Variable Bill, multi-category/payment-method filters, inline calculator, and multi-month installment batching.
-  - Month-scoped Income ledger tracks **Total Income** and **Expected Remaining** unposted recurring income.
+  - Month-scoped Expense ledger tracks **Total Spent**, **Essential**, and **Wants** totals, Essential/Non-Essential classification (auto-defaulted from category), optional linkage to a Variable Bill, multi-category/payment-method filters, **bulk actions**, **category monthly cap** indicators, sticky date headers on Web, **receipt photo attachments**, inline calculator, and multi-month installment batching.
+  - Month-scoped Income ledger tracks **Total Income** and **Expected Remaining** unposted recurring income, with bulk actions and shared active month selection.
 - **Calendar & Recurring Engine**:
   - Calendar-anchored recurring rules support 5 frequencies (`monthly` with `end_of_month` & month-length clamping, `flexible_monthly`, `interval`, `semi_annual`, `annual`), Essential/Non-Essential tagging, and Variable Bill caps.
   - `useAutoPost` deduplicates strictly by `recurring_id` in the target `(year, month)` and skips `flexible_monthly` and `is_variable_bill` rules.

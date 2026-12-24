@@ -21,12 +21,16 @@ import {
   Bell,
   BellOff,
   X,
+  DatabaseBackup,
+  FileSpreadsheet,
+  Zap,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import { useCategories } from '../hooks/useCategories';
 import { usePaymentMethods } from '../hooks/usePaymentMethods';
 import { useWallets } from '../hooks/useWallets';
+import { useExpenseTemplates } from '../hooks/useExpenseTemplates';
 import { useDashboard } from '../hooks/useDashboard';
 import { useBudgetPlan } from '../hooks/useBudgetPlan';
 import { useExpenses } from '../hooks/useExpenses';
@@ -39,15 +43,19 @@ import {
   computeInstallmentPlans,
   computeMonthCloseoutSummary,
   computeUpcomingBillReminders,
+  formatPesoCompact,
   isSchemaMissingError,
   listCreditCardStatements,
+  toCents,
   todayLocalYmd,
+  V2_10_MIGRATION_REQUIRED_ERROR,
 } from '../utils/budgetMath';
 import {
   buildTransactionsCsv,
   buildFullBackupJson,
   validateBackupJson,
 } from '../utils/dataSafetyExport';
+import { formatCurrency } from '../utils/format';
 import {
   LEDGER_START_MONTH,
   LEDGER_START_YEAR,
@@ -58,6 +66,8 @@ import CategoryForm from '../components/CategoryForm';
 import CategoryIcon from '../components/CategoryIcon';
 import MonthSelector from '../components/MonthSelector';
 import AiExportModal from '../components/AiExportModal';
+import BackupRestoreModal from '../components/BackupRestoreModal';
+import CsvImportModal from '../components/CsvImportModal';
 import './Settings.css';
 
 function ordinalDay(n) {
@@ -96,54 +106,28 @@ const DEFAULT_CATEGORIES = [
   { name: 'Technology', icon: 'tech', sort_order: 9 },
   { name: 'Healthcare', icon: 'health', sort_order: 10 },
   { name: 'Service', icon: 'service', sort_order: 11 },
-  { name: 'Clothing', icon: 'clothing', sort_order: 12 }
+  { name: 'Clothing', icon: 'clothing', sort_order: 12 },
+];
+
+const SETTINGS_TABS = [
+  { id: 'accounts', label: 'Accounts & Categories' },
+  { id: 'reminders', label: 'Reminders' },
+  { id: 'backups', label: 'Backups & Export' },
 ];
 
 const WEB_NOTIF_STORAGE_KEY = 'mt_web_bill_notifications';
 
-const Settings = () => {
-  const { user } = useAuth();
-  const {
-    categories,
-    addCategory,
-    updateCategory,
-    deleteCategory,
-    getCategoryUsageCount,
-    mergeCategory,
-  } = useCategories();
-  const {
-    paymentMethods,
-    addPaymentMethod,
-    updatePaymentMethod,
-    deletePaymentMethod,
-    updatePaymentMethodOrder,
-    getPaymentMethodUsageCount,
-  } = usePaymentMethods();
-  const { wallets } = useWallets();
-  const { showToast, confirm } = useFeedback();
-
-  const [showCategoryForm, setShowCategoryForm] = useState(false);
-  const [editingCategory, setEditingCategory] = useState(null);
-  const [mergingCategory, setMergingCategory] = useState(null);
-  const [mergeTargetId, setMergeTargetId] = useState('');
-  const [isMerging, setIsMerging] = useState(false);
-  const [isSeeding, setIsSeeding] = useState(false);
-
-  // Billing cycle inline editor state
-  const [editingBillingPmId, setEditingBillingPmId] = useState(null);
-  const [billingCutoffDay, setBillingCutoffDay] = useState('');
-  const [billingDueMode, setBillingDueMode] = useState('days'); // 'days' | 'fixed'
-  const [billingDueDays, setBillingDueDays] = useState('25');
-  const [billingFixedDueDay, setBillingFixedDueDay] = useState('');
-  const [savingBillingPmId, setSavingBillingPmId] = useState(null);
-
-  // Data Safety & Backups state
+// Heavy data hooks live ONLY inside this lazy-mounted child tab
+const BackupsExportTab = ({ user, categories, paymentMethods, wallets, templates, showToast }) => {
   const [isExportingCsv, setIsExportingCsv] = useState(false);
   const [isExportingJson, setIsExportingJson] = useState(false);
   const [backupVerification, setBackupVerification] = useState(null);
+  const [showRestoreModal, setShowRestoreModal] = useState(false);
+  const [showCsvImportModal, setShowCsvImportModal] = useState(false);
+  const [csvExistingExpenses, setCsvExistingExpenses] = useState([]);
+  const [csvExistingIncome, setCsvExistingIncome] = useState([]);
   const backupFileInputRef = useRef(null);
 
-  // AI Finance Export state & data
   const currentDate = new Date();
   const initialExportPeriod = clampToLedgerStart(
     currentDate.getMonth(),
@@ -154,7 +138,10 @@ const Settings = () => {
   const [showAiExport, setShowAiExport] = useState(false);
 
   const { fetchDashboardData, data: dashboardData, loading: dashLoading } = useDashboard();
-  const { expenses: monthExpenses, fetchAllExpenses } = useExpenses(exportMonth, exportYear);
+  const { expenses: monthExpenses, fetchAllExpenses, insertExpensesBatch } = useExpenses(
+    exportMonth,
+    exportYear,
+  );
   const { income: monthIncome, fetchAllIncome } = useIncome(exportMonth, exportYear);
   const { recurring } = useRecurring();
   const { debts, paymentsByDebt } = useDebts();
@@ -163,28 +150,8 @@ const Settings = () => {
     sinkingFunds,
     variableBillMonths,
     bucketTransfers,
-    saveBudgetSettings,
     computePlan,
-  } = useBudgetPlan(
-    exportMonth,
-    exportYear,
-  );
-  const [savingAutoSort, setSavingAutoSort] = useState(false);
-
-  // Web Bill Reminder Notifications state
-  const notificationsSupported =
-    typeof window !== 'undefined' && typeof window.Notification !== 'undefined';
-  const [notifPermission, setNotifPermission] = useState(() =>
-    notificationsSupported ? window.Notification.permission : 'unsupported',
-  );
-  const [webBillNotifsEnabled, setWebBillNotifsEnabled] = useState(() => {
-    try {
-      return window.localStorage.getItem(WEB_NOTIF_STORAGE_KEY) === 'true';
-    } catch {
-      return false;
-    }
-  });
-  const [togglingNotifs, setTogglingNotifs] = useState(false);
+  } = useBudgetPlan(exportMonth, exportYear);
 
   useEffect(() => {
     fetchDashboardData(exportMonth, exportYear, 'monthly');
@@ -312,6 +279,507 @@ const Settings = () => {
     ],
   );
 
+  const handleExportAllTransactionsCsv = async () => {
+    setIsExportingCsv(true);
+    try {
+      const [expRes, incRes] = await Promise.all([fetchAllExpenses(), fetchAllIncome()]);
+      if (expRes?.error || incRes?.error) {
+        showToast(expRes?.error || incRes?.error || 'Failed to load transactions.', 'error');
+        return;
+      }
+      const csv = buildTransactionsCsv({
+        expenses: expRes?.data || [],
+        income: incRes?.data || [],
+        categories,
+        paymentMethods,
+        wallets,
+      });
+      const today = todayLocalYmd();
+      downloadTextFile(
+        '\uFEFF' + csv,
+        `money-tracker-transactions-${today}.csv`,
+        'text/csv;charset=utf-8;',
+      );
+      showToast(
+        `Exported ${(expRes?.data || []).length + (incRes?.data || []).length} transactions to CSV`,
+        'success',
+      );
+    } finally {
+      setIsExportingCsv(false);
+    }
+  };
+
+  const handleDownloadFullJsonBackup = async () => {
+    setIsExportingJson(true);
+    try {
+      const [expRes, incRes] = await Promise.all([fetchAllExpenses(), fetchAllIncome()]);
+      if (expRes?.error || incRes?.error) {
+        showToast(expRes?.error || incRes?.error || 'Failed to fetch full ledger data.', 'error');
+        return;
+      }
+
+      let categoryKeywordStats = [];
+      if (user?.id) {
+        try {
+          const statsRes = await supabase
+            .from('category_keyword_stats')
+            .select('*')
+            .eq('user_id', user.id);
+          if (!statsRes.error && Array.isArray(statsRes.data)) {
+            categoryKeywordStats = statsRes.data;
+          } else if (statsRes.error && !isSchemaMissingError(statsRes.error)) {
+            categoryKeywordStats = [];
+          }
+        } catch {
+          categoryKeywordStats = [];
+        }
+      }
+
+      const jsonStr = buildFullBackupJson({
+        exportedAt: new Date().toISOString(),
+        appVersion: versionInfo.version,
+        wallets,
+        categories,
+        paymentMethods,
+        expenses: expRes?.data || [],
+        income: incRes?.data || [],
+        recurring,
+        budgetSettings,
+        sinkingFunds,
+        variableBillMonths,
+        bucketTransfers,
+        debts,
+        debtPayments: Object.values(paymentsByDebt || {}).flat(),
+        categoryKeywordStats,
+        expenseTemplates: templates || [],
+      });
+      const today = todayLocalYmd();
+      downloadTextFile(
+        jsonStr,
+        `money-tracker-backup-${today}.json`,
+        'application/json;charset=utf-8;',
+      );
+      showToast('Full JSON backup downloaded', 'success');
+    } finally {
+      setIsExportingJson(false);
+    }
+  };
+
+  const handleVerifyBackupFileChange = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    try {
+      const rawText = await file.text();
+      const result = validateBackupJson(rawText);
+      setBackupVerification({
+        fileName: file.name,
+        result,
+      });
+      if (result.valid) {
+        showToast(
+          `Backup verified: ${result.summary?.totalRecords ?? 0} total records`,
+          'success',
+        );
+      } else {
+        showToast('Backup verification found errors', 'error');
+      }
+    } catch (err) {
+      showToast(`Could not read backup file: ${err.message}`, 'error');
+    }
+  };
+
+  const handleOpenCsvImport = async () => {
+    const [expRes, incRes] = await Promise.all([fetchAllExpenses(), fetchAllIncome()]);
+    setCsvExistingExpenses(expRes?.data || []);
+    setCsvExistingIncome(incRes?.data || []);
+    setShowCsvImportModal(true);
+  };
+
+  const handleImportIncomeBatch = async (incomePayloads) => {
+    if (!user?.id || !Array.isArray(incomePayloads) || incomePayloads.length === 0) {
+      return { insertedCount: 0, error: null };
+    }
+    const rows = incomePayloads.map((row) => ({ ...row, user_id: user.id }));
+    let insertedCount = 0;
+    const errors = [];
+    for (let i = 0; i < rows.length; i += 100) {
+      const chunk = rows.slice(i, i + 100);
+      const { data: inserted, error: err } = await supabase
+        .from('income')
+        .insert(chunk)
+        .select('id');
+      if (err) errors.push(err.message || 'Income insert failed.');
+      else insertedCount += (inserted || chunk).length;
+    }
+    return {
+      insertedCount,
+      error: errors.length > 0 ? errors.join(' ') : null,
+    };
+  };
+
+  return (
+    <div className="set-grid">
+      <section
+        className="set-section set-section--full"
+        aria-labelledby="settings-data-safety-heading"
+      >
+        <div className="set-section-head">
+          <div className="set-section-title">
+            <span className="set-section-icon set-section-icon--emerald" aria-hidden="true">
+              <ShieldCheck size={17} />
+            </span>
+            <h2 id="settings-data-safety-heading">Data Safety &amp; Backups</h2>
+          </div>
+        </div>
+
+        <div className="set-card set-backup-card">
+          <div className="set-ai-export-body">
+            <div className="set-ai-export-copy">
+              <h3>Export, Verify, Restore &amp; Import</h3>
+              <p>
+                Download CSV/JSON snapshots, verify backup files, restore safely with Merge or
+                Replace All, or import bank/GCash CSV statements with automatic duplicate detection.
+              </p>
+            </div>
+
+            <div className="set-backup-actions">
+              <button
+                type="button"
+                className="set-secondary-btn"
+                onClick={handleExportAllTransactionsCsv}
+                disabled={isExportingCsv}
+              >
+                <Download size={15} aria-hidden="true" />
+                <span>{isExportingCsv ? 'Exporting CSV...' : 'Export CSV'}</span>
+              </button>
+
+              <button
+                type="button"
+                className="set-primary-btn"
+                onClick={handleDownloadFullJsonBackup}
+                disabled={isExportingJson}
+              >
+                <FileJson size={15} aria-hidden="true" />
+                <span>{isExportingJson ? 'Preparing Backup...' : 'Full JSON Backup'}</span>
+              </button>
+
+              <button
+                type="button"
+                className="set-secondary-btn"
+                onClick={() => backupFileInputRef.current?.click()}
+              >
+                <ShieldCheck size={15} aria-hidden="true" />
+                <span>Verify Backup</span>
+              </button>
+              <input
+                ref={backupFileInputRef}
+                type="file"
+                accept=".json,application/json"
+                className="sr-only"
+                onChange={handleVerifyBackupFileChange}
+                aria-label="Select JSON backup file to verify"
+              />
+
+              <button
+                type="button"
+                className="set-secondary-btn"
+                onClick={() => setShowRestoreModal(true)}
+              >
+                <DatabaseBackup size={15} aria-hidden="true" />
+                <span>Restore Backup</span>
+              </button>
+
+              <button
+                type="button"
+                className="set-secondary-btn"
+                onClick={handleOpenCsvImport}
+              >
+                <FileSpreadsheet size={15} aria-hidden="true" />
+                <span>Import Bank / GCash CSV</span>
+              </button>
+            </div>
+          </div>
+
+          {backupVerification && (
+            <div
+              className={`set-verify-result ${
+                backupVerification.result.valid ? 'is-valid' : 'is-invalid'
+              }`}
+              role="status"
+            >
+              <div className="set-verify-head">
+                <div className="set-verify-title-wrap">
+                  {backupVerification.result.valid ? (
+                    <CheckCircle2 size={17} className="is-valid-icon" aria-hidden="true" />
+                  ) : (
+                    <AlertTriangle size={17} className="is-invalid-icon" aria-hidden="true" />
+                  )}
+                  <div>
+                    <strong>
+                      {backupVerification.fileName}:{' '}
+                      {backupVerification.result.valid
+                        ? 'Backup Integrity Verified'
+                        : 'Backup Validation Failed'}
+                    </strong>
+                    {backupVerification.result.summary && (
+                      <p className="set-verify-meta">
+                        Schema v{backupVerification.result.summary.schemaVersion || '?'} · App v
+                        {backupVerification.result.summary.appVersion || '?'} ·{' '}
+                        {backupVerification.result.summary.totalRecords} total records
+                        {backupVerification.result.summary.hasBudgetSettings
+                          ? ' · Budget settings included'
+                          : ''}
+                      </p>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="set-icon-btn"
+                  onClick={() => setBackupVerification(null)}
+                  aria-label="Dismiss verification result"
+                >
+                  <X size={15} />
+                </button>
+              </div>
+
+              {backupVerification.result.summary?.counts && (
+                <div className="set-verify-counts">
+                  {Object.entries(backupVerification.result.summary.counts).map(
+                    ([tableKey, count]) => (
+                      <span key={tableKey} className="set-verify-count-pill tabular-nums">
+                        {tableKey}: <strong>{count}</strong>
+                      </span>
+                    ),
+                  )}
+                </div>
+              )}
+
+              {backupVerification.result.errors.length > 0 && (
+                <ul className="set-verify-list is-errors">
+                  {backupVerification.result.errors.map((errMsg, idx) => (
+                    <li key={idx}>{errMsg}</li>
+                  ))}
+                </ul>
+              )}
+
+              {backupVerification.result.warnings.length > 0 && (
+                <ul className="set-verify-list is-warnings">
+                  {backupVerification.result.warnings.map((warnMsg, idx) => (
+                    <li key={idx}>{warnMsg}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </div>
+      </section>
+
+      <section
+        className="set-section set-section--full"
+        aria-labelledby="settings-ai-export-heading"
+      >
+        <div className="set-section-head">
+          <div className="set-section-title">
+            <span className="set-section-icon set-section-icon--violet" aria-hidden="true">
+              <Sparkles size={17} />
+            </span>
+            <h2 id="settings-ai-export-heading">AI Finance Export</h2>
+          </div>
+        </div>
+
+        <div className="set-card set-ai-export-card">
+          <div className="set-ai-export-body">
+            <div className="set-ai-export-copy">
+              <h3>Complete Financial Snapshot</h3>
+              <p>
+                Export all Dashboard KPIs, 6-month trends, category averages, recurring expenses &amp;
+                subscriptions, budget waterfall, credit card statements, installments, sinking funds,
+                and full transaction history for any AI (ChatGPT, Claude, Gemini).
+              </p>
+            </div>
+
+            <div className="set-ai-export-controls">
+              <MonthSelector
+                month={exportMonth}
+                year={exportYear}
+                minMonth={LEDGER_START_MONTH}
+                minYear={LEDGER_START_YEAR}
+                onChange={(m, y) => {
+                  setExportMonth(m);
+                  setExportYear(y);
+                }}
+              />
+              <button
+                type="button"
+                className="set-primary-btn"
+                onClick={() => setShowAiExport(true)}
+                disabled={dashLoading && !dashboardData}
+              >
+                <Sparkles size={15} aria-hidden="true" />
+                <span>{dashLoading && !dashboardData ? 'Loading...' : 'Export for AI'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <BackupRestoreModal
+        isOpen={showRestoreModal}
+        onClose={() => setShowRestoreModal(false)}
+        userId={user?.id}
+        onRestoreComplete={(res) => {
+          if (res?.ok) showToast('Backup restored successfully', 'success');
+          else showToast('Restore finished with some errors', 'warning');
+        }}
+      />
+
+      <CsvImportModal
+        isOpen={showCsvImportModal}
+        onClose={() => setShowCsvImportModal(false)}
+        categories={categories}
+        paymentMethods={paymentMethods}
+        wallets={wallets}
+        existingExpenses={csvExistingExpenses}
+        existingIncome={csvExistingIncome}
+        insertExpensesBatch={insertExpensesBatch}
+        importIncomeBatch={handleImportIncomeBatch}
+        onImportComplete={({ expensesInserted, incomeInserted, errors }) => {
+          if (errors?.length > 0) {
+            showToast('CSV import completed with errors', 'warning');
+          } else {
+            showToast(
+              `Imported ${expensesInserted} expense(s) and ${incomeInserted} income row(s)`,
+              'success',
+            );
+          }
+        }}
+      />
+
+      <AiExportModal
+        isOpen={showAiExport}
+        onClose={() => setShowAiExport(false)}
+        periodLabel={exportPeriodLabel}
+        year={exportYear}
+        month={exportMonth + 1}
+        plan={exportPlan}
+        prevPlan={exportPrevPlan}
+        budgetSettings={budgetSettings}
+        cashOnHand={dashboardData?.cashOnHand}
+        dashboardData={dashboardData}
+        recurring={recurring}
+        sinkingFunds={sinkingFunds}
+        monthExpenses={monthExpenses}
+        monthIncome={monthIncome}
+        allExpenses={dashboardData?.allExpenses}
+        allIncome={dashboardData?.allIncome}
+        categories={categories}
+        wallets={wallets}
+        paymentMethods={paymentMethods}
+        variableBillMonths={variableBillMonths}
+        bucketTransfers={bucketTransfers}
+        creditCardStatements={exportCreditCardStatements}
+        installmentPlans={exportInstallmentPlans}
+        monthCloseout={exportMonthCloseout}
+        upcomingReminders={exportUpcomingReminders}
+      />
+    </div>
+  );
+};
+
+const Settings = () => {
+  const { user } = useAuth();
+  const {
+    categories,
+    addCategory,
+    updateCategory,
+    deleteCategory,
+    getCategoryUsageCount,
+    mergeCategory,
+  } = useCategories();
+  const {
+    paymentMethods,
+    addPaymentMethod,
+    updatePaymentMethod,
+    deletePaymentMethod,
+    updatePaymentMethodOrder,
+    getPaymentMethodUsageCount,
+  } = usePaymentMethods();
+  const { wallets } = useWallets();
+  const {
+    templates,
+    createTemplate,
+    updateTemplate,
+    deleteTemplate,
+    migrationMissing: templatesMigrationMissing,
+  } = useExpenseTemplates();
+  const { showToast, confirm } = useFeedback();
+
+  const [activeTab, setActiveTab] = useState('accounts');
+
+  const [showCategoryForm, setShowCategoryForm] = useState(false);
+  const [editingCategory, setEditingCategory] = useState(null);
+  const [mergingCategory, setMergingCategory] = useState(null);
+  const [mergeTargetId, setMergeTargetId] = useState('');
+  const [isMerging, setIsMerging] = useState(false);
+  const [isSeeding, setIsSeeding] = useState(false);
+
+  // Lightweight auto_sort_categories flag without mounting heavy useBudgetPlan
+  const [autoSortCategoriesEnabled, setAutoSortCategoriesEnabled] = useState(true);
+  const [savingAutoSort, setSavingAutoSort] = useState(false);
+
+  useEffect(() => {
+    if (!user?.id) return;
+    let active = true;
+    supabase
+      .from('budget_settings')
+      .select('auto_sort_categories')
+      .eq('user_id', user.id)
+      .maybeSingle()
+      .then(({ data, error }) => {
+        if (!active || error || !data) return;
+        setAutoSortCategoriesEnabled(data.auto_sort_categories !== false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [user?.id]);
+
+  // Billing cycle inline editor state
+  const [editingBillingPmId, setEditingBillingPmId] = useState(null);
+  const [billingCutoffDay, setBillingCutoffDay] = useState('');
+  const [billingDueMode, setBillingDueMode] = useState('days');
+  const [billingDueDays, setBillingDueDays] = useState('25');
+  const [billingFixedDueDay, setBillingFixedDueDay] = useState('');
+  const [savingBillingPmId, setSavingBillingPmId] = useState(null);
+
+  // Quick Expense Templates Manager state
+  const [editingTemplateId, setEditingTemplateId] = useState(null);
+  const [tplName, setTplName] = useState('');
+  const [tplAmount, setTplAmount] = useState('');
+  const [tplDesc, setTplDesc] = useState('');
+  const [tplCatId, setTplCatId] = useState('');
+  const [tplPmId, setTplPmId] = useState('');
+  const [tplClass, setTplClass] = useState('non_essential');
+  const [savingTemplate, setSavingTemplate] = useState(false);
+
+  // Web Bill Reminder Notifications state
+  const notificationsSupported =
+    typeof window !== 'undefined' && typeof window.Notification !== 'undefined';
+  const [notifPermission, setNotifPermission] = useState(() =>
+    notificationsSupported ? window.Notification.permission : 'unsupported',
+  );
+  const [webBillNotifsEnabled, setWebBillNotifsEnabled] = useState(() => {
+    try {
+      return window.localStorage.getItem(WEB_NOTIF_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [togglingNotifs, setTogglingNotifs] = useState(false);
+
   // Drag and Drop state
   const [draggedIdx, setDraggedIdx] = useState(null);
   const [dragOverIdx, setDragOverIdx] = useState(null);
@@ -322,6 +790,18 @@ const Settings = () => {
   const [pmBank, setPmBank] = useState('');
   const [pmNetwork, setPmNetwork] = useState('Visa');
 
+  const categoryMap = useMemo(() => {
+    const m = new Map();
+    categories.forEach((c) => m.set(c.id, c));
+    return m;
+  }, [categories]);
+
+  const pmMap = useMemo(() => {
+    const m = new Map();
+    paymentMethods.forEach((p) => m.set(p.id, p));
+    return m;
+  }, [paymentMethods]);
+
   const handleAddPaymentMethod = async (e) => {
     if (e) e.preventDefault();
     const trimmedDetails = pmDetails.trim();
@@ -330,7 +810,7 @@ const Settings = () => {
         pmType === 'credit'
           ? 'Enter the card last 4 digits'
           : 'Enter a bank or app name',
-        'warning'
+        'warning',
       );
       return;
     }
@@ -367,7 +847,7 @@ const Settings = () => {
       message: `${usageNote}Remove "${pm.label}" from your payment methods?`,
       confirmText: 'Delete',
       cancelText: 'Cancel',
-      variant: 'danger'
+      variant: 'danger',
     });
     if (!confirmed) return;
 
@@ -485,7 +965,7 @@ const Settings = () => {
       message: `${usageNote}Remove category "${cat.name}"?`,
       confirmText: 'Delete',
       cancelText: 'Cancel',
-      variant: 'danger'
+      variant: 'danger',
     });
     if (!confirmed) return;
 
@@ -526,123 +1006,14 @@ const Settings = () => {
     }
   };
 
-  const handleExportAllTransactionsCsv = async () => {
-    setIsExportingCsv(true);
-    try {
-      const [expRes, incRes] = await Promise.all([fetchAllExpenses(), fetchAllIncome()]);
-      if (expRes?.error || incRes?.error) {
-        showToast(expRes?.error || incRes?.error || 'Failed to load transactions.', 'error');
-        return;
-      }
-      const csv = buildTransactionsCsv({
-        expenses: expRes?.data || [],
-        income: incRes?.data || [],
-        categories,
-        paymentMethods,
-        wallets,
-      });
-      const today = todayLocalYmd();
-      downloadTextFile('\uFEFF' + csv, `money-tracker-transactions-${today}.csv`, 'text/csv;charset=utf-8;');
-      showToast(
-        `Exported ${(expRes?.data || []).length + (incRes?.data || []).length} transactions to CSV`,
-        'success',
-      );
-    } finally {
-      setIsExportingCsv(false);
-    }
-  };
-
-  const handleDownloadFullJsonBackup = async () => {
-    setIsExportingJson(true);
-    try {
-      const [expRes, incRes] = await Promise.all([fetchAllExpenses(), fetchAllIncome()]);
-      if (expRes?.error || incRes?.error) {
-        showToast(expRes?.error || incRes?.error || 'Failed to fetch full ledger data.', 'error');
-        return;
-      }
-
-      let categoryKeywordStats = [];
-      if (user?.id) {
-        try {
-          const statsRes = await supabase
-            .from('category_keyword_stats')
-            .select('*')
-            .eq('user_id', user.id);
-          if (!statsRes.error && Array.isArray(statsRes.data)) {
-            categoryKeywordStats = statsRes.data;
-          } else if (statsRes.error && !isSchemaMissingError(statsRes.error)) {
-            categoryKeywordStats = [];
-          }
-        } catch {
-          categoryKeywordStats = [];
-        }
-      }
-
-      const jsonStr = buildFullBackupJson({
-        exportedAt: new Date().toISOString(),
-        appVersion: versionInfo.version,
-        wallets,
-        categories,
-        paymentMethods,
-        expenses: expRes?.data || [],
-        income: incRes?.data || [],
-        recurring,
-        budgetSettings,
-        sinkingFunds,
-        variableBillMonths,
-        bucketTransfers,
-        debts,
-        debtPayments: Object.values(paymentsByDebt || {}).flat(),
-        categoryKeywordStats,
-      });
-      const today = todayLocalYmd();
-      downloadTextFile(
-        jsonStr,
-        `money-tracker-backup-${today}.json`,
-        'application/json;charset=utf-8;',
-      );
-      showToast('Full JSON backup downloaded', 'success');
-    } finally {
-      setIsExportingJson(false);
-    }
-  };
-
-  const handleVerifyBackupFileChange = async (e) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-
-    try {
-      const rawText = await file.text();
-      const result = validateBackupJson(rawText);
-      setBackupVerification({
-        fileName: file.name,
-        result,
-      });
-      if (result.valid) {
-        showToast(
-          `Backup verified: ${result.summary?.totalRecords ?? 0} total records`,
-          'success',
-        );
-      } else {
-        showToast('Backup verification found errors', 'error');
-      }
-    } catch (err) {
-      showToast(`Could not read backup file: ${err.message}`, 'error');
-    }
-  };
-
   const handleSeedCategories = async () => {
     if (isSeeding) return;
     setIsSeeding(true);
     try {
-      // 1. Clean up any duplicates
       const categoryCounts = {};
       for (const c of categories) {
         const lowerName = c.name.toLowerCase();
-        if (!categoryCounts[lowerName]) {
-          categoryCounts[lowerName] = [];
-        }
+        if (!categoryCounts[lowerName]) categoryCounts[lowerName] = [];
         categoryCounts[lowerName].push(c);
       }
 
@@ -657,7 +1028,6 @@ const Settings = () => {
         }
       }
 
-      // 2. Add any missing default categories
       const remainingNames = new Set(categories.map((c) => c.name.toLowerCase()));
       let addedCount = 0;
       for (const c of DEFAULT_CATEGORIES) {
@@ -680,7 +1050,6 @@ const Settings = () => {
     }
   };
 
-  // Drag and drop handlers
   const handleDragStart = (e, index) => {
     setDraggedIdx(index);
     e.dataTransfer.effectAllowed = 'move';
@@ -688,9 +1057,7 @@ const Settings = () => {
 
   const handleDragOver = (e, index) => {
     e.preventDefault();
-    if (dragOverIdx !== index) {
-      setDragOverIdx(index);
-    }
+    if (dragOverIdx !== index) setDragOverIdx(index);
   };
 
   const handleDrop = async (e, targetIdx) => {
@@ -725,20 +1092,21 @@ const Settings = () => {
     return <Banknote size={13} aria-hidden="true" />;
   };
 
-  const autoSortCategoriesEnabled = budgetSettings?.auto_sort_categories !== false;
-
   const handleToggleAutoSortCategories = async () => {
-    if (savingAutoSort) return;
+    if (savingAutoSort || !user?.id) return;
     const next = !autoSortCategoriesEnabled;
     setSavingAutoSort(true);
     try {
-      const res = await saveBudgetSettings({
-        ...budgetSettings,
-        auto_sort_categories: next,
-      });
-      if (res?.error) {
-        showToast(res.error, 'error');
+      const { error: err } = await supabase
+        .from('budget_settings')
+        .upsert(
+          { user_id: user.id, auto_sort_categories: next },
+          { onConflict: 'user_id' },
+        );
+      if (err) {
+        showToast(err.message || 'Failed to save preference', 'error');
       } else {
+        setAutoSortCategoriesEnabled(next);
         showToast(
           next
             ? 'Smart category auto-sorting enabled'
@@ -807,6 +1175,82 @@ const Settings = () => {
     }
   };
 
+  const resetTemplateForm = () => {
+    setEditingTemplateId(null);
+    setTplName('');
+    setTplAmount('');
+    setTplDesc('');
+    setTplCatId('');
+    setTplPmId('');
+    setTplClass('non_essential');
+  };
+
+  const handleEditTemplate = (tpl) => {
+    setEditingTemplateId(tpl.id);
+    setTplName(tpl.name || '');
+    setTplAmount(tpl.amount !== undefined && tpl.amount !== null ? String(tpl.amount) : '');
+    setTplDesc(tpl.description || '');
+    setTplCatId(tpl.category_id || '');
+    setTplPmId(tpl.payment_method_id || '');
+    setTplClass(tpl.expense_class === 'essential' ? 'essential' : 'non_essential');
+  };
+
+  const handleSaveTemplate = async (e) => {
+    e.preventDefault();
+    if (savingTemplate) return;
+    const trimmedName = tplName.trim();
+    const numericAmt = Number(tplAmount);
+    if (!trimmedName) {
+      showToast('Template name is required.', 'warning');
+      return;
+    }
+    if (!Number.isFinite(numericAmt) || numericAmt <= 0) {
+      showToast('Amount must be greater than zero.', 'warning');
+      return;
+    }
+
+    setSavingTemplate(true);
+    try {
+      const payload = {
+        name: trimmedName,
+        amount: numericAmt,
+        description: tplDesc.trim() || null,
+        category_id: tplCatId || null,
+        payment_method_id: tplPmId || null,
+        expense_class: tplClass,
+      };
+      const res = editingTemplateId
+        ? await updateTemplate(editingTemplateId, payload)
+        : await createTemplate(payload);
+      if (res?.error) {
+        showToast(res.error, 'error');
+        return;
+      }
+      showToast(editingTemplateId ? 'Template updated' : 'Template created', 'success');
+      resetTemplateForm();
+    } finally {
+      setSavingTemplate(false);
+    }
+  };
+
+  const handleDeleteTemplate = async (tpl) => {
+    const confirmed = await confirm({
+      title: 'Delete Template',
+      message: `Remove quick template "${tpl.name}"?`,
+      confirmText: 'Delete',
+      cancelText: 'Cancel',
+      variant: 'danger',
+    });
+    if (!confirmed) return;
+    const res = await deleteTemplate(tpl.id);
+    if (res?.error) {
+      showToast(res.error, 'error');
+    } else {
+      showToast('Template deleted', 'success');
+      if (editingTemplateId === tpl.id) resetTemplateForm();
+    }
+  };
+
   const webNotifStatusText = !notificationsSupported
     ? 'Not supported in this browser. Upcoming alerts still appear in the topbar bell.'
     : notifPermission === 'denied'
@@ -819,683 +1263,655 @@ const Settings = () => {
     <div className="settings-page">
       <header className="set-header">
         <h1>Settings</h1>
+        <div className="set-tabs" role="tablist" aria-label="Settings sections">
+          {SETTINGS_TABS.map((tab) => {
+            const isActive = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                className={`set-tab-btn ${isActive ? 'is-active' : ''}`}
+                onClick={() => setActiveTab(tab.id)}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
       </header>
 
-      <div className="set-grid">
-        {/* Payment Methods Section */}
-        <section className="set-section set-section--full" aria-labelledby="settings-pm-heading">
-          <div className="set-section-head">
-            <div className="set-section-title">
-              <span className="set-section-icon set-section-icon--violet" aria-hidden="true">
-                <CreditCard size={17} />
-              </span>
-              <h2 id="settings-pm-heading">Payment Methods</h2>
+      {activeTab === 'accounts' && (
+        <div className="set-grid">
+          {/* Payment Methods Section */}
+          <section className="set-section set-section--full" aria-labelledby="settings-pm-heading">
+            <div className="set-section-head">
+              <div className="set-section-title">
+                <span className="set-section-icon set-section-icon--violet" aria-hidden="true">
+                  <CreditCard size={17} />
+                </span>
+                <h2 id="settings-pm-heading">Payment Methods</h2>
+              </div>
+              <span className="set-count-pill">{paymentMethods.length}</span>
             </div>
-            <span className="set-count-pill">{paymentMethods.length}</span>
-          </div>
 
-          <div className="set-card">
-            <div className="set-list set-pm-list">
-              {paymentMethods.length === 0 ? (
-                <p className="set-empty-note">No payment methods configured yet.</p>
-              ) : (
-                paymentMethods.map((pm, idx) => {
-                  const isCredit = String(pm.type || '').toLowerCase() === 'credit';
-                  const isEditingBilling = editingBillingPmId === pm.id;
-                  const billingBadgeText = isCredit
-                    ? pm.statement_cutoff_day != null
-                      ? `Cut-off ${ordinalDay(pm.statement_cutoff_day)}${
-                          pm.due_days_after_cutoff != null
-                            ? ` · Due +${pm.due_days_after_cutoff}d`
-                            : pm.payment_due_day != null
-                              ? ` · Due ${ordinalDay(pm.payment_due_day)}`
-                              : ''
-                        }`
-                      : 'No billing cycle set'
-                    : null;
+            <div className="set-card">
+              <div className="set-list set-pm-list">
+                {paymentMethods.length === 0 ? (
+                  <p className="set-empty-note">No payment methods configured yet.</p>
+                ) : (
+                  paymentMethods.map((pm, idx) => {
+                    const isCredit = String(pm.type || '').toLowerCase() === 'credit';
+                    const isEditingBilling = editingBillingPmId === pm.id;
+                    const billingBadgeText = isCredit
+                      ? pm.statement_cutoff_day != null
+                        ? `Cut-off ${ordinalDay(pm.statement_cutoff_day)}${
+                            pm.due_days_after_cutoff != null
+                              ? ` · Due +${pm.due_days_after_cutoff}d`
+                              : pm.payment_due_day != null
+                                ? ` · Due ${ordinalDay(pm.payment_due_day)}`
+                                : ''
+                          }`
+                        : 'No billing cycle set'
+                      : null;
 
-                  return (
-                    <div key={pm.id} className="set-pm-entry">
-                      <div
-                        className={`set-pm-item ${draggedIdx === idx ? 'is-dragging' : ''} ${
-                          dragOverIdx === idx && draggedIdx !== idx ? 'is-drag-over' : ''
-                        }`}
-                        draggable={!isEditingBilling}
-                        onDragStart={(e) => handleDragStart(e, idx)}
-                        onDragOver={(e) => handleDragOver(e, idx)}
-                        onDrop={(e) => handleDrop(e, idx)}
-                        onDragEnd={handleDragEnd}
-                      >
-                        <div className="set-item-left">
-                          <span className="set-drag-handle" aria-hidden="true" title="Drag to reorder">
-                            <GripVertical size={16} />
-                          </span>
-                          <span className={`set-pm-badge set-pm-badge--${pm.type || 'cash'}`}>
-                            {renderPmIcon(pm.type)}
-                            <span>{pm.type}</span>
-                          </span>
-                          <div className="set-pm-label-stack">
-                            <span className="set-item-name">{pm.label}</span>
-                            {billingBadgeText && (
-                              <span
-                                className={`set-pm-cycle-pill ${
-                                  pm.statement_cutoff_day != null ? 'is-configured' : ''
-                                }`}
+                    return (
+                      <div key={pm.id} className="set-pm-entry">
+                        <div
+                          className={`set-pm-item ${draggedIdx === idx ? 'is-dragging' : ''} ${
+                            dragOverIdx === idx && draggedIdx !== idx ? 'is-drag-over' : ''
+                          }`}
+                          draggable={!isEditingBilling}
+                          onDragStart={(e) => handleDragStart(e, idx)}
+                          onDragOver={(e) => handleDragOver(e, idx)}
+                          onDrop={(e) => handleDrop(e, idx)}
+                          onDragEnd={handleDragEnd}
+                        >
+                          <div className="set-item-left">
+                            <span className="set-drag-handle" aria-hidden="true" title="Drag to reorder">
+                              <GripVertical size={16} />
+                            </span>
+                            <span className={`set-pm-badge set-pm-badge--${pm.type || 'cash'}`}>
+                              {renderPmIcon(pm.type)}
+                              <span>{pm.type}</span>
+                            </span>
+                            <div className="set-pm-label-stack">
+                              <span className="set-item-name">{pm.label}</span>
+                              {billingBadgeText && (
+                                <span
+                                  className={`set-pm-cycle-pill ${
+                                    pm.statement_cutoff_day != null ? 'is-configured' : ''
+                                  }`}
+                                >
+                                  {billingBadgeText}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="set-pm-actions">
+                            {isCredit && (
+                              <button
+                                type="button"
+                                className={`set-cycle-btn ${isEditingBilling ? 'is-active' : ''}`}
+                                onClick={() => handleOpenBillingEditor(pm)}
                               >
-                                {billingBadgeText}
-                              </span>
+                                <CalendarClock size={13} aria-hidden="true" />
+                                <span>{isEditingBilling ? 'Close' : 'Edit Billing Cycle'}</span>
+                              </button>
                             )}
+                            <button
+                              type="button"
+                              className="set-icon-btn set-icon-btn--delete"
+                              onClick={() => handleDeletePaymentMethod(pm)}
+                              aria-label={`Delete payment method ${pm.label}`}
+                              title="Delete payment method"
+                            >
+                              <Trash2 size={15} />
+                            </button>
                           </div>
                         </div>
 
-                        <div className="set-pm-actions">
-                          {isCredit && (
-                            <button
-                              type="button"
-                              className={`set-cycle-btn ${isEditingBilling ? 'is-active' : ''}`}
-                              onClick={() => handleOpenBillingEditor(pm)}
-                            >
-                              <CalendarClock size={13} aria-hidden="true" />
-                              <span>{isEditingBilling ? 'Close' : 'Edit Billing Cycle'}</span>
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            className="set-icon-btn set-icon-btn--delete"
-                            onClick={() => handleDeletePaymentMethod(pm)}
-                            aria-label={`Delete payment method ${pm.label}`}
-                            title="Delete payment method"
+                        {isCredit && isEditingBilling && (
+                          <form
+                            className="set-billing-editor"
+                            onSubmit={(e) => handleSaveBillingCycle(e, pm)}
                           >
-                            <Trash2 size={15} />
-                          </button>
-                        </div>
-                      </div>
-
-                      {isCredit && isEditingBilling && (
-                        <form
-                          className="set-billing-editor"
-                          onSubmit={(e) => handleSaveBillingCycle(e, pm)}
-                        >
-                          <div className="set-billing-grid">
-                            <div className="set-billing-field">
-                              <label htmlFor={`cutoff-${pm.id}`}>Cut-off Day (1–31)</label>
-                              <input
-                                id={`cutoff-${pm.id}`}
-                                type="number"
-                                min="1"
-                                max="31"
-                                className="set-input"
-                                placeholder="e.g. 8"
-                                value={billingCutoffDay}
-                                onChange={(e) => setBillingCutoffDay(e.target.value)}
-                              />
-                            </div>
-
-                            <div className="set-billing-field">
-                              <label>Due Date Rule</label>
-                              <div className="set-billing-mode-tabs" role="group" aria-label="Due date calculation mode">
-                                <button
-                                  type="button"
-                                  className={`set-billing-tab ${
-                                    billingDueMode === 'days' ? 'is-active' : ''
-                                  }`}
-                                  onClick={() => setBillingDueMode('days')}
-                                >
-                                  Days After Cut-off
-                                </button>
-                                <button
-                                  type="button"
-                                  className={`set-billing-tab ${
-                                    billingDueMode === 'fixed' ? 'is-active' : ''
-                                  }`}
-                                  onClick={() => setBillingDueMode('fixed')}
-                                >
-                                  Fixed Day
-                                </button>
-                              </div>
-                            </div>
-
-                            {billingDueMode === 'days' ? (
+                            <div className="set-billing-grid">
                               <div className="set-billing-field">
-                                <label htmlFor={`duedays-${pm.id}`}>Days After Cut-off (1–60)</label>
+                                <label htmlFor={`cutoff-${pm.id}`}>Cut-off Day (1–31)</label>
                                 <input
-                                  id={`duedays-${pm.id}`}
-                                  type="number"
-                                  min="1"
-                                  max="60"
-                                  className="set-input"
-                                  placeholder="e.g. 25"
-                                  value={billingDueDays}
-                                  onChange={(e) => setBillingDueDays(e.target.value)}
-                                />
-                              </div>
-                            ) : (
-                              <div className="set-billing-field">
-                                <label htmlFor={`fixeddue-${pm.id}`}>Fixed Due Day (1–31)</label>
-                                <input
-                                  id={`fixeddue-${pm.id}`}
+                                  id={`cutoff-${pm.id}`}
                                   type="number"
                                   min="1"
                                   max="31"
                                   className="set-input"
-                                  placeholder="e.g. 2"
-                                  value={billingFixedDueDay}
-                                  onChange={(e) => setBillingFixedDueDay(e.target.value)}
+                                  placeholder="e.g. 8"
+                                  value={billingCutoffDay}
+                                  onChange={(e) => setBillingCutoffDay(e.target.value)}
                                 />
                               </div>
-                            )}
-                          </div>
 
-                          <div className="set-billing-footer">
-                            <span className="set-billing-preview" role="status">
-                              {billingPreviewText}
-                            </span>
-                            <div className="set-billing-btns">
-                              <button
-                                type="button"
-                                className="set-secondary-btn"
-                                onClick={() => setEditingBillingPmId(null)}
-                                disabled={savingBillingPmId === pm.id}
-                              >
-                                Cancel
-                              </button>
-                              <button
-                                type="submit"
-                                className="set-primary-btn"
-                                disabled={savingBillingPmId === pm.id}
-                              >
-                                {savingBillingPmId === pm.id ? 'Saving...' : 'Save Cycle'}
-                              </button>
+                              <div className="set-billing-field">
+                                <label>Due Date Rule</label>
+                                <div className="set-billing-mode-tabs" role="group" aria-label="Due date calculation mode">
+                                  <button
+                                    type="button"
+                                    className={`set-billing-tab ${
+                                      billingDueMode === 'days' ? 'is-active' : ''
+                                    }`}
+                                    onClick={() => setBillingDueMode('days')}
+                                  >
+                                    Days After Cut-off
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className={`set-billing-tab ${
+                                      billingDueMode === 'fixed' ? 'is-active' : ''
+                                    }`}
+                                    onClick={() => setBillingDueMode('fixed')}
+                                  >
+                                    Fixed Day
+                                  </button>
+                                </div>
+                              </div>
+
+                              {billingDueMode === 'days' ? (
+                                <div className="set-billing-field">
+                                  <label htmlFor={`duedays-${pm.id}`}>Days After Cut-off (1–60)</label>
+                                  <input
+                                    id={`duedays-${pm.id}`}
+                                    type="number"
+                                    min="1"
+                                    max="60"
+                                    className="set-input"
+                                    placeholder="e.g. 25"
+                                    value={billingDueDays}
+                                    onChange={(e) => setBillingDueDays(e.target.value)}
+                                  />
+                                </div>
+                              ) : (
+                                <div className="set-billing-field">
+                                  <label htmlFor={`fixeddue-${pm.id}`}>Fixed Due Day (1–31)</label>
+                                  <input
+                                    id={`fixeddue-${pm.id}`}
+                                    type="number"
+                                    min="1"
+                                    max="31"
+                                    className="set-input"
+                                    placeholder="e.g. 2"
+                                    value={billingFixedDueDay}
+                                    onChange={(e) => setBillingFixedDueDay(e.target.value)}
+                                  />
+                                </div>
+                              )}
                             </div>
-                          </div>
-                        </form>
-                      )}
-                    </div>
-                  );
-                })
-              )}
-            </div>
 
-            <form className="set-inline-box set-pm-form" onSubmit={handleAddPaymentMethod}>
-              <div className="set-pm-fields">
-                <select
-                  className="set-select"
-                  aria-label="Payment method type"
-                  value={pmType}
-                  onChange={(e) => setPmType(e.target.value)}
-                >
-                  <option value="credit">Credit Card</option>
-                  <option value="debit">Debit Card</option>
-                  <option value="cash">Cash / E-Wallet</option>
-                </select>
+                            <div className="set-billing-footer">
+                              <span className="set-billing-preview" role="status">
+                                {billingPreviewText}
+                              </span>
+                              <div className="set-billing-btns">
+                                <button
+                                  type="button"
+                                  className="set-secondary-btn"
+                                  onClick={() => setEditingBillingPmId(null)}
+                                  disabled={savingBillingPmId === pm.id}
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="submit"
+                                  className="set-primary-btn"
+                                  disabled={savingBillingPmId === pm.id}
+                                >
+                                  {savingBillingPmId === pm.id ? 'Saving...' : 'Save Cycle'}
+                                </button>
+                              </div>
+                            </div>
+                          </form>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
 
-                {pmType === 'credit' ? (
-                  <>
+              <form className="set-inline-box set-pm-form" onSubmit={handleAddPaymentMethod}>
+                <div className="set-pm-fields">
+                  <select
+                    className="set-select"
+                    aria-label="Payment method type"
+                    value={pmType}
+                    onChange={(e) => setPmType(e.target.value)}
+                  >
+                    <option value="credit">Credit Card</option>
+                    <option value="debit">Debit Card</option>
+                    <option value="cash">Cash / E-Wallet</option>
+                  </select>
+
+                  {pmType === 'credit' ? (
+                    <>
+                      <input
+                        type="text"
+                        className="set-input"
+                        placeholder="Bank (e.g. BPI)"
+                        aria-label="Issuing bank"
+                        value={pmBank}
+                        onChange={(e) => setPmBank(e.target.value)}
+                      />
+                      <select
+                        className="set-select"
+                        aria-label="Card network"
+                        value={pmNetwork}
+                        onChange={(e) => setPmNetwork(e.target.value)}
+                      >
+                        <option value="Visa">Visa</option>
+                        <option value="Mastercard">Mastercard</option>
+                        <option value="Amex">Amex</option>
+                      </select>
+                      <input
+                        type="text"
+                        className="set-input"
+                        placeholder="Last 4 digits"
+                        aria-label="Last 4 digits"
+                        value={pmDetails}
+                        onChange={(e) => setPmDetails(e.target.value)}
+                        maxLength={4}
+                      />
+                    </>
+                  ) : (
                     <input
                       type="text"
-                      className="set-input"
-                      placeholder="Bank (e.g. BPI)"
-                      aria-label="Issuing bank"
-                      value={pmBank}
-                      onChange={(e) => setPmBank(e.target.value)}
-                    />
-                    <select
-                      className="set-select"
-                      aria-label="Card network"
-                      value={pmNetwork}
-                      onChange={(e) => setPmNetwork(e.target.value)}
-                    >
-                      <option value="Visa">Visa</option>
-                      <option value="Mastercard">Mastercard</option>
-                      <option value="Amex">Amex</option>
-                    </select>
-                    <input
-                      type="text"
-                      className="set-input"
-                      placeholder="Last 4 digits"
-                      aria-label="Last 4 digits"
+                      className="set-input set-input--wide"
+                      placeholder="Bank or App Name"
+                      aria-label="Bank or app name"
                       value={pmDetails}
                       onChange={(e) => setPmDetails(e.target.value)}
-                      maxLength={4}
                     />
-                  </>
-                ) : (
-                  <input
-                    type="text"
-                    className="set-input set-input--wide"
-                    placeholder="Bank or App Name"
-                    aria-label="Bank or app name"
-                    value={pmDetails}
-                    onChange={(e) => setPmDetails(e.target.value)}
-                  />
-                )}
+                  )}
 
-                <button type="submit" className="set-primary-btn">
-                  <Plus size={15} strokeWidth={2.4} aria-hidden="true" />
-                  <span>Add</span>
-                </button>
-              </div>
-            </form>
-          </div>
-        </section>
-
-        {/* Categories Section */}
-        <section
-          className="set-section set-section--full"
-          aria-labelledby="settings-categories-heading"
-        >
-          <div className="set-section-head">
-            <div className="set-section-title">
-              <span className="set-section-icon set-section-icon--emerald" aria-hidden="true">
-                <Tag size={17} />
-              </span>
-              <h2 id="settings-categories-heading">Categories</h2>
-              <span className="set-count-pill">{categories.length}</span>
-            </div>
-
-            <div className="set-cat-actions">
-              <button
-                type="button"
-                className="set-primary-btn"
-                onClick={() => {
-                  setEditingCategory(null);
-                  setShowCategoryForm(true);
-                }}
-              >
-                <Plus size={15} strokeWidth={2.4} aria-hidden="true" />
-                <span>Category</span>
-              </button>
-              <button
-                type="button"
-                className="set-secondary-btn"
-                onClick={handleSeedCategories}
-                disabled={isSeeding}
-              >
-                <Sparkles size={15} aria-hidden="true" />
-                <span>{isSeeding ? 'Syncing...' : 'Seed Defaults'}</span>
-              </button>
-            </div>
-          </div>
-
-          <div className="set-card">
-            <div className="set-list-item" style={{ marginBottom: '4px' }}>
-              <div className="set-pm-label-stack">
-                <label
-                  htmlFor="settings-auto-sort-switch"
-                  className="set-item-name"
-                  style={{ cursor: 'pointer' }}
-                >
-                  Auto-sort categories by usage &amp; description
-                </label>
-                <span className="set-pm-cycle-pill">
-                  Prioritizes frequently used categories and matches merchant keywords as you type
-                </span>
-              </div>
-              <button
-                id="settings-auto-sort-switch"
-                type="button"
-                role="switch"
-                aria-checked={autoSortCategoriesEnabled}
-                disabled={savingAutoSort}
-                onClick={handleToggleAutoSortCategories}
-                style={{
-                  width: '44px',
-                  height: '24px',
-                  padding: '3px',
-                  borderRadius: '999px',
-                  background: autoSortCategoriesEnabled
-                    ? 'linear-gradient(135deg, #35D49A 0%, #17A376 100%)'
-                    : 'var(--bg-surface-muted, #1D2E2A)',
-                  border: autoSortCategoriesEnabled
-                    ? '1px solid rgba(40, 201, 145, 0.5)'
-                    : '1px solid rgba(255, 255, 255, 0.14)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: autoSortCategoriesEnabled ? 'flex-end' : 'flex-start',
-                  cursor: savingAutoSort ? 'not-allowed' : 'pointer',
-                  flexShrink: 0,
-                  opacity: savingAutoSort ? 0.6 : 1,
-                }}
-              >
-                <span
-                  style={{
-                    width: '16px',
-                    height: '16px',
-                    borderRadius: '50%',
-                    background: autoSortCategoriesEnabled ? '#03130D' : '#EEF6F1',
-                    boxShadow: '0 1px 4px rgba(0, 0, 0, 0.35)',
-                  }}
-                />
-              </button>
-            </div>
-
-            <div className="set-categories-grid">
-              {categories.map((cat, idx) => (
-                <motion.div
-                  key={cat.id}
-                  className="set-category-chip"
-                  initial={{ opacity: 0, scale: 0.96 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  transition={{
-                    duration: 0.18,
-                    delay: Math.min(idx * 0.015, 0.18),
-                    ease: [0.16, 1, 0.3, 1]
-                  }}
-                >
-                  <div className="set-cat-chip-controls">
-                    <button
-                      type="button"
-                      className="set-cat-ctrl-btn"
-                      onClick={() => {
-                        setEditingCategory(cat);
-                        setShowCategoryForm(true);
-                      }}
-                      aria-label={`Edit category ${cat.name}`}
-                      title="Rename or change icon"
-                    >
-                      <Pencil size={12} />
-                    </button>
-                    {categories.length > 1 && (
-                      <button
-                        type="button"
-                        className="set-cat-ctrl-btn"
-                        onClick={() => handleOpenMergeModal(cat)}
-                        aria-label={`Merge category ${cat.name}`}
-                        title="Merge into another category"
-                      >
-                        <GitMerge size={12} />
-                      </button>
-                    )}
-                    {!cat.is_default && (
-                      <button
-                        type="button"
-                        className="set-cat-ctrl-btn is-delete"
-                        onClick={() => handleDeleteCategory(cat)}
-                        aria-label={`Delete category ${cat.name}`}
-                        title="Delete category"
-                      >
-                        <Trash2 size={12} />
-                      </button>
-                    )}
-                  </div>
-                  <span className="set-cat-emoji-badge" aria-hidden="true">
-                    <CategoryIcon categoryName={cat.name} storedIcon={cat.icon} size={15} />
-                  </span>
-                  <span className="set-cat-name">{cat.name}</span>
-                  {cat.is_default && <span className="set-cat-default-tag">Default</span>}
-                </motion.div>
-              ))}
-            </div>
-          </div>
-        </section>
-
-        {/* Web Bill Reminder Notifications Section */}
-        <section
-          className="set-section set-section--full"
-          aria-labelledby="settings-web-notif-heading"
-        >
-          <div className="set-section-head">
-            <div className="set-section-title">
-              <span className="set-section-icon set-section-icon--emerald" aria-hidden="true">
-                {webBillNotifsEnabled && notifPermission === 'granted' ? (
-                  <Bell size={17} />
-                ) : (
-                  <BellOff size={17} />
-                )}
-              </span>
-              <h2 id="settings-web-notif-heading">Bill Reminder Notifications</h2>
-            </div>
-          </div>
-
-          <div className="set-card">
-            <div className="set-list-item">
-              <div className="set-pm-label-stack">
-                <label
-                  htmlFor="settings-web-bill-notif-switch"
-                  className="set-item-name"
-                  style={{ cursor: notificationsSupported ? 'pointer' : 'default' }}
-                >
-                  Web Bill Reminder Notifications
-                </label>
-                <span className="set-pm-cycle-pill">{webNotifStatusText}</span>
-              </div>
-              <button
-                id="settings-web-bill-notif-switch"
-                type="button"
-                role="switch"
-                aria-checked={Boolean(webBillNotifsEnabled && notifPermission === 'granted')}
-                disabled={!notificationsSupported || togglingNotifs}
-                onClick={handleToggleWebBillNotifs}
-                style={{
-                  width: '44px',
-                  height: '24px',
-                  padding: '3px',
-                  borderRadius: '999px',
-                  background:
-                    webBillNotifsEnabled && notifPermission === 'granted'
-                      ? 'linear-gradient(135deg, #35D49A 0%, #17A376 100%)'
-                      : 'var(--bg-surface-muted, #1D2E2A)',
-                  border:
-                    webBillNotifsEnabled && notifPermission === 'granted'
-                      ? '1px solid rgba(40, 201, 145, 0.5)'
-                      : '1px solid rgba(255, 255, 255, 0.14)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent:
-                    webBillNotifsEnabled && notifPermission === 'granted'
-                      ? 'flex-end'
-                      : 'flex-start',
-                  cursor: !notificationsSupported || togglingNotifs ? 'not-allowed' : 'pointer',
-                  flexShrink: 0,
-                  opacity: !notificationsSupported || togglingNotifs ? 0.55 : 1,
-                }}
-              >
-                <span
-                  style={{
-                    width: '16px',
-                    height: '16px',
-                    borderRadius: '50%',
-                    background:
-                      webBillNotifsEnabled && notifPermission === 'granted'
-                        ? '#03130D'
-                        : '#EEF6F1',
-                    boxShadow: '0 1px 4px rgba(0, 0, 0, 0.35)',
-                  }}
-                />
-              </button>
-            </div>
-          </div>
-        </section>
-
-        {/* Data Safety & Backups Section */}
-        <section
-          className="set-section set-section--full"
-          aria-labelledby="settings-data-safety-heading"
-        >
-          <div className="set-section-head">
-            <div className="set-section-title">
-              <span className="set-section-icon set-section-icon--emerald" aria-hidden="true">
-                <ShieldCheck size={17} />
-              </span>
-              <h2 id="settings-data-safety-heading">Data Safety &amp; Backups</h2>
-            </div>
-          </div>
-
-          <div className="set-card set-backup-card">
-            <div className="set-ai-export-body">
-              <div className="set-ai-export-copy">
-                <h3>Export &amp; Verify Your Ledger</h3>
-                <p>
-                  Download all expenses and income as an Excel-safe CSV, save a full JSON snapshot
-                  of every Money Tracker table, or verify an existing backup file before storing it.
-                </p>
-              </div>
-
-              <div className="set-backup-actions">
-                <button
-                  type="button"
-                  className="set-secondary-btn"
-                  onClick={handleExportAllTransactionsCsv}
-                  disabled={isExportingCsv}
-                >
-                  <Download size={15} aria-hidden="true" />
-                  <span>{isExportingCsv ? 'Exporting CSV...' : 'Export All Transactions (CSV)'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  className="set-primary-btn"
-                  onClick={handleDownloadFullJsonBackup}
-                  disabled={isExportingJson}
-                >
-                  <FileJson size={15} aria-hidden="true" />
-                  <span>{isExportingJson ? 'Preparing Backup...' : 'Download Full JSON Backup'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  className="set-secondary-btn"
-                  onClick={() => backupFileInputRef.current?.click()}
-                >
-                  <ShieldCheck size={15} aria-hidden="true" />
-                  <span>Verify Backup File</span>
-                </button>
-                <input
-                  ref={backupFileInputRef}
-                  type="file"
-                  accept=".json,application/json"
-                  className="sr-only"
-                  onChange={handleVerifyBackupFileChange}
-                  aria-label="Select JSON backup file to verify"
-                />
-              </div>
-            </div>
-
-            {backupVerification && (
-              <div
-                className={`set-verify-result ${
-                  backupVerification.result.valid ? 'is-valid' : 'is-invalid'
-                }`}
-                role="status"
-              >
-                <div className="set-verify-head">
-                  <div className="set-verify-title-wrap">
-                    {backupVerification.result.valid ? (
-                      <CheckCircle2 size={17} className="is-valid-icon" aria-hidden="true" />
-                    ) : (
-                      <AlertTriangle size={17} className="is-invalid-icon" aria-hidden="true" />
-                    )}
-                    <div>
-                      <strong>
-                        {backupVerification.fileName}:{' '}
-                        {backupVerification.result.valid
-                          ? 'Backup Integrity Verified'
-                          : 'Backup Validation Failed'}
-                      </strong>
-                      {backupVerification.result.summary && (
-                        <p className="set-verify-meta">
-                          Schema v{backupVerification.result.summary.schemaVersion || '?'} · App v
-                          {backupVerification.result.summary.appVersion || '?'} ·{' '}
-                          {backupVerification.result.summary.totalRecords} total records
-                          {backupVerification.result.summary.hasBudgetSettings
-                            ? ' · Budget settings included'
-                            : ''}
-                        </p>
-                      )}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    className="set-icon-btn"
-                    onClick={() => setBackupVerification(null)}
-                    aria-label="Dismiss verification result"
-                  >
-                    <X size={15} />
+                  <button type="submit" className="set-primary-btn">
+                    <Plus size={15} strokeWidth={2.4} aria-hidden="true" />
+                    <span>Add</span>
                   </button>
                 </div>
-
-                {backupVerification.result.summary?.counts && (
-                  <div className="set-verify-counts">
-                    {Object.entries(backupVerification.result.summary.counts).map(
-                      ([tableKey, count]) => (
-                        <span key={tableKey} className="set-verify-count-pill tabular-nums">
-                          {tableKey}: <strong>{count}</strong>
-                        </span>
-                      ),
-                    )}
-                  </div>
-                )}
-
-                {backupVerification.result.errors.length > 0 && (
-                  <ul className="set-verify-list is-errors">
-                    {backupVerification.result.errors.map((errMsg, idx) => (
-                      <li key={idx}>{errMsg}</li>
-                    ))}
-                  </ul>
-                )}
-
-                {backupVerification.result.warnings.length > 0 && (
-                  <ul className="set-verify-list is-warnings">
-                    {backupVerification.result.warnings.map((warnMsg, idx) => (
-                      <li key={idx}>{warnMsg}</li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            )}
-          </div>
-        </section>
-
-        {/* AI Finance Export Section */}
-        <section
-          className="set-section set-section--full"
-          aria-labelledby="settings-ai-export-heading"
-        >
-          <div className="set-section-head">
-            <div className="set-section-title">
-              <span className="set-section-icon set-section-icon--violet" aria-hidden="true">
-                <Sparkles size={17} />
-              </span>
-              <h2 id="settings-ai-export-heading">AI Finance Export</h2>
+              </form>
             </div>
-          </div>
+          </section>
 
-          <div className="set-card set-ai-export-card">
-            <div className="set-ai-export-body">
-              <div className="set-ai-export-copy">
-                <h3>Complete Financial Snapshot</h3>
-                <p>
-                  Export all Dashboard KPIs, 6-month trends, category averages, recurring expenses &amp;
-                  subscriptions, budget waterfall, credit card statements, installments, sinking funds,
-                  and full transaction history for any AI (ChatGPT, Claude, Gemini).
-                </p>
+          {/* Categories Section */}
+          <section
+            className="set-section set-section--full"
+            aria-labelledby="settings-categories-heading"
+          >
+            <div className="set-section-head">
+              <div className="set-section-title">
+                <span className="set-section-icon set-section-icon--emerald" aria-hidden="true">
+                  <Tag size={17} />
+                </span>
+                <h2 id="settings-categories-heading">Categories</h2>
+                <span className="set-count-pill">{categories.length}</span>
               </div>
 
-              <div className="set-ai-export-controls">
-                <MonthSelector
-                  month={exportMonth}
-                  year={exportYear}
-                  minMonth={LEDGER_START_MONTH}
-                  minYear={LEDGER_START_YEAR}
-                  onChange={(m, y) => {
-                    setExportMonth(m);
-                    setExportYear(y);
-                  }}
-                />
+              <div className="set-cat-actions">
                 <button
                   type="button"
                   className="set-primary-btn"
-                  onClick={() => setShowAiExport(true)}
-                  disabled={dashLoading && !dashboardData}
+                  onClick={() => {
+                    setEditingCategory(null);
+                    setShowCategoryForm(true);
+                  }}
+                >
+                  <Plus size={15} strokeWidth={2.4} aria-hidden="true" />
+                  <span>Category</span>
+                </button>
+                <button
+                  type="button"
+                  className="set-secondary-btn"
+                  onClick={handleSeedCategories}
+                  disabled={isSeeding}
                 >
                   <Sparkles size={15} aria-hidden="true" />
-                  <span>{dashLoading && !dashboardData ? 'Loading...' : 'Export for AI'}</span>
+                  <span>{isSeeding ? 'Syncing...' : 'Seed Defaults'}</span>
                 </button>
               </div>
             </div>
-          </div>
-        </section>
-      </div>
+
+            <div className="set-card">
+              <div className="set-list-item" style={{ marginBottom: '4px' }}>
+                <div className="set-pm-label-stack">
+                  <label
+                    htmlFor="settings-auto-sort-switch"
+                    className="set-item-name"
+                    style={{ cursor: 'pointer' }}
+                  >
+                    Auto-sort categories by usage &amp; description
+                  </label>
+                  <span className="set-pm-cycle-pill">
+                    Prioritizes frequently used categories and matches merchant keywords as you type
+                  </span>
+                </div>
+                <button
+                  id="settings-auto-sort-switch"
+                  type="button"
+                  role="switch"
+                  aria-checked={autoSortCategoriesEnabled}
+                  disabled={savingAutoSort}
+                  onClick={handleToggleAutoSortCategories}
+                  className={`set-toggle-switch ${autoSortCategoriesEnabled ? 'is-on' : ''}`}
+                >
+                  <span className="set-toggle-thumb" />
+                </button>
+              </div>
+
+              <div className="set-categories-grid">
+                {categories.map((cat, idx) => {
+                  const hasCap = Number(cat.monthly_cap) > 0;
+                  return (
+                    <motion.div
+                      key={cat.id}
+                      className="set-category-chip"
+                      initial={{ opacity: 0, scale: 0.96 }}
+                      animate={{ opacity: 1, scale: 1 }}
+                      transition={{
+                        duration: 0.18,
+                        delay: Math.min(idx * 0.015, 0.18),
+                        ease: [0.16, 1, 0.3, 1],
+                      }}
+                    >
+                      <div className="set-cat-chip-controls">
+                        <button
+                          type="button"
+                          className="set-cat-ctrl-btn"
+                          onClick={() => {
+                            setEditingCategory(cat);
+                            setShowCategoryForm(true);
+                          }}
+                          aria-label={`Edit category ${cat.name}`}
+                          title="Edit name, icon, or monthly cap"
+                        >
+                          <Pencil size={12} />
+                        </button>
+                        {categories.length > 1 && (
+                          <button
+                            type="button"
+                            className="set-cat-ctrl-btn"
+                            onClick={() => handleOpenMergeModal(cat)}
+                            aria-label={`Merge category ${cat.name}`}
+                            title="Merge into another category"
+                          >
+                            <GitMerge size={12} />
+                          </button>
+                        )}
+                        {!cat.is_default && (
+                          <button
+                            type="button"
+                            className="set-cat-ctrl-btn is-delete"
+                            onClick={() => handleDeleteCategory(cat)}
+                            aria-label={`Delete category ${cat.name}`}
+                            title="Delete category"
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        )}
+                      </div>
+                      <span className="set-cat-emoji-badge" aria-hidden="true">
+                        <CategoryIcon categoryName={cat.name} storedIcon={cat.icon} size={15} />
+                      </span>
+                      <span className="set-cat-name">{cat.name}</span>
+                      {hasCap && (
+                        <span className="set-cat-cap-pill tabular-nums">
+                          Cap {formatPesoCompact(toCents(cat.monthly_cap))}
+                        </span>
+                      )}
+                      {cat.is_default && <span className="set-cat-default-tag">Default</span>}
+                    </motion.div>
+                  );
+                })}
+              </div>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {activeTab === 'reminders' && (
+        <div className="set-grid">
+          <section
+            className="set-section set-section--full"
+            aria-labelledby="settings-web-notif-heading"
+          >
+            <div className="set-section-head">
+              <div className="set-section-title">
+                <span className="set-section-icon set-section-icon--emerald" aria-hidden="true">
+                  {webBillNotifsEnabled && notifPermission === 'granted' ? (
+                    <Bell size={17} />
+                  ) : (
+                    <BellOff size={17} />
+                  )}
+                </span>
+                <h2 id="settings-web-notif-heading">Bill Reminder Notifications</h2>
+              </div>
+            </div>
+
+            <div className="set-card">
+              <div className="set-list-item">
+                <div className="set-pm-label-stack">
+                  <label
+                    htmlFor="settings-web-bill-notif-switch"
+                    className="set-item-name"
+                    style={{ cursor: notificationsSupported ? 'pointer' : 'default' }}
+                  >
+                    Web Bill Reminder Notifications
+                  </label>
+                  <span className="set-pm-cycle-pill">{webNotifStatusText}</span>
+                </div>
+                <button
+                  id="settings-web-bill-notif-switch"
+                  type="button"
+                  role="switch"
+                  aria-checked={Boolean(webBillNotifsEnabled && notifPermission === 'granted')}
+                  disabled={!notificationsSupported || togglingNotifs}
+                  onClick={handleToggleWebBillNotifs}
+                  className={`set-toggle-switch ${
+                    webBillNotifsEnabled && notifPermission === 'granted' ? 'is-on' : ''
+                  }`}
+                >
+                  <span className="set-toggle-thumb" />
+                </button>
+              </div>
+            </div>
+          </section>
+
+          {/* TS-1 Quick Expense Templates Manager */}
+          <section
+            className="set-section set-section--full"
+            aria-labelledby="settings-templates-heading"
+          >
+            <div className="set-section-head">
+              <div className="set-section-title">
+                <span className="set-section-icon set-section-icon--violet" aria-hidden="true">
+                  <Zap size={17} />
+                </span>
+                <h2 id="settings-templates-heading">Quick Expense Templates</h2>
+                <span className="set-count-pill">{templates.length}</span>
+              </div>
+            </div>
+
+            <div className="set-card">
+              {templatesMigrationMissing && (
+                <div className="set-verify-result is-invalid" role="status">
+                  <div className="set-verify-title-wrap">
+                    <AlertTriangle size={16} className="is-invalid-icon" aria-hidden="true" />
+                    <span className="set-verify-meta">{V2_10_MIGRATION_REQUIRED_ERROR}</span>
+                  </div>
+                </div>
+              )}
+
+              <div className="set-list">
+                {templates.length === 0 ? (
+                  <p className="set-empty-note">
+                    No templates yet. Save frequent purchases below for 1-tap logging in Expenses.
+                  </p>
+                ) : (
+                  templates.map((tpl) => {
+                    const cat = categoryMap.get(tpl.category_id);
+                    const pm = pmMap.get(tpl.payment_method_id);
+                    return (
+                      <div key={tpl.id} className="set-list-item">
+                        <div className="set-pm-label-stack">
+                          <span className="set-item-name">
+                            {tpl.name}{' '}
+                            <span className="set-tpl-amt tabular-nums">
+                              {formatCurrency(tpl.amount)}
+                            </span>
+                          </span>
+                          <span className="set-pm-cycle-pill">
+                            {[
+                              cat?.name,
+                              pm?.label,
+                              tpl.expense_class === 'essential' ? 'Essential' : 'Wants',
+                              tpl.description,
+                            ]
+                              .filter(Boolean)
+                              .join(' · ') || 'No defaults'}
+                          </span>
+                        </div>
+                        <div className="set-pm-actions">
+                          <button
+                            type="button"
+                            className="set-icon-btn"
+                            onClick={() => handleEditTemplate(tpl)}
+                            aria-label={`Edit template ${tpl.name}`}
+                            title="Edit template"
+                          >
+                            <Pencil size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            className="set-icon-btn set-icon-btn--delete"
+                            onClick={() => handleDeleteTemplate(tpl)}
+                            aria-label={`Delete template ${tpl.name}`}
+                            title="Delete template"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              <form className="set-inline-box" onSubmit={handleSaveTemplate}>
+                <div className="set-tpl-form-grid">
+                  <input
+                    type="text"
+                    className="set-input"
+                    placeholder="Name (e.g. Morning Coffee)"
+                    aria-label="Template name"
+                    value={tplName}
+                    onChange={(e) => setTplName(e.target.value)}
+                    required
+                  />
+                  <input
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    className="set-input tabular-nums"
+                    placeholder="Amount (₱)"
+                    aria-label="Template amount"
+                    value={tplAmount}
+                    onChange={(e) => setTplAmount(e.target.value)}
+                    required
+                  />
+                  <input
+                    type="text"
+                    className="set-input"
+                    placeholder="Description (optional)"
+                    aria-label="Template description"
+                    value={tplDesc}
+                    onChange={(e) => setTplDesc(e.target.value)}
+                  />
+                  <select
+                    className="set-select"
+                    aria-label="Template category"
+                    value={tplCatId}
+                    onChange={(e) => setTplCatId(e.target.value)}
+                  >
+                    <option value="">Category (optional)</option>
+                    {categories.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    className="set-select"
+                    aria-label="Template payment method"
+                    value={tplPmId}
+                    onChange={(e) => setTplPmId(e.target.value)}
+                  >
+                    <option value="">Payment method (optional)</option>
+                    {paymentMethods.map((pm) => (
+                      <option key={pm.id} value={pm.id}>
+                        {pm.label}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    className="set-select"
+                    aria-label="Template classification"
+                    value={tplClass}
+                    onChange={(e) => setTplClass(e.target.value)}
+                  >
+                    <option value="non_essential">Wants</option>
+                    <option value="essential">Essential</option>
+                  </select>
+                </div>
+
+                <div className="set-tpl-form-actions">
+                  {editingTemplateId && (
+                    <button
+                      type="button"
+                      className="set-secondary-btn"
+                      onClick={resetTemplateForm}
+                    >
+                      Cancel Edit
+                    </button>
+                  )}
+                  <button
+                    type="submit"
+                    className="set-primary-btn"
+                    disabled={savingTemplate}
+                  >
+                    <Plus size={14} aria-hidden="true" />
+                    <span>
+                      {savingTemplate
+                        ? 'Saving...'
+                        : editingTemplateId
+                          ? 'Update Template'
+                          : 'Add Template'}
+                    </span>
+                  </button>
+                </div>
+              </form>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {activeTab === 'backups' && (
+        <BackupsExportTab
+          user={user}
+          categories={categories}
+          paymentMethods={paymentMethods}
+          wallets={wallets}
+          templates={templates}
+          showToast={showToast}
+        />
+      )}
 
       <CategoryForm
         isOpen={showCategoryForm}
@@ -1614,34 +2030,6 @@ const Settings = () => {
           </motion.div>
         )}
       </AnimatePresence>
-
-      <AiExportModal
-        isOpen={showAiExport}
-        onClose={() => setShowAiExport(false)}
-        periodLabel={exportPeriodLabel}
-        year={exportYear}
-        month={exportMonth + 1}
-        plan={exportPlan}
-        prevPlan={exportPrevPlan}
-        budgetSettings={budgetSettings}
-        cashOnHand={dashboardData?.cashOnHand}
-        dashboardData={dashboardData}
-        recurring={recurring}
-        sinkingFunds={sinkingFunds}
-        monthExpenses={monthExpenses}
-        monthIncome={monthIncome}
-        allExpenses={dashboardData?.allExpenses}
-        allIncome={dashboardData?.allIncome}
-        categories={categories}
-        wallets={wallets}
-        paymentMethods={paymentMethods}
-        variableBillMonths={variableBillMonths}
-        bucketTransfers={bucketTransfers}
-        creditCardStatements={exportCreditCardStatements}
-        installmentPlans={exportInstallmentPlans}
-        monthCloseout={exportMonthCloseout}
-        upcomingReminders={exportUpcomingReminders}
-      />
     </div>
   );
 };

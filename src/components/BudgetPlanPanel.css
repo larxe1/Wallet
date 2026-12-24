@@ -206,11 +206,20 @@
   transition: border-color 140ms ease, background-color 140ms ease;
 }
 
-.bp-pacing-tile--interactive:hover,
-.bp-pacing-tile--interactive:focus-visible {
+.bp-pacing-tile--interactive:hover {
   border-color: rgba(255, 255, 255, 0.14);
   background: rgba(255, 255, 255, 0.04);
+}
+
+.bp-pacing-tile--interactive:focus:not(:focus-visible) {
   outline: none;
+}
+
+.bp-pacing-tile--interactive:focus-visible {
+  border-color: var(--accent-primary, #28C991);
+  background: rgba(255, 255, 255, 0.04);
+  outline: 2px solid var(--accent-primary, #28C991);
+  outline-offset: 2px;
 }
 
 .bp-pacing-tile-head {
@@ -339,10 +348,18 @@
   cursor: pointer;
 }
 
-.bp-wf-row--interactive:hover,
+.bp-wf-row--interactive:hover {
+  background: rgba(255, 255, 255, 0.045);
+}
+
+.bp-wf-row--interactive:focus:not(:focus-visible) {
+  outline: none;
+}
+
 .bp-wf-row--interactive:focus-visible {
   background: rgba(255, 255, 255, 0.045);
-  outline: none;
+  outline: 2px solid var(--accent-primary, #28C991);
+  outline-offset: 2px;
 }
 
 .bp-wf-row.is-other-cash {
@@ -703,6 +720,213 @@
 
 .bp-progress-fill.is-danger {
   background: #F06478;
+}
+
+.bp-progress-fill.is-warning {
+  background: #F0B44A;
+}
+
+/* Collapsible Lower Section Headers */
+.bp-card-header--collapsible {
+  align-items: center;
+  flex-wrap: nowrap;
+}
+
+.bp-collapse-trigger {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: transparent;
+  border: none;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  border-radius: 12px;
+  text-align: left;
+  color: inherit;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.bp-collapse-trigger:hover {
+  background: rgba(255, 255, 255, 0.035);
+}
+
+.bp-collapse-text {
+  min-width: 0;
+}
+
+.bp-collapse-chevron {
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary, #98ADA6);
+  background: rgba(255, 255, 255, 0.04);
+  flex-shrink: 0;
+}
+
+.bp-sub-card.is-collapsed {
+  padding-top: 15px;
+  padding-bottom: 15px;
+  gap: 0;
+}
+
+/* SM-1: Category Caps Card */
+.bp-cap-item {
+  gap: 7px;
+}
+
+.bp-cap-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.bp-cap-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--text-primary, #F2F7F5);
+  min-width: 0;
+}
+
+.bp-cap-pct {
+  font-family: var(--font-mono, 'JetBrains Mono', monospace);
+  font-size: 0.74rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.bp-cap-pct.is-emerald {
+  color: #35D49A;
+}
+
+.bp-cap-pct.is-warning {
+  color: #F0B44A;
+}
+
+.bp-cap-pct.is-danger {
+  color: #F06478;
+}
+
+.bp-cap-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.74rem;
+  color: var(--text-secondary, #98ADA6);
+}
+
+.bp-cap-empty {
+  padding: 14px;
+  border-radius: 14px;
+  background: var(--bg-surface-elevated, #172622);
+  border: 1px dashed rgba(255, 255, 255, 0.1);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.bp-cap-empty p {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--text-secondary, #98ADA6);
+}
+
+.bp-cap-settings-link {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--accent-emerald-bright, #35D49A);
+  text-decoration: none;
+  align-self: flex-start;
+}
+
+.bp-cap-settings-link:hover {
+  text-decoration: underline;
+}
+
+/* SM-2: Free Cash Net Position Card */
+.bp-net-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.bp-net-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 0.84rem;
+  color: var(--text-secondary, #98ADA6);
+}
+
+.bp-net-row > span:first-child {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.bp-net-row strong,
+.bp-net-row > span:last-child {
+  font-family: var(--font-mono, 'JetBrains Mono', monospace);
+  white-space: nowrap;
+}
+
+.bp-net-row .is-income,
+.bp-net-row .is-emerald {
+  color: #35D49A;
+}
+
+.bp-net-row .is-danger {
+  color: #F06478;
+}
+
+.bp-net-row .is-deduct {
+  color: var(--text-secondary, #98ADA6);
+}
+
+.bp-net-sub {
+  font-size: 0.71rem;
+  color: var(--text-muted, #6E857D);
+}
+
+.bp-net-sub-inline {
+  margin-left: 6px;
+  font-size: 0.72rem;
+  color: var(--text-muted, #6E857D);
+}
+
+.bp-net-divider {
+  height: 1px;
+  background: rgba(255, 255, 255, 0.08);
+  margin: 2px 0;
+}
+
+.bp-net-row--total {
+  font-size: 0.94rem;
+  font-weight: 800;
+  color: var(--text-primary, #F2F7F5);
+}
+
+.bp-net-row--total strong {
+  font-size: 1.08rem;
+}
+
+.bp-net-secondary {
+  padding-top: 6px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.08);
+  font-size: 0.78rem;
+  color: var(--text-muted, #6E857D);
 }
 
 .bp-fund-foot {

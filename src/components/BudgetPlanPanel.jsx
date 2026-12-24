@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   Sparkles,
   ShieldCheck,
@@ -22,13 +23,37 @@ import {
   Play,
   ChevronDown,
   ChevronRight,
+  Wallet,
+  Target,
 } from 'lucide-react';
 import { formatCurrency, formatDate } from '../utils/format';
-import { formatYmd, normalizeWantsSweepMode, todayLocalYmd } from '../utils/budgetMath';
+import {
+  computeCategoryCapStatuses,
+  computeNetCashPosition,
+  formatYmd,
+  fromCents,
+  normalizeWantsSweepMode,
+  toCents,
+  todayLocalYmd,
+} from '../utils/budgetMath';
+import CategoryIcon from './CategoryIcon';
 import BucketTransferModal, { BUCKET_LABELS } from './BucketTransferModal';
 import MonthCloseoutModal from './MonthCloseoutModal';
 import BudgetForecastModal from './BudgetForecastModal';
 import './BudgetPlanPanel.css';
+
+const COLLAPSED_SECTIONS_KEY = 'mt_budget_collapsed_v1';
+
+function readCollapsedSections() {
+  try {
+    const raw = window.localStorage.getItem(COLLAPSED_SECTIONS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
 
 function defaultDateForViewedMonth(year, month1Based) {
   const now = new Date();
@@ -94,9 +119,15 @@ export default function BudgetPlanPanel({
   budgetSettings,
   sinkingFunds = [],
   recurring = [],
+  categories = [],
+  monthExpenses = [],
   allIncome = [],
   allExpenses = [],
   bucketTransfers = [],
+  cashOnHandBalance = 0,
+  unpaidCreditCardStatementsTotal = 0,
+  openOwedToMeTotal = 0,
+  openIOweTotal = 0,
   schemaMigrationRequired = false,
   saving = false,
   onSaveBudgetSettings,
@@ -144,6 +175,75 @@ export default function BudgetPlanPanel({
   const [closeoutModalOpen, setCloseoutModalOpen] = useState(false);
   const [forecastModalOpen, setForecastModalOpen] = useState(false);
   const [pausedFundsOpen, setPausedFundsOpen] = useState(false);
+  const [collapsedSections, setCollapsedSections] = useState(readCollapsedSections);
+
+  const toggleSection = (key) => {
+    setCollapsedSections((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      try {
+        window.localStorage.setItem(COLLAPSED_SECTIONS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  const categoryCapStatuses = useMemo(
+    () =>
+      computeCategoryCapStatuses({
+        expenses: monthExpenses,
+        categories,
+      }),
+    [monthExpenses, categories],
+  );
+
+  const sinkingFundsTotalSaved = useMemo(() => {
+    const contribById = new Map();
+    for (const c of plan?.sinkingFundContributions || []) {
+      if (c?.fund?.id) {
+        contribById.set(
+          c.fund.id,
+          Math.max(0, Number(c.effectiveSaved ?? c.fund.saved_amount) || 0),
+        );
+      }
+    }
+    let total = 0;
+    for (const sf of sinkingFunds || []) {
+      if (!sf) continue;
+      total += contribById.has(sf.id)
+        ? contribById.get(sf.id)
+        : Math.max(0, Number(sf.saved_amount) || 0);
+    }
+    return fromCents(toCents(total));
+  }, [plan?.sinkingFundContributions, sinkingFunds]);
+
+  const emergencyFundBalanceForNet = Number(
+    plan?.settledEmergencyBalance ??
+      plan?.effectiveEmergencyBalance ??
+      budgetSettings?.emergency_current_balance ??
+      0,
+  );
+
+  const netCashPosition = useMemo(
+    () =>
+      computeNetCashPosition({
+        cashOnHand: cashOnHandBalance,
+        emergencyFundBalance: emergencyFundBalanceForNet,
+        sinkingFundsTotalSaved,
+        unpaidCreditCardStatementsTotal,
+        openOwedToMeTotal,
+        openIOweTotal,
+      }),
+    [
+      cashOnHandBalance,
+      emergencyFundBalanceForNet,
+      sinkingFundsTotalSaved,
+      unpaidCreditCardStatementsTotal,
+      openOwedToMeTotal,
+      openIOweTotal,
+    ],
+  );
 
   const clearCloseTimer = () => {
     if (closeTimerRef.current) {
@@ -1763,112 +1863,148 @@ export default function BudgetPlanPanel({
         </article>
       )}
 
-      {/* Variable Bills + Sinking Funds + Flexible Monthly */}
+      {/* Lower Budget Cards: Variable Bills + Sinking Funds + Due This Month + Category Caps + Free Cash */}
       <div className="bp-bottom-grid">
         {/* Variable / Capped Bills */}
-        {plan.variableBills.length > 0 && (
-          <article className="surface-card bp-sub-card">
-            <div className="bp-card-header">
-              <div className="bp-card-title-group">
-                <span className="bp-icon-badge bp-icon-badge--warning" aria-hidden="true">
-                  <Gauge size={16} />
-                </span>
-                <div>
-                  <h2 className="bp-card-title">Variable Bills</h2>
-                  <p className="bp-card-sub">Monthly caps with instant overage tracking</p>
-                </div>
-              </div>
-            </div>
-
-            <div className="bp-list">
-              {plan.variableBills.map((vb) => {
-                const ratio = vb.cap > 0 ? Math.min(100, Math.round((vb.actual / vb.cap) * 100)) : 0;
-                const isOver = vb.overage > 0;
-                return (
-                  <div key={vb.rule.id} className="bp-item-well">
-                    <div className="bp-item-top">
-                      <div className="bp-item-title-wrap">
-                        <span className="bp-item-title">
-                          {vb.rule.description || vb.rule.categories?.name || 'Variable Bill'}
-                        </span>
-                        <span className="bp-item-sub tabular-nums">
-                          {fmt(vb.actual)} of {fmt(vb.cap)} cap
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        className={`bp-settle-btn ${vb.isSettled ? 'is-settled' : ''}`}
-                        onClick={() => onToggleVariableBillSettled?.(vb.rule.id, !vb.isSettled)}
-                        disabled={saving}
-                      >
-                        {vb.isSettled ? (
-                          <>
-                            <RotateCcw size={13} aria-hidden="true" />
-                            <span>Reopen</span>
-                          </>
-                        ) : (
-                          <>
-                            <CheckCircle2 size={13} aria-hidden="true" />
-                            <span>Mark Settled</span>
-                          </>
-                        )}
-                      </button>
+        {plan.variableBills.length > 0 && (() => {
+          const isCollapsed = Boolean(collapsedSections.variableBills);
+          return (
+            <article className={`surface-card bp-sub-card ${isCollapsed ? 'is-collapsed' : ''}`}>
+              <div className="bp-card-header bp-card-header--collapsible">
+                <button
+                  type="button"
+                  className="bp-collapse-trigger"
+                  aria-expanded={!isCollapsed}
+                  onClick={() => toggleSection('variableBills')}
+                >
+                  <div className="bp-card-title-group">
+                    <span className="bp-icon-badge bp-icon-badge--warning" aria-hidden="true">
+                      <Gauge size={16} />
+                    </span>
+                    <div className="bp-collapse-text">
+                      <h2 className="bp-card-title">Variable Bills</h2>
+                      <p className="bp-card-sub">
+                        {isCollapsed
+                          ? `${plan.variableBills.length} tracked`
+                          : 'Monthly caps with instant overage tracking'}
+                      </p>
                     </div>
-
-                    <div className="bp-progress-track" aria-hidden="true">
-                      <div
-                        className={`bp-progress-fill ${
-                          isOver ? 'is-danger' : vb.isSettled ? 'is-emerald' : 'is-violet'
-                        }`}
-                        style={{ width: `${ratio}%` }}
-                      />
-                    </div>
-
-                    {isOver ? (
-                      <p className="bp-warning-line">
-                        <AlertTriangle size={13} aria-hidden="true" />
-                        <span className="tabular-nums">
-                          Over cap by {fmt(vb.overage)} — deducted from Wants immediately
-                        </span>
-                      </p>
-                    ) : vb.isSettled && vb.leftover > 0 ? (
-                      <p className="bp-settled-line tabular-nums">
-                        Settled: {fmt(vb.spilloverToWants)} to Wants ({vb.spilloverWantsPct}%) ·{' '}
-                        {fmt(vb.spilloverToEmergency)} to Emergency
-                      </p>
-                    ) : (
-                      <p className="bp-muted-line tabular-nums">
-                        Full cap reserved until marked settled ({vb.spilloverWantsPct}% Wants /{' '}
-                        {100 - vb.spilloverWantsPct}% Emergency split)
-                      </p>
-                    )}
                   </div>
-                );
-              })}
-            </div>
-          </article>
-        )}
+                  <span className="bp-collapse-chevron" aria-hidden="true">
+                    {isCollapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
+                  </span>
+                </button>
+              </div>
+
+              {!isCollapsed && (
+                <div className="bp-list">
+                  {plan.variableBills.map((vb) => {
+                    const ratio = vb.cap > 0 ? Math.min(100, Math.round((vb.actual / vb.cap) * 100)) : 0;
+                    const isOver = vb.overage > 0;
+                    return (
+                      <div key={vb.rule.id} className="bp-item-well">
+                        <div className="bp-item-top">
+                          <div className="bp-item-title-wrap">
+                            <span className="bp-item-title">
+                              {vb.rule.description || vb.rule.categories?.name || 'Variable Bill'}
+                            </span>
+                            <span className="bp-item-sub tabular-nums">
+                              {fmt(vb.actual)} of {fmt(vb.cap)} cap
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            className={`bp-settle-btn ${vb.isSettled ? 'is-settled' : ''}`}
+                            onClick={() => onToggleVariableBillSettled?.(vb.rule.id, !vb.isSettled)}
+                            disabled={saving}
+                          >
+                            {vb.isSettled ? (
+                              <>
+                                <RotateCcw size={13} aria-hidden="true" />
+                                <span>Reopen</span>
+                              </>
+                            ) : (
+                              <>
+                                <CheckCircle2 size={13} aria-hidden="true" />
+                                <span>Mark Settled</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+
+                        <div className="bp-progress-track" aria-hidden="true">
+                          <div
+                            className={`bp-progress-fill ${
+                              isOver ? 'is-danger' : vb.isSettled ? 'is-emerald' : 'is-violet'
+                            }`}
+                            style={{ width: `${ratio}%` }}
+                          />
+                        </div>
+
+                        {isOver ? (
+                          <p className="bp-warning-line">
+                            <AlertTriangle size={13} aria-hidden="true" />
+                            <span className="tabular-nums">
+                              Over cap by {fmt(vb.overage)} — deducted from Wants immediately
+                            </span>
+                          </p>
+                        ) : vb.isSettled && vb.leftover > 0 ? (
+                          <p className="bp-settled-line tabular-nums">
+                            Settled: {fmt(vb.spilloverToWants)} to Wants ({vb.spilloverWantsPct}%) ·{' '}
+                            {fmt(vb.spilloverToEmergency)} to Emergency
+                          </p>
+                        ) : (
+                          <p className="bp-muted-line tabular-nums">
+                            Full cap reserved until marked settled ({vb.spilloverWantsPct}% Wants /{' '}
+                            {100 - vb.spilloverWantsPct}% Emergency split)
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </article>
+          );
+        })()}
 
         {/* Sinking Funds */}
-        <article className="surface-card bp-sub-card">
-          <div className="bp-card-header">
-            <div className="bp-card-title-group">
-              <span className="bp-icon-badge bp-icon-badge--emerald" aria-hidden="true">
-                <PiggyBank size={16} />
-              </span>
-              <div>
-                <h2 className="bp-card-title">Sinking Funds</h2>
-                <p className="bp-card-sub tabular-nums">
-                  {fmt(plan.sinkingFundMonthly)} / month reserved
-                </p>
+        {(() => {
+          const isCollapsed = Boolean(collapsedSections.sinkingFunds);
+          return (
+            <article className={`surface-card bp-sub-card ${isCollapsed ? 'is-collapsed' : ''}`}>
+              <div className="bp-card-header bp-card-header--collapsible">
+                <button
+                  type="button"
+                  className="bp-collapse-trigger"
+                  aria-expanded={!isCollapsed}
+                  onClick={() => toggleSection('sinkingFunds')}
+                >
+                  <div className="bp-card-title-group">
+                    <span className="bp-icon-badge bp-icon-badge--emerald" aria-hidden="true">
+                      <PiggyBank size={16} />
+                    </span>
+                    <div className="bp-collapse-text">
+                      <h2 className="bp-card-title">Sinking Funds</h2>
+                      <p className="bp-card-sub tabular-nums">
+                        {fmt(plan.sinkingFundMonthly)} / month reserved
+                      </p>
+                    </div>
+                  </div>
+                  <span className="bp-collapse-chevron" aria-hidden="true">
+                    {isCollapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
+                  </span>
+                </button>
+                {!isCollapsed && (
+                  <button type="button" className="bp-btn-ghost" onClick={handleOpenAddFund}>
+                    <Plus size={14} aria-hidden="true" />
+                    <span>Add Fund</span>
+                  </button>
+                )}
               </div>
-            </div>
-            <button type="button" className="bp-btn-ghost" onClick={handleOpenAddFund}>
-              <Plus size={14} aria-hidden="true" />
-              <span>Add Fund</span>
-            </button>
-          </div>
 
+              {!isCollapsed && (
+                <>
           {fundFormOpen && (
             <form className="bp-inline-editor" onSubmit={handleSaveFund}>
               <div className="bp-editor-header">
@@ -2188,103 +2324,295 @@ export default function BudgetPlanPanel({
               )}
             </div>
           )}
-        </article>
+                </>
+              )}
+            </article>
+          );
+        })()}
 
         {/* Flexible Monthly ("Due This Month") */}
-        {plan.flexiblePendingItems.length > 0 && (
-          <article className="surface-card bp-sub-card">
-            <div className="bp-card-header">
-              <div className="bp-card-title-group">
-                <span className="bp-icon-badge bp-icon-badge--violet" aria-hidden="true">
-                  <CalendarCheck2 size={16} />
-                </span>
-                <div>
-                  <h2 className="bp-card-title">Due This Month</h2>
-                  <p className="bp-card-sub">Flexible monthly rules (1-tap log)</p>
-                </div>
-              </div>
-            </div>
-
-            <div className="bp-list">
-              {plan.flexiblePendingItems.map((item) => {
-                const isIncome = String(item.rule.type || 'expense').toLowerCase() === 'income';
-                const isConfirming = confirmFlexId === item.rule.id;
-
-                return (
-                  <div key={item.rule.id} className="bp-item-well">
-                    <div className="bp-item-top">
-                      <div className="bp-item-title-wrap">
-                        <span className="bp-item-title">
-                          {item.rule.description ||
-                            item.rule.categories?.name ||
-                            (isIncome ? 'Flexible Income' : 'Flexible Expense')}
-                        </span>
-                        <span className="bp-item-sub tabular-nums">
-                          {item.isSettledThisMonth
-                            ? `Logged ${fmt(item.postedThisMonth)} this month`
-                            : `Expected ${fmt(item.rule.amount)} · Anytime this month`}
-                        </span>
-                      </div>
-
-                      {item.isSettledThisMonth ? (
-                        <span className="bp-status-pill is-emerald">
-                          {isIncome ? 'Received' : 'Paid'}
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          className="bp-btn-primary"
-                          onClick={() =>
-                            isConfirming
-                              ? setConfirmFlexId(null)
-                              : handleOpenFlexConfirm(item)
-                          }
-                        >
-                          {isIncome ? 'Mark Received' : 'Mark Paid'}
-                        </button>
-                      )}
+        {plan.flexiblePendingItems.length > 0 && (() => {
+          const isCollapsed = Boolean(collapsedSections.dueThisMonth);
+          return (
+            <article className={`surface-card bp-sub-card ${isCollapsed ? 'is-collapsed' : ''}`}>
+              <div className="bp-card-header bp-card-header--collapsible">
+                <button
+                  type="button"
+                  className="bp-collapse-trigger"
+                  aria-expanded={!isCollapsed}
+                  onClick={() => toggleSection('dueThisMonth')}
+                >
+                  <div className="bp-card-title-group">
+                    <span className="bp-icon-badge bp-icon-badge--violet" aria-hidden="true">
+                      <CalendarCheck2 size={16} />
+                    </span>
+                    <div className="bp-collapse-text">
+                      <h2 className="bp-card-title">Due This Month</h2>
+                      <p className="bp-card-sub">
+                        {isCollapsed
+                          ? `${plan.flexiblePendingItems.length} flexible items`
+                          : 'Flexible monthly rules (1-tap log)'}
+                      </p>
                     </div>
-
-                    {isConfirming && (
-                      <div className="bp-flex-confirm">
-                        <input
-                          type="number"
-                          min="0.01"
-                          step="0.01"
-                          aria-label="Amount"
-                          value={flexAmount}
-                          onChange={(e) => setFlexAmount(e.target.value)}
-                        />
-                        <input
-                          type="date"
-                          aria-label="Date"
-                          value={flexDate}
-                          onChange={(e) => setFlexDate(e.target.value)}
-                        />
-                        <button
-                          type="button"
-                          className="bp-btn-primary"
-                          onClick={() => handleConfirmFlex(item)}
-                          disabled={saving}
-                        >
-                          <Check size={14} aria-hidden="true" />
-                          <span>Confirm</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="bp-btn-secondary"
-                          onClick={() => setConfirmFlexId(null)}
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    )}
                   </div>
-                );
-              })}
-            </div>
-          </article>
-        )}
+                  <span className="bp-collapse-chevron" aria-hidden="true">
+                    {isCollapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
+                  </span>
+                </button>
+              </div>
+
+              {!isCollapsed && (
+                <div className="bp-list">
+                  {plan.flexiblePendingItems.map((item) => {
+                    const isIncome = String(item.rule.type || 'expense').toLowerCase() === 'income';
+                    const isConfirming = confirmFlexId === item.rule.id;
+
+                    return (
+                      <div key={item.rule.id} className="bp-item-well">
+                        <div className="bp-item-top">
+                          <div className="bp-item-title-wrap">
+                            <span className="bp-item-title">
+                              {item.rule.description ||
+                                item.rule.categories?.name ||
+                                (isIncome ? 'Flexible Income' : 'Flexible Expense')}
+                            </span>
+                            <span className="bp-item-sub tabular-nums">
+                              {item.isSettledThisMonth
+                                ? `Logged ${fmt(item.postedThisMonth)} this month`
+                                : `Expected ${fmt(item.rule.amount)} · Anytime this month`}
+                            </span>
+                          </div>
+
+                          {item.isSettledThisMonth ? (
+                            <span className="bp-status-pill is-emerald">
+                              {isIncome ? 'Received' : 'Paid'}
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              className="bp-btn-primary"
+                              onClick={() =>
+                                isConfirming
+                                  ? setConfirmFlexId(null)
+                                  : handleOpenFlexConfirm(item)
+                              }
+                            >
+                              {isIncome ? 'Mark Received' : 'Mark Paid'}
+                            </button>
+                          )}
+                        </div>
+
+                        {isConfirming && (
+                          <div className="bp-flex-confirm">
+                            <input
+                              type="number"
+                              min="0.01"
+                              step="0.01"
+                              aria-label="Amount"
+                              value={flexAmount}
+                              onChange={(e) => setFlexAmount(e.target.value)}
+                            />
+                            <input
+                              type="date"
+                              aria-label="Date"
+                              value={flexDate}
+                              onChange={(e) => setFlexDate(e.target.value)}
+                            />
+                            <button
+                              type="button"
+                              className="bp-btn-primary"
+                              onClick={() => handleConfirmFlex(item)}
+                              disabled={saving}
+                            >
+                              <Check size={14} aria-hidden="true" />
+                              <span>Confirm</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="bp-btn-secondary"
+                              onClick={() => setConfirmFlexId(null)}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </article>
+          );
+        })()}
+
+        {/* SM-1: Category Caps Card */}
+        {(() => {
+          const isCollapsed = Boolean(collapsedSections.categoryCaps);
+          const overCount = categoryCapStatuses.filter((c) => c.isOverBudget).length;
+          return (
+            <article className={`surface-card bp-sub-card ${isCollapsed ? 'is-collapsed' : ''}`}>
+              <div className="bp-card-header bp-card-header--collapsible">
+                <button
+                  type="button"
+                  className="bp-collapse-trigger"
+                  aria-expanded={!isCollapsed}
+                  onClick={() => toggleSection('categoryCaps')}
+                >
+                  <div className="bp-card-title-group">
+                    <span className="bp-icon-badge bp-icon-badge--emerald" aria-hidden="true">
+                      <Target size={16} />
+                    </span>
+                    <div className="bp-collapse-text">
+                      <h2 className="bp-card-title">Category Caps</h2>
+                      <p className="bp-card-sub tabular-nums">
+                        {categoryCapStatuses.length === 0
+                          ? 'No monthly caps configured'
+                          : overCount > 0
+                            ? `${overCount} over cap · ${categoryCapStatuses.length} active`
+                            : `${categoryCapStatuses.length} capped`}
+                      </p>
+                    </div>
+                  </div>
+                  <span className="bp-collapse-chevron" aria-hidden="true">
+                    {isCollapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
+                  </span>
+                </button>
+              </div>
+
+              {!isCollapsed && (
+                categoryCapStatuses.length === 0 ? (
+                  <div className="bp-cap-empty">
+                    <p>No monthly category caps set yet.</p>
+                    <Link to="/settings" className="bp-cap-settings-link">
+                      Set caps in Settings → Categories
+                    </Link>
+                  </div>
+                ) : (
+                  <div className="bp-list">
+                    {categoryCapStatuses.map((cap) => {
+                      const fillWidth = Math.min(100, Math.max(0, cap.pct));
+                      const tone = cap.isOverBudget
+                        ? 'is-danger'
+                        : cap.isNearLimit
+                          ? 'is-warning'
+                          : 'is-emerald';
+                      return (
+                        <div key={cap.categoryId} className="bp-item-well bp-cap-item">
+                          <div className="bp-cap-top">
+                            <span className="bp-cap-name">
+                              <CategoryIcon
+                                categoryName={cap.categoryName}
+                                storedIcon={cap.categoryIcon}
+                                size={14}
+                              />
+                              <span>{cap.categoryName}</span>
+                            </span>
+                            <span className={`bp-cap-pct tabular-nums ${tone}`}>
+                              {cap.isOverBudget
+                                ? `Over ${fmt(Math.abs(cap.remainingAmount))}`
+                                : `${cap.pct}%`}
+                            </span>
+                          </div>
+                          <div className="bp-progress-track" aria-hidden="true">
+                            <div
+                              className={`bp-progress-fill ${tone}`}
+                              style={{ width: `${fillWidth}%` }}
+                            />
+                          </div>
+                          <div className="bp-cap-foot tabular-nums">
+                            <span>
+                              {fmt(cap.spentAmount)} / {fmt(cap.capAmount)}
+                            </span>
+                            <span>
+                              {cap.isOverBudget
+                                ? `${cap.pct}%`
+                                : `${fmt(cap.remainingAmount)} left`}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )
+              )}
+            </article>
+          );
+        })()}
+
+        {/* SM-2: Free Cash Net Position Card */}
+        {(() => {
+          const isCollapsed = Boolean(collapsedSections.freeCash);
+          const freeNegative = netCashPosition.freeCash < 0;
+          return (
+            <article className={`surface-card bp-sub-card ${isCollapsed ? 'is-collapsed' : ''}`}>
+              <div className="bp-card-header bp-card-header--collapsible">
+                <button
+                  type="button"
+                  className="bp-collapse-trigger"
+                  aria-expanded={!isCollapsed}
+                  onClick={() => toggleSection('freeCash')}
+                >
+                  <div className="bp-card-title-group">
+                    <span className="bp-icon-badge bp-icon-badge--violet" aria-hidden="true">
+                      <Wallet size={16} />
+                    </span>
+                    <div className="bp-collapse-text">
+                      <h2 className="bp-card-title">Free Cash</h2>
+                      <p className="bp-card-sub tabular-nums">
+                        {formatSigned(netCashPosition.freeCash)} net position
+                      </p>
+                    </div>
+                  </div>
+                  <span className="bp-collapse-chevron" aria-hidden="true">
+                    {isCollapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
+                  </span>
+                </button>
+              </div>
+
+              {!isCollapsed && (
+                <div className="bp-net-rows tabular-nums">
+                  <div className="bp-net-row">
+                    <span>Cash on Hand</span>
+                    <strong className="is-income">{fmt(netCashPosition.cashOnHand)}</strong>
+                  </div>
+                  <div className="bp-net-row">
+                    <span>
+                      - Earmarked (EF + SF)
+                      <small className="bp-net-sub">
+                        {fmt(netCashPosition.emergencyFund)} EF · {fmt(netCashPosition.sinkingFunds)} SF
+                      </small>
+                    </span>
+                    <span className="is-deduct">-{fmt(netCashPosition.earmarkedTotal)}</span>
+                  </div>
+                  <div className="bp-net-row">
+                    <span>- Unpaid CC</span>
+                    <span className="is-deduct">-{fmt(netCashPosition.unpaidCreditCards)}</span>
+                  </div>
+                  <div className="bp-net-row">
+                    <span>- I Owe</span>
+                    <span className="is-deduct">-{fmt(netCashPosition.iOwe)}</span>
+                  </div>
+                  <div className="bp-net-divider" />
+                  <div className="bp-net-row bp-net-row--total">
+                    <span>= Free Cash</span>
+                    <strong className={freeNegative ? 'is-danger' : 'is-emerald'}>
+                      {formatSigned(netCashPosition.freeCash)}
+                    </strong>
+                  </div>
+                  <div className="bp-net-row bp-net-secondary">
+                    <span>+ Owed to Me</span>
+                    <span>
+                      +{fmt(netCashPosition.owedToMe)}
+                      <small className="bp-net-sub-inline">
+                        ({formatSigned(netCashPosition.freeCashWithReceivables)} incl.)
+                      </small>
+                    </span>
+                  </div>
+                </div>
+              )}
+            </article>
+          );
+        })()}
       </div>
 
       <BucketTransferModal

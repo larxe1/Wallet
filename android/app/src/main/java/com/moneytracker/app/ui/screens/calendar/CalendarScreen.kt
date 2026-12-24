@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.EventNote
 import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.Today
 import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -55,6 +57,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -198,12 +201,48 @@ fun CalendarScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item(key = "month_selector") {
-            MonthSelectorPill(
-                month = state.selectedMonth,
-                year = state.selectedYear,
-                onChange = { m, y -> viewModel.setMonthYear(y, m) },
-                modifier = Modifier.fillMaxWidth()
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                MonthSelectorPill(
+                    month = state.selectedMonth,
+                    year = state.selectedYear,
+                    onChange = { m, y -> viewModel.setMonthYear(y, m) },
+                    modifier = Modifier.weight(1f)
+                )
+                if (!state.isCurrentMonth) {
+                    Surface(
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(role = Role.Button) { viewModel.resetToToday() },
+                        shape = RoundedCornerShape(999.dp),
+                        color = ObsidianColors.EmeraldPrimary.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, ObsidianColors.EmeraldPrimary.copy(alpha = 0.45f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Today,
+                                contentDescription = null,
+                                tint = ObsidianColors.EmeraldBright,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Today",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = ObsidianColors.EmeraldBright,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         if (state.isLoading) {

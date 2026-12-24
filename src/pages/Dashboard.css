@@ -73,6 +73,127 @@
   flex-wrap: wrap;
 }
 
+.dash-today-pill {
+  height: 36px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid rgba(40, 201, 145, 0.34);
+  background: rgba(40, 201, 145, 0.12);
+  color: var(--accent-emerald-bright, #35D49A);
+  font-size: 0.78rem;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.dash-today-pill:hover {
+  background: rgba(40, 201, 145, 0.22);
+  border-color: rgba(40, 201, 145, 0.5);
+}
+
+.dash-today-pill:focus-visible {
+  outline: 2px solid var(--accent-primary, #28C991);
+  outline-offset: 2px;
+}
+
+/* SM-4: Compact Month Comparison Pills */
+.dash-compare-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dash-compare-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: var(--bg-surface, #121E1B);
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  color: var(--text-secondary, #98ADA6);
+  font-family: var(--font-mono, 'JetBrains Mono', monospace);
+  font-size: 0.74rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.dash-compare-pill.is-down {
+  color: #35D49A;
+  background: rgba(40, 201, 145, 0.1);
+  border-color: rgba(40, 201, 145, 0.24);
+}
+
+.dash-compare-pill.is-up {
+  color: #ff9ba9;
+  background: rgba(240, 100, 120, 0.1);
+  border-color: rgba(240, 100, 120, 0.24);
+}
+
+/* UI-2: Dashboard Debts Shortcut Card */
+.dash-debts-card {
+  gap: 12px;
+}
+
+.dash-debts-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-secondary, #98ADA6);
+  white-space: nowrap;
+}
+
+.dash-debts-badge.is-overdue {
+  background: rgba(240, 100, 120, 0.16);
+  color: #ff9ba9;
+  border: 1px solid rgba(240, 100, 120, 0.3);
+}
+
+.dash-debts-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.dash-debts-col {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.dash-debts-label {
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--text-muted, #6E857D);
+}
+
+.dash-debts-val {
+  font-family: var(--font-mono, 'JetBrains Mono', monospace);
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: var(--text-primary, #F2F7F5);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dash-debts-val.is-income {
+  color: #35D49A;
+}
+
+.dash-debts-val.is-violet {
+  color: #B4A8FC;
+}
+
+.dash-debts-val.is-danger {
+  color: #F06478;
+}
+
 /* Timeframe Switch */
 .dash-timeframe-switch {
   display: inline-flex;

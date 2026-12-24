@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
+import { addMonths, format } from 'date-fns';
 import {
   ArrowRight,
   Bell,
@@ -9,6 +10,7 @@ import {
   HandCoins,
   LayoutGrid,
   LogOut,
+  Plus,
   Receipt,
   Repeat,
   Search,
@@ -20,18 +22,22 @@ import {
 import Sidebar from './Sidebar';
 import ChangelogModal from './ChangelogModal';
 import GlobalSearchModal from './GlobalSearchModal';
+import ExpenseForm from './ExpenseForm';
 import CategoryIcon from './CategoryIcon';
 import versionInfo from '../../version.json';
 import { useAutoPost } from '../hooks/useAutoPost';
 import { useAuth } from '../context/AuthContext';
+import { useFeedback } from '../context/FeedbackContext';
 import { useExpenses } from '../hooks/useExpenses';
 import { useIncome } from '../hooks/useIncome';
 import { useRecurring } from '../hooks/useRecurring';
 import { usePaymentMethods } from '../hooks/usePaymentMethods';
 import { useDebts } from '../hooks/useDebts';
 import { useBudgetPlan } from '../hooks/useBudgetPlan';
+import { useCategories } from '../hooks/useCategories';
+import { useWallets } from '../hooks/useWallets';
 import { computeUpcomingBillReminders, todayLocalYmd } from '../utils/budgetMath';
-import { formatCurrency, formatDate } from '../utils/format';
+import { formatCurrency, formatDate, parseLocalDate } from '../utils/format';
 import { clampToLedgerStart } from '../utils/ledgerStart';
 import './Layout.css';
 
@@ -119,15 +125,19 @@ const Layout = () => {
   const dismissedStorageKey = `mt_dismissed_reminders_${todayYmd}`;
   const notifiedStorageKey = `mt_notified_reminders_${todayYmd}`;
 
-  const { expenses, fetchExpenses, fetchAllExpenses } = useExpenses(currentMonth, currentYear);
+  const { expenses, fetchExpenses, fetchAllExpenses, addExpense, addMultipleExpenses } = useExpenses(currentMonth, currentYear);
   const { income, fetchIncome, fetchAllIncome } = useIncome(currentMonth, currentYear);
   const { recurring } = useRecurring();
   const { paymentMethods } = usePaymentMethods();
-  const { debts } = useDebts();
-  const { variableBillMonths } = useBudgetPlan(currentMonth, currentYear);
+  const { debts, createDebtsBatch } = useDebts();
+  const { budgetSettings, sinkingFunds, variableBillMonths } = useBudgetPlan(currentMonth, currentYear);
+  const { categories, keywordStats, usageMap, recordKeywordUsage } = useCategories();
+  const { wallets } = useWallets();
+  const { showToast } = useFeedback();
 
   const [isChangelogOpen, setIsChangelogOpen] = useState(false);
   const [isGlobalSearchOpen, setIsGlobalSearchOpen] = useState(false);
+  const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
   const [globalSearchInitialQuery, setGlobalSearchInitialQuery] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearchOpen, setIsSearchOpen] = useState(false);
@@ -261,11 +271,114 @@ const Layout = () => {
     }
   };
 
-  // Global Cmd/Ctrl+K or '/' search shortcut (guarded when any modal/dialog is open)
+  const variableBills = useMemo(
+    () =>
+      (recurring || []).filter(
+        (r) => r.is_active !== false && r.type === 'expense' && r.is_variable_bill,
+      ),
+    [recurring],
+  );
+
+  const debtsBadge = useMemo(() => {
+    let openCount = 0;
+    let overdueCount = 0;
+    for (const d of debts || []) {
+      if (!d || d.status === 'paid') continue;
+      const remaining = (Number(d.amount) || 0) - (Number(d.paid_amount) || 0);
+      if (remaining <= 0.005) continue;
+      openCount += 1;
+      if (d.due_date && String(d.due_date).slice(0, 10) < todayYmd) {
+        overdueCount += 1;
+      }
+    }
+    return { openCount, overdueCount, hasOverdue: overdueCount > 0 };
+  }, [debts, todayYmd]);
+
+  const handleSaveGlobalExpense = async (formData, options = {}) => {
+    try {
+      const {
+        _groupSplitDebts,
+        is_installment,
+        installment_months,
+        ...expenseData
+      } = formData || {};
+
+      if (is_installment && installment_months > 1) {
+        const startDate = parseLocalDate(expenseData.expense_date);
+        const installmentGroupId =
+          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+                const r = (Math.random() * 16) | 0;
+                const v = c === 'x' ? r : (r & 0x3) | 0x8;
+                return v.toString(16);
+              });
+        const batch = [];
+        for (let i = 0; i < installment_months; i += 1) {
+          batch.push({
+            ...expenseData,
+            description: `${expenseData.description || 'Expense'} (Installment ${i + 1}/${installment_months})`,
+            expense_date: format(addMonths(startDate, i), 'yyyy-MM-dd'),
+            installment_group_id: installmentGroupId,
+            installment_index: i + 1,
+            installment_total: installment_months,
+          });
+        }
+        const res = await addMultipleExpenses(batch);
+        if (res?.error) {
+          showToast(res.error, 'error');
+          return;
+        }
+        if (expenseData.description && expenseData.category_id) {
+          recordKeywordUsage(expenseData.description, expenseData.category_id);
+        }
+        showToast(`Added ${installment_months}-month installment plan`, 'success');
+      } else {
+        const res = await addExpense(expenseData);
+        if (res?.error) {
+          showToast(res.error, 'error');
+          return;
+        }
+        if (Array.isArray(_groupSplitDebts) && _groupSplitDebts.length > 0) {
+          const debtRes = await createDebtsBatch(_groupSplitDebts);
+          const createdCount = debtRes?.created?.length || 0;
+          const failedList = debtRes?.failed || [];
+          if (failedList.length > 0) {
+            const names = failedList.map((f) => f.borrower_name).join(', ');
+            showToast(
+              `Expense saved, but ${failedList.length} split debt(s) failed: ${names}`,
+              'warning',
+            );
+          } else {
+            showToast(`Expense saved + ${createdCount} split debt(s) created`, 'success');
+          }
+        } else {
+          showToast('Expense added', 'success');
+        }
+      }
+
+      window.dispatchEvent(new CustomEvent('moneytracker:refresh-data'));
+      if (!options?.keepOpen) {
+        setIsQuickAddOpen(false);
+      }
+    } catch (err) {
+      showToast(err?.message || 'Failed to save expense', 'error');
+    }
+  };
+
+  // Global Cmd/Ctrl+K, '/', and 'N' quick-add shortcuts (guarded when any modal/dialog or input is focused)
   useEffect(() => {
+    const isEditableFocused = () => {
+      const el = document.activeElement;
+      if (!el) return false;
+      const tag = el.tagName;
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(el.isContentEditable);
+    };
+
     const hasOpenDialog = () =>
       Boolean(
-        isGlobalSearchOpen ||
+        isQuickAddOpen ||
+          isGlobalSearchOpen ||
           isChangelogOpen ||
           document.querySelector('dialog[open], [role="dialog"]'),
       );
@@ -276,19 +389,25 @@ const Layout = () => {
         e.preventDefault();
         searchInputRef.current?.focus();
         setIsSearchOpen(true);
-      } else if (
-        e.key === '/' &&
-        !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName) &&
-        !document.activeElement?.isContentEditable
-      ) {
+      } else if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey && !isEditableFocused()) {
         e.preventDefault();
         searchInputRef.current?.focus();
         setIsSearchOpen(true);
+      } else if (
+        e.key.toLowerCase() === 'n' &&
+        !e.repeat &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !isEditableFocused()
+      ) {
+        e.preventDefault();
+        setIsQuickAddOpen(true);
       }
     };
     window.addEventListener('keydown', handleGlobalKeyDown);
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
-  }, [isGlobalSearchOpen, isChangelogOpen]);
+  }, [isQuickAddOpen, isGlobalSearchOpen, isChangelogOpen]);
 
   // Cross-device auto-refresh on focus / visible (throttled to 20s cooldown)
   useEffect(() => {
@@ -672,8 +791,48 @@ const Layout = () => {
               </AnimatePresence>
             </div>
 
-            {/* Right: Bill Alerts + User Greeting + Avatar + Mobile Sign Out */}
+            {/* Right: Quick Add + Mobile Debts/Settings + Bill Alerts + User Greeting + Avatar + Mobile Sign Out */}
             <div className="topbar-user">
+              <button
+                type="button"
+                className="topbar-quickadd-btn"
+                onClick={() => setIsQuickAddOpen(true)}
+                aria-label="Quick add expense (N)"
+                title="Quick add expense (N)"
+              >
+                <Plus size={18} strokeWidth={2.5} aria-hidden="true" />
+              </button>
+
+              <Link
+                to="/debts"
+                className={`topbar-mobile-nav-btn ${location.pathname === '/debts' ? 'is-active' : ''}`}
+                aria-label={
+                  debtsBadge.openCount > 0
+                    ? `Debts, ${debtsBadge.openCount} open${debtsBadge.hasOverdue ? `, ${debtsBadge.overdueCount} overdue` : ''}`
+                    : 'Debts'
+                }
+                title="Debts"
+              >
+                <HandCoins size={17} aria-hidden="true" />
+                {debtsBadge.openCount > 0 && (
+                  <span
+                    className={`topbar-mobile-badge tabular-nums ${debtsBadge.hasOverdue ? 'is-overdue' : ''}`}
+                    aria-hidden="true"
+                  >
+                    {debtsBadge.openCount > 9 ? '9+' : debtsBadge.openCount}
+                  </span>
+                )}
+              </Link>
+
+              <Link
+                to="/settings"
+                className={`topbar-mobile-nav-btn ${location.pathname === '/settings' ? 'is-active' : ''}`}
+                aria-label="Settings"
+                title="Settings"
+              >
+                <SlidersHorizontal size={17} aria-hidden="true" />
+              </Link>
+
               <div className="topbar-alerts-wrap" ref={alertsContainerRef}>
                 <button
                   type="button"
@@ -798,6 +957,22 @@ const Layout = () => {
         onNavigate={navigateWithTransition}
         fetchAllExpenses={fetchAllExpenses}
         fetchAllIncome={fetchAllIncome}
+      />
+
+      <ExpenseForm
+        isOpen={isQuickAddOpen}
+        onClose={() => setIsQuickAddOpen(false)}
+        onSave={handleSaveGlobalExpense}
+        wallets={wallets}
+        categories={categories}
+        paymentMethods={paymentMethods}
+        variableBills={variableBills}
+        sinkingFunds={sinkingFunds}
+        defaultDate={todayYmd}
+        utilitiesBudgetActive={Number(budgetSettings?.utilities_budget) > 0}
+        keywordStats={keywordStats}
+        usageMap={usageMap}
+        autoSortEnabled={budgetSettings?.auto_sort_categories !== false}
       />
     </div>
   );

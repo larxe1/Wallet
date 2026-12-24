@@ -3,6 +3,7 @@ import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { MotionConfig } from 'motion/react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { FeedbackProvider } from './context/FeedbackContext';
+import { ActivePeriodProvider } from './context/ActivePeriodContext';
 
 import Layout from './components/Layout';
 import Login from './pages/Login';
@@ -76,28 +77,30 @@ function App() {
       <AuthProvider>
         <FeedbackProvider>
           <BrowserRouter>
-            <Routes>
-              <Route path="/login" element={<Login />} />
-              <Route
-                element={
-                  <ProtectedRoute>
-                    <ErrorBoundary>
-                      <Layout />
-                    </ErrorBoundary>
-                  </ProtectedRoute>
-                }
-              >
-                <Route path="/" element={<Navigate to="/dashboard" replace />} />
-                <Route path="/dashboard" element={<Dashboard />} />
-                <Route path="/expenses" element={<Expenses />} />
-                <Route path="/income" element={<Income />} />
-                <Route path="/calendar" element={<Calendar />} />
-                <Route path="/recurring" element={<Recurring />} />
-                <Route path="/debts" element={<Debts />} />
-                <Route path="/settings" element={<Settings />} />
-              </Route>
-              <Route path="*" element={<Navigate to="/dashboard" replace />} />
-            </Routes>
+            <ActivePeriodProvider>
+              <Routes>
+                <Route path="/login" element={<Login />} />
+                <Route
+                  element={
+                    <ProtectedRoute>
+                      <ErrorBoundary>
+                        <Layout />
+                      </ErrorBoundary>
+                    </ProtectedRoute>
+                  }
+                >
+                  <Route path="/" element={<Navigate to="/dashboard" replace />} />
+                  <Route path="/dashboard" element={<Dashboard />} />
+                  <Route path="/expenses" element={<Expenses />} />
+                  <Route path="/income" element={<Income />} />
+                  <Route path="/calendar" element={<Calendar />} />
+                  <Route path="/recurring" element={<Recurring />} />
+                  <Route path="/debts" element={<Debts />} />
+                  <Route path="/settings" element={<Settings />} />
+                </Route>
+                <Route path="*" element={<Navigate to="/dashboard" replace />} />
+              </Routes>
+            </ActivePeriodProvider>
           </BrowserRouter>
         </FeedbackProvider>
       </AuthProvider>

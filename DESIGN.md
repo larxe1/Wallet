@@ -153,14 +153,14 @@ Money Tracker uses a persistent floating navigation shell enclosing responsive s
 
 - **Desktop Navigation Rail (`>= 900px`):** Fixed slim left floating icon rail (`76px` wide, inset `16px` from top/left/bottom) dividing primary workspace destinations (`Dashboard`, `Expenses`, `Income`, `Calendar`, `Recurring`) from utility controls (`Settings`, `Release Notes`) and bottom `Sign Out`. Content reserves `margin-left: 108px` and centers inside a `1480px` max-width container.
 - **Top Header Bar:** Three-zone grid (`auto minmax(260px, 470px) auto`) anchored above `<Outlet />`:
-  - *Left:* Geometric emerald SVG brand mark, `Money Tracker` wordmark, and clickable `v1.8.0` (build `14`) changelog trigger pill.
+  - *Left:* Geometric emerald SVG brand mark, `Money Tracker` wordmark, and clickable `v2.0.0` (build `16`) changelog trigger pill.
   - *Center:* Global Quick Search pill (`⌘K` on macOS, `Ctrl K` elsewhere, or `/` shortcut) querying pages and current-month transactions.
-  - *Right:* Upcoming Bill Alerts bell popover (with overdue debt badge and optional browser notifications), email-derived greeting pill (`Hi, <Name>`) + gradient monogram avatar, and compact mobile sign-out button below `900px`.
-- **Dashboard Executive Grid:** Two-column desktop grid (`minmax(0, 1fr) 380px`, `24px` gap) pairing left analytical controls (`Spending Trend` primary chart card and `1.15fr / 0.85fr` bottom split for donut chart + stacked Monthly Income/Monthly Spent KPIs) with the right-hand `Cash on Hand` card, overlapping frosted Transactions tray, and 2-column mini insight widgets (`Recurring` peso commitments + `Spending Pace`), followed by the full-width `BudgetPlanPanel` (`Wants Budget`, `Monthly Money Left` waterfall, `Variable Bills`, `Sinking Funds`, and `Due This Month` flexible checklist). Privacy Mode was intentionally removed across Web, Android, and the Home Widget so figures stay always visible.
+  - *Right:* Upcoming Bill Alerts bell popover (with overdue debt badge and optional browser notifications, mirrored on Android with an in-app alerts bell and debt badge), top-bar Debts & Settings quick access on mobile, email-derived greeting pill (`Hi, <Name>`) + gradient monogram avatar, and compact mobile sign-out button below `900px`.
+- **Dashboard Executive Grid:** Two-column desktop grid (`minmax(0, 1fr) 380px`, `24px` gap) pairing left analytical controls (`Spending Trend` primary chart card and `1.15fr / 0.85fr` bottom split for donut chart + stacked Monthly Income/Monthly Spent KPIs with compact numbers-only month comparison pills) with the right-hand `Cash on Hand` card, overlapping frosted Transactions tray, and 2-column mini insight widgets (`Recurring` peso commitments + `Spending Pace`), followed by the full-width collapsible `BudgetPlanPanel` (`Wants Budget`, `Monthly Money Left` waterfall, `Variable Bills`, `Sinking Funds`, and `Due This Month` flexible checklist). Privacy Mode was intentionally removed in `v1.8.0` across Web, Android, and the Home Widget so figures stay always visible.
 - **Mobile & Tablet Adaptation (`< 900px` / `< 768px`):**
-  - Left rail transforms into a fixed bottom floating dock bar (`height: 64px`, `12px` inset) with `96px` bottom content padding so dock controls never obscure ledger totals.
-  - Top bar wraps cleanly into two rows below `720px` (brand + user on row 1, full-width quick search on row 2).
-  - Multi-column data tables on `/expenses` and `/income` switch to responsive card stacks below `768px` to eliminate horizontal scroll overflow.
+  - Left rail transforms into a fixed **5-tab bottom floating dock bar** (`height: 64px`, `12px` inset) with `96px` bottom content padding so dock controls never obscure ledger totals; **Debts** and **Settings** live in the top bar for uncluttered thumb navigation.
+  - Top bar wraps cleanly into two rows below `720px` (brand + utility actions on row 1, full-width quick search on row 2).
+  - Multi-column data tables on `/expenses` and `/income` switch to responsive card stacks with sticky date headers on Web Expenses below `768px` to eliminate horizontal scroll overflow.
 
 ## Elevation & Depth
 
@@ -195,7 +195,7 @@ Depth uses a strict two-tier separation: **solid tonal layering** for resting su
 - **Dropdown Popovers:** `MonthSelector` and `MultiSelectDropdown` render frosted elevated popovers with `AnimatePresence`, Escape/click-outside dismissal, and `aria-expanded` attributes.
 
 ### Cards & Balance Card
-- **Sculpted Surface Card (`.surface-card`):** `20px` radius, `#121E1B` solid fill, `1px` `rgba(255,255,255,0.07)` border, inner specular top highlight. Used by `BudgetPlanPanel` (`Wants Budget`, `Monthly Money Left`, `Variable Bills`, `Sinking Funds`, `Due This Month`) with zero nested `.glass-card` containers.
+- **Sculpted Surface Card (`.surface-card`):** `20px` radius, `#121E1B` solid fill, `1px` `rgba(255,255,255,0.07)` border, inner specular top highlight. Used by collapsible `BudgetPlanPanel` cards (`Wants Budget`, `Monthly Money Left`, `Variable Bills`, `Sinking Funds`, `Due This Month`) with zero nested `.glass-card` containers.
 - **Balance Card (`BalanceCard`):** Signature emerald-mesh card (`224px` height, `22px` radius) featuring decorative light-wave SVG, cumulative **Cash on Hand** (`AnimatedNumber`, always visible with Privacy Mode intentionally removed in `v1.8.0`), all-time inflow/outflow summary, and circular white `+` quick-add trigger.
 - **Overlapping Transactions Tray:** Positioned seamlessly over the lower margin of the Balance Card using `rgba(18, 32, 28, 0.72)` frosted glass (`blur(22px)`) and top specular highlight.
 
@@ -213,7 +213,7 @@ Depth uses a strict two-tier separation: **solid tonal layering** for resting su
 ### Do:
 - **Do** format every monetary amount via `formatCurrency()` (`en-PH`, `₱`) and every date string via `parseLocalDate()` / `formatDate()` with `tabular-nums`.
 - **Do** use `lucide-react` for all interactive UI icons and reserve user-selected emojis strictly for category badges (`category.icon`).
-- **Do** preserve `:focus-visible` `2px solid #28C991` outlines across all interactive buttons, links, switches, and inputs.
+- **Do** preserve restored emerald `:focus-visible` `2px solid #28C991` outlines across all interactive buttons, links, switches, and inputs.
 - **Do** route confirmations and feedback through `useFeedback()` (`confirm()` and `showToast()`) rather than native browser alerts.
 - **Do** guard every motion effect and view transition behind `<MotionConfig reducedMotion="user">` and `@media (prefers-reduced-motion: reduce)`.
 

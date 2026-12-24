@@ -313,7 +313,9 @@ class OfflineQueueAndReminderTest {
         val bob = reminders[0]
         assertEquals("debt:d-overdue:2027-01-11", bob.id)
         assertEquals("debt_due", bob.kind)
-        assertEquals("Bob", bob.title)
+        assertEquals("Bob (Owed to you)", bob.title)
+        assertEquals("owed_to_me", bob.debtDirection)
+        assertEquals("Owed to you", bob.badge)
         assertEquals(500.0, bob.amount, 1e-6)
         assertEquals(-2, bob.daysUntilDue)
         assertTrue(bob.isOverdue)
@@ -322,7 +324,9 @@ class OfflineQueueAndReminderTest {
         val alice = reminders[1]
         assertEquals("debt:d-upcoming:2027-01-15", alice.id)
         assertEquals("debt_due", alice.kind)
-        assertEquals("Alice", alice.title)
+        assertEquals("Alice (Owed to you)", alice.title)
+        assertEquals("owed_to_me", alice.debtDirection)
+        assertEquals("Owed to you", alice.badge)
         assertEquals(750.0, alice.amount, 1e-6)
         assertEquals(2, alice.daysUntilDue)
         assertFalse(alice.isOverdue)

@@ -18,12 +18,12 @@ import ChangelogModal from './ChangelogModal';
 import './Sidebar.css';
 
 const PRIMARY_NAV_ITEMS = [
-  { path: '/dashboard', label: 'Dashboard', icon: LayoutGrid },
-  { path: '/expenses', label: 'Expenses', icon: Receipt },
-  { path: '/income', label: 'Income', icon: TrendingUp },
-  { path: '/calendar', label: 'Calendar', icon: CalendarDays },
-  { path: '/recurring', label: 'Recurring', icon: Repeat },
-  { path: '/debts', label: 'Debts', icon: HandCoins },
+  { path: '/dashboard', label: 'Dashboard', mobileLabel: 'Overview', icon: LayoutGrid },
+  { path: '/expenses', label: 'Expenses', mobileLabel: 'Expenses', icon: Receipt },
+  { path: '/income', label: 'Income', mobileLabel: 'Income', icon: TrendingUp },
+  { path: '/calendar', label: 'Calendar', mobileLabel: 'Calendar', icon: CalendarDays },
+  { path: '/recurring', label: 'Recurring', mobileLabel: 'Recurring', icon: Repeat },
+  { path: '/debts', label: 'Debts', icon: HandCoins, desktopOnly: true },
 ];
 
 const Sidebar = ({ onOpenChangelog }) => {
@@ -73,7 +73,9 @@ const Sidebar = ({ onOpenChangelog }) => {
                 key={item.path}
                 to={item.path}
                 onClick={(e) => navigateWithTransition(e, item.path)}
-                className={`rail-item ${isActive ? 'is-active' : ''}`}
+                className={`rail-item ${isActive ? 'is-active' : ''} ${
+                  item.desktopOnly ? 'rail-item--desktop-only' : ''
+                }`.trim()}
                 aria-label={item.label}
                 aria-current={isActive ? 'page' : undefined}
               >
@@ -85,40 +87,17 @@ const Sidebar = ({ onOpenChangelog }) => {
                   />
                 )}
                 <Icon className="rail-icon" size={20} strokeWidth={isActive ? 2.25 : 1.85} aria-hidden="true" />
+                {!item.desktopOnly && (
+                  <span className="rail-mobile-label" aria-hidden="true">
+                    {item.mobileLabel || item.label}
+                  </span>
+                )}
                 <span className="rail-tooltip" role="tooltip">
                   {item.label}
                 </span>
               </NavLink>
             );
           })}
-
-          {/* Settings lives in dock on mobile too */}
-          <NavLink
-            to="/settings"
-            onClick={(e) => navigateWithTransition(e, '/settings')}
-            className={`rail-item rail-item--mobile-settings ${
-              location.pathname === '/settings' ? 'is-active' : ''
-            }`}
-            aria-label="Settings"
-            aria-current={location.pathname === '/settings' ? 'page' : undefined}
-          >
-            {location.pathname === '/settings' && (
-              <motion.span
-                layoutId="sidebar-active-pill"
-                className="rail-active-pill"
-                transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-              />
-            )}
-            <SlidersHorizontal
-              className="rail-icon"
-              size={20}
-              strokeWidth={location.pathname === '/settings' ? 2.25 : 1.85}
-              aria-hidden="true"
-            />
-            <span className="rail-tooltip" role="tooltip">
-              Settings
-            </span>
-          </NavLink>
         </nav>
 
         {/* Desktop Utility Cluster */}

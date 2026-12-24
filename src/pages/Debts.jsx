@@ -1,5 +1,5 @@
-import React, { useState, useMemo } from 'react';
-import { motion } from 'motion/react';
+import React, { useState, useMemo, useEffect } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
 import {
   Plus,
   HandCoins,
@@ -13,11 +13,19 @@ import {
   ChevronDown,
   ChevronUp,
   BadgeCheck,
+  ArrowDownLeft,
+  ArrowUpRight,
+  Paperclip,
+  Scale,
+  X,
 } from 'lucide-react';
 import { useDebts } from '../hooks/useDebts';
 import { useWallets } from '../hooks/useWallets';
+import { useCategories } from '../hooks/useCategories';
+import { usePaymentMethods } from '../hooks/usePaymentMethods';
 import { useBudgetPlan } from '../hooks/useBudgetPlan';
 import { useFeedback } from '../context/FeedbackContext';
+import { getReceiptSignedUrl } from '../utils/receiptStorage';
 import { formatCurrency, formatDate } from '../utils/format';
 import {
   fromCents,
@@ -41,7 +49,13 @@ const ALLOCATION_LABELS = {
   split: 'Split',
 };
 
-const FILTER_TABS = [
+const DIRECTION_TABS = [
+  { id: 'owed_to_me', label: 'Owed to Me' },
+  { id: 'i_owe', label: 'I Owe' },
+  { id: 'all', label: 'All' },
+];
+
+const STATUS_TABS = [
   { id: 'active', label: 'Active' },
   { id: 'paid', label: 'Paid' },
   { id: 'all', label: 'All' },
@@ -62,66 +76,111 @@ const Debts = () => {
     deleteDebtPayment,
   } = useDebts();
   const { wallets } = useWallets();
+  const { categories } = useCategories();
+  const { paymentMethods } = usePaymentMethods();
   const { sinkingFunds } = useBudgetPlan();
   const { showToast, confirm } = useFeedback();
 
+  const [directionTab, setDirectionTab] = useState('all');
   const [filterTab, setFilterTab] = useState('active');
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingDebt, setEditingDebt] = useState(null);
   const [settlingDebt, setSettlingDebt] = useState(null);
   const [expandedDebtIds, setExpandedDebtIds] = useState(() => new Set());
+  const [deletePaymentDialog, setDeletePaymentDialog] = useState(null);
+  const [deleteLinkedChecked, setDeleteLinkedChecked] = useState(false);
+  const [deletingPayment, setDeletingPayment] = useState(false);
+  const [lightboxUrl, setLightboxUrl] = useState('');
 
   const todayYmd = todayLocalYmd();
 
+  useEffect(() => {
+    if (!lightboxUrl && !deletePaymentDialog) return undefined;
+    const handleKey = (e) => {
+      if (e.key === 'Escape') {
+        if (lightboxUrl) setLightboxUrl('');
+        else if (deletePaymentDialog && !deletingPayment) setDeletePaymentDialog(null);
+      }
+    };
+    document.addEventListener('keydown', handleKey);
+    return () => document.removeEventListener('keydown', handleKey);
+  }, [lightboxUrl, deletePaymentDialog, deletingPayment]);
+
   const kpi = useMemo(() => {
-    let totalOwedCents = 0;
+    let owedToMeCents = 0;
+    let iOweCents = 0;
+    let owedToMeCount = 0;
+    let iOweCount = 0;
     let activeCount = 0;
-    let collectedCents = 0;
     let paidCount = 0;
 
     for (const d of debts) {
+      const dir = String(d.direction || '').toLowerCase() === 'i_owe' ? 'i_owe' : 'owed_to_me';
       const amtCents = Math.max(0, toCents(d.amount));
       const paidCents = Math.max(0, toCents(d.paid_amount));
-      collectedCents += paidCents;
+      const remCents = Math.max(0, amtCents - paidCents);
+      if (dir === 'i_owe') iOweCount += 1;
+      else owedToMeCount += 1;
+
       if (d.status === 'paid') {
         paidCount += 1;
       } else {
         activeCount += 1;
-        totalOwedCents += Math.max(0, amtCents - paidCents);
+        if (dir === 'i_owe') iOweCents += remCents;
+        else owedToMeCents += remCents;
       }
     }
 
     return {
-      totalOwedToMe: fromCents(totalOwedCents),
+      totalOwedToMe: fromCents(owedToMeCents),
+      totalIOwe: fromCents(iOweCents),
+      netBalance: fromCents(owedToMeCents - iOweCents),
+      owedToMeCount,
+      iOweCount,
       activeCount,
-      collectedTotal: fromCents(collectedCents),
       paidCount,
       allCount: debts.length,
     };
   }, [debts]);
 
+  const directionFilteredDebts = useMemo(() => {
+    if (directionTab === 'all') return debts;
+    return debts.filter((d) => {
+      const dir = String(d.direction || '').toLowerCase() === 'i_owe' ? 'i_owe' : 'owed_to_me';
+      return dir === directionTab;
+    });
+  }, [debts, directionTab]);
+
   const filteredDebts = useMemo(() => {
-    if (filterTab === 'active') return debts.filter((d) => d.status !== 'paid');
-    if (filterTab === 'paid') return debts.filter((d) => d.status === 'paid');
-    return debts;
-  }, [debts, filterTab]);
+    if (filterTab === 'active') return directionFilteredDebts.filter((d) => d.status !== 'paid');
+    if (filterTab === 'paid') return directionFilteredDebts.filter((d) => d.status === 'paid');
+    return directionFilteredDebts;
+  }, [directionFilteredDebts, filterTab]);
 
   const toggleHistory = (debtId) => {
     setExpandedDebtIds((prev) => {
       const next = new Set(prev);
-      if (next.has(debtId)) {
-        next.delete(debtId);
-      } else {
-        next.add(debtId);
-      }
+      if (next.has(debtId)) next.delete(debtId);
+      else next.add(debtId);
       return next;
     });
   };
 
+  const handleOpenReceiptPreview = async (path) => {
+    if (!path) return;
+    const res = await getReceiptSignedUrl(path);
+    if (res?.error || !res?.url) {
+      showToast(res?.error || 'Could not load receipt photo.', 'error');
+      return;
+    }
+    setLightboxUrl(res.url);
+  };
+
   const handleDeleteDebt = async (debt) => {
+    const isIOwe = String(debt.direction || '').toLowerCase() === 'i_owe';
     const confirmed = await confirm({
       title: 'Delete Debt',
-      message: `Remove IOU from "${debt.borrower_name}" (${formatCurrency(debt.amount)}) and its payment history?`,
+      message: `Remove ${isIOwe ? 'debt owed to' : 'IOU from'} "${debt.borrower_name}" (${formatCurrency(debt.amount)}) and its payment history?`,
       confirmText: 'Delete',
       cancelText: 'Cancel',
       variant: 'danger',
@@ -137,12 +196,14 @@ const Debts = () => {
   };
 
   const handleDeletePayment = async (debt, payment) => {
-    const linkedNote = payment.income_id
-      ? ' The linked income entry will also be removed.'
-      : '';
+    if (payment.income_id || payment.expense_id) {
+      setDeleteLinkedChecked(false);
+      setDeletePaymentDialog({ debt, payment });
+      return;
+    }
     const confirmed = await confirm({
       title: 'Delete Payment',
-      message: `Remove ${formatCurrency(payment.amount)} payment recorded on ${formatDate(payment.paid_date, 'MMM d, yyyy')} for ${debt.borrower_name}?${linkedNote}`,
+      message: `Remove ${formatCurrency(payment.amount)} payment recorded on ${formatDate(payment.paid_date, 'MMM d, yyyy')} for ${debt.borrower_name}?`,
       confirmText: 'Delete',
       cancelText: 'Cancel',
       variant: 'danger',
@@ -150,7 +211,8 @@ const Debts = () => {
     if (!confirmed) return;
 
     const res = await deleteDebtPayment(payment, {
-      deleteLinkedIncome: Boolean(payment.income_id),
+      deleteLinkedIncome: false,
+      deleteLinkedExpense: false,
     });
     if (res?.error) {
       showToast(res.error, 'error');
@@ -159,10 +221,36 @@ const Debts = () => {
     }
   };
 
-  const countForTab = (tabId) => {
-    if (tabId === 'active') return kpi.activeCount;
-    if (tabId === 'paid') return kpi.paidCount;
+  const handleConfirmDeleteLinkedPayment = async () => {
+    if (!deletePaymentDialog || deletingPayment) return;
+    const { payment } = deletePaymentDialog;
+    setDeletingPayment(true);
+    try {
+      const res = await deleteDebtPayment(payment, {
+        deleteLinkedIncome: Boolean(deleteLinkedChecked && payment.income_id),
+        deleteLinkedExpense: Boolean(deleteLinkedChecked && payment.expense_id),
+      });
+      if (res?.error) {
+        showToast(res.error, 'error');
+      } else {
+        showToast('Payment deleted', 'success');
+      }
+      setDeletePaymentDialog(null);
+    } finally {
+      setDeletingPayment(false);
+    }
+  };
+
+  const countForDirection = (tabId) => {
+    if (tabId === 'owed_to_me') return kpi.owedToMeCount;
+    if (tabId === 'i_owe') return kpi.iOweCount;
     return kpi.allCount;
+  };
+
+  const countForStatus = (tabId) => {
+    if (tabId === 'active') return directionFilteredDebts.filter((d) => d.status !== 'paid').length;
+    if (tabId === 'paid') return directionFilteredDebts.filter((d) => d.status === 'paid').length;
+    return directionFilteredDebts.length;
   };
 
   return (
@@ -231,48 +319,55 @@ const Debts = () => {
       <section className="debts-kpi-strip" aria-label="Debts summary">
         <div className="debts-kpi-card">
           <div className="debts-kpi-top">
-            <span className="debts-kpi-label">Total Owed to Me</span>
-            <span className="debts-kpi-icon debts-kpi-icon--warning" aria-hidden="true">
-              <HandCoins size={16} />
+            <span className="debts-kpi-label">Owed to Me</span>
+            <span className="debts-kpi-icon debts-kpi-icon--emerald" aria-hidden="true">
+              <ArrowDownLeft size={16} />
             </span>
           </div>
-          <div className="debts-kpi-value debts-kpi-value--warning">
+          <div className="debts-kpi-value debts-kpi-value--emerald tabular-nums">
             {formatCurrency(kpi.totalOwedToMe)}
           </div>
-          <span className="debts-kpi-note">Remaining balance across active IOUs</span>
+          <span className="debts-kpi-note">{kpi.owedToMeCount} total receivables</span>
         </div>
 
         <div className="debts-kpi-card">
           <div className="debts-kpi-top">
-            <span className="debts-kpi-label">Active IOUs</span>
-            <span className="debts-kpi-icon debts-kpi-icon--violet" aria-hidden="true">
-              <Clock size={16} />
+            <span className="debts-kpi-label">I Owe</span>
+            <span className="debts-kpi-icon debts-kpi-icon--danger" aria-hidden="true">
+              <ArrowUpRight size={16} />
             </span>
           </div>
-          <div className="debts-kpi-value">{kpi.activeCount}</div>
+          <div className="debts-kpi-value debts-kpi-value--danger tabular-nums">
+            {formatCurrency(kpi.totalIOwe)}
+          </div>
+          <span className="debts-kpi-note">{kpi.iOweCount} total payables</span>
+        </div>
+
+        <div className="debts-kpi-card">
+          <div className="debts-kpi-top">
+            <span className="debts-kpi-label">Net Debt Balance</span>
+            <span className="debts-kpi-icon debts-kpi-icon--warning" aria-hidden="true">
+              <Scale size={16} />
+            </span>
+          </div>
+          <div
+            className={`debts-kpi-value tabular-nums ${
+              kpi.netBalance >= 0 ? 'debts-kpi-value--emerald' : 'debts-kpi-value--danger'
+            }`}
+          >
+            {kpi.netBalance >= 0 ? '+' : ''}
+            {formatCurrency(kpi.netBalance)}
+          </div>
           <span className="debts-kpi-note">
-            {kpi.paidCount} settled {kpi.paidCount === 1 ? 'debt' : 'debts'}
+            {kpi.activeCount} active · {kpi.paidCount} settled
           </span>
-        </div>
-
-        <div className="debts-kpi-card">
-          <div className="debts-kpi-top">
-            <span className="debts-kpi-label">Collected Total</span>
-            <span className="debts-kpi-icon debts-kpi-icon--emerald" aria-hidden="true">
-              <CheckCircle2 size={16} />
-            </span>
-          </div>
-          <div className="debts-kpi-value debts-kpi-value--emerald">
-            {formatCurrency(kpi.collectedTotal)}
-          </div>
-          <span className="debts-kpi-note">Total repayments collected so far</span>
         </div>
       </section>
 
       <div className="debts-toolbar">
-        <div className="debts-filter-tabs" role="tablist" aria-label="Filter debts">
-          {FILTER_TABS.map((tab) => {
-            const active = filterTab === tab.id;
+        <div className="debts-filter-tabs" role="tablist" aria-label="Debt direction">
+          {DIRECTION_TABS.map((tab) => {
+            const active = directionTab === tab.id;
             return (
               <button
                 key={tab.id}
@@ -280,17 +375,35 @@ const Debts = () => {
                 role="tab"
                 aria-selected={active}
                 className={`debts-filter-tab ${active ? 'is-active' : ''}`}
-                onClick={() => setFilterTab(tab.id)}
+                onClick={() => setDirectionTab(tab.id)}
               >
                 {active && (
                   <motion.span
-                    layoutId="debts-filter-pill"
+                    layoutId="debts-dir-pill"
                     className="debts-filter-pill-bg"
                     transition={{ type: 'spring', stiffness: 450, damping: 32 }}
                   />
                 )}
                 <span>{tab.label}</span>
-                <span className="debts-filter-count">{countForTab(tab.id)}</span>
+                <span className="debts-filter-count">{countForDirection(tab.id)}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="debts-status-chips" role="group" aria-label="Filter by status">
+          {STATUS_TABS.map((tab) => {
+            const active = filterTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                className={`debts-status-chip ${active ? 'is-active' : ''}`}
+                aria-pressed={active}
+                onClick={() => setFilterTab(tab.id)}
+              >
+                <span>{tab.label}</span>
+                <span className="tabular-nums">{countForStatus(tab.id)}</span>
               </button>
             );
           })}
@@ -312,15 +425,15 @@ const Debts = () => {
             {debts.length === 0
               ? 'No debts tracked yet'
               : filterTab === 'active'
-                ? 'No active IOUs'
+                ? 'No active entries here'
                 : 'No paid debts yet'}
           </h2>
           <p>
             {debts.length === 0
-              ? 'Keep track of money lent to friends or family and choose whether repayments count as income.'
+              ? 'Track money owed to you or money you owe others, with optional income or expense logging.'
               : filterTab === 'active'
-                ? 'Everyone is settled up! Switch to Paid or All to view past IOUs.'
-                : 'Completed repayments will appear here once an IOU is paid in full.'}
+                ? 'Nothing open under this filter. Switch status or direction tab to view past entries.'
+                : 'Completed repayments will appear here once settled in full.'}
           </p>
           {debts.length === 0 && (
             <button
@@ -339,6 +452,7 @@ const Debts = () => {
       ) : (
         <div className="debts-grid">
           {filteredDebts.map((debt, idx) => {
+            const isIOwe = String(debt.direction || '').toLowerCase() === 'i_owe';
             const totalCents = Math.max(0, toCents(debt.amount));
             const paidCents = Math.max(0, toCents(debt.paid_amount));
             const remainingCents = Math.max(0, totalCents - paidCents);
@@ -369,6 +483,19 @@ const Debts = () => {
                     <div className="debt-badges">
                       <span
                         className={`debt-pill ${
+                          isIOwe ? 'debt-pill--iowe' : 'debt-pill--owed'
+                        }`}
+                      >
+                        {isIOwe ? (
+                          <ArrowUpRight size={11} aria-hidden="true" />
+                        ) : (
+                          <ArrowDownLeft size={11} aria-hidden="true" />
+                        )}
+                        <span>{isIOwe ? 'I Owe' : 'Owed to Me'}</span>
+                      </span>
+
+                      <span
+                        className={`debt-pill ${
                           isPaid
                             ? 'debt-pill--paid'
                             : debt.status === 'partial'
@@ -389,15 +516,29 @@ const Debts = () => {
                         </span>
                       ) : null}
 
-                      <span
-                        className={`debt-pill ${
-                          debt.default_track_as_income ? 'debt-pill--income' : 'debt-pill--untracked'
-                        }`}
-                      >
-                        {debt.default_track_as_income
-                          ? `Count as Income (${allocLabel})`
-                          : "Don't track"}
-                      </span>
+                      {!isIOwe && (
+                        <span
+                          className={`debt-pill ${
+                            debt.default_track_as_income ? 'debt-pill--income' : 'debt-pill--untracked'
+                          }`}
+                        >
+                          {debt.default_track_as_income
+                            ? `Income (${allocLabel})`
+                            : "Don't track"}
+                        </span>
+                      )}
+
+                      {debt.receipt_path && (
+                        <button
+                          type="button"
+                          className="debt-pill debt-pill--receipt"
+                          onClick={() => handleOpenReceiptPreview(debt.receipt_path)}
+                          title="View attached receipt"
+                        >
+                          <Paperclip size={11} aria-hidden="true" />
+                          <span>Receipt</span>
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -431,7 +572,9 @@ const Debts = () => {
                 </div>
 
                 <div className="debt-dates-row tabular-nums">
-                  <span>Lent {formatDate(debt.lent_date, 'MMM d, yyyy')}</span>
+                  <span>
+                    {isIOwe ? 'Borrowed' : 'Lent'} {formatDate(debt.lent_date, 'MMM d, yyyy')}
+                  </span>
                   {debt.settled_at && isPaid && (
                     <span>Settled {formatDate(debt.settled_at, 'MMM d, yyyy')}</span>
                   )}
@@ -445,9 +588,7 @@ const Debts = () => {
                       aria-expanded={isExpanded}
                       onClick={() => toggleHistory(debt.id)}
                     >
-                      <span>
-                        Payment history ({payments.length})
-                      </span>
+                      <span>Payment history ({payments.length})</span>
                       {isExpanded ? (
                         <ChevronUp size={15} aria-hidden="true" />
                       ) : (
@@ -462,19 +603,26 @@ const Debts = () => {
                             <div className="debts-payment-info">
                               <div className="debts-payment-top">
                                 <span className="debts-payment-amt">
-                                  +{formatCurrency(p.amount)}
+                                  {isIOwe ? '-' : '+'}
+                                  {formatCurrency(p.amount)}
                                 </span>
                                 <span className="debts-payment-date">
                                   {formatDate(p.paid_date, 'MMM d, yyyy')}
                                 </span>
                                 <span
                                   className={`debt-pill ${
-                                    p.track_as_income ? 'debt-pill--income' : 'debt-pill--untracked'
+                                    p.track_as_expense
+                                      ? 'debt-pill--iowe'
+                                      : p.track_as_income
+                                        ? 'debt-pill--income'
+                                        : 'debt-pill--untracked'
                                   }`}
                                 >
-                                  {p.track_as_income
-                                    ? `Income (${ALLOCATION_LABELS[p.income_allocation] || 'Recorded'})`
-                                    : "Don't track"}
+                                  {p.track_as_expense
+                                    ? 'Logged as Expense'
+                                    : p.track_as_income
+                                      ? `Income (${ALLOCATION_LABELS[p.income_allocation] || 'Recorded'})`
+                                      : "Don't track"}
                                 </span>
                               </div>
                               {p.note && <span className="debts-payment-note">{p.note}</span>}
@@ -503,7 +651,7 @@ const Debts = () => {
                       onClick={() => setSettlingDebt(debt)}
                     >
                       <BadgeCheck size={14} aria-hidden="true" />
-                      <span>Mark Paid</span>
+                      <span>{isIOwe ? 'Record Payment' : 'Mark Paid'}</span>
                     </button>
                   )}
 
@@ -564,6 +712,8 @@ const Debts = () => {
         debt={settlingDebt}
         wallets={wallets}
         sinkingFunds={sinkingFunds}
+        categories={categories}
+        paymentMethods={paymentMethods}
         onClose={() => setSettlingDebt(null)}
         onConfirm={async (paymentPayload) => {
           if (!settlingDebt) return { error: 'No debt selected.' };
@@ -573,15 +723,121 @@ const Debts = () => {
             return res;
           }
           showToast(
-            paymentPayload.trackAsIncome
-              ? 'Repayment recorded & added to income'
-              : 'Repayment recorded',
+            paymentPayload.track_as_expense
+              ? 'Payment recorded & logged as expense'
+              : paymentPayload.trackAsIncome
+                ? 'Repayment recorded & added to income'
+                : 'Payment recorded',
             'success',
           );
           setSettlingDebt(null);
           return res;
         }}
       />
+
+      <AnimatePresence>
+        {deletePaymentDialog && (
+          <motion.div
+            className="ww-modal-backdrop"
+            onClick={(e) => {
+              if (e.target === e.currentTarget && !deletingPayment) {
+                setDeletePaymentDialog(null);
+              }
+            }}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16 }}
+          >
+            <motion.div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="del-pay-dialog-title"
+              className="ww-modal-panel ww-debt-modal"
+              initial={{ opacity: 0, y: 10, scale: 0.97 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 8, scale: 0.97 }}
+              transition={{ duration: 0.18 }}
+            >
+              <div className="ww-modal-header">
+                <h2 id="del-pay-dialog-title">Delete Payment</h2>
+                <button
+                  type="button"
+                  className="ww-modal-close"
+                  onClick={() => setDeletePaymentDialog(null)}
+                  disabled={deletingPayment}
+                  aria-label="Close modal"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+              <p className="debt-card-desc" style={{ marginBottom: 14 }}>
+                Remove{' '}
+                <strong className="tabular-nums">
+                  {formatCurrency(deletePaymentDialog.payment.amount)}
+                </strong>{' '}
+                payment recorded on{' '}
+                {formatDate(deletePaymentDialog.payment.paid_date, 'MMM d, yyyy')} for{' '}
+                <strong>{deletePaymentDialog.debt.borrower_name}</strong>?
+              </p>
+              <label className="ww-split-checkbox" style={{ marginBottom: 18 }}>
+                <input
+                  type="checkbox"
+                  checked={deleteLinkedChecked}
+                  onChange={(e) => setDeleteLinkedChecked(e.target.checked)}
+                />
+                <span>
+                  Also delete linked{' '}
+                  {deletePaymentDialog.payment.expense_id ? 'expense' : 'income'} entry
+                </span>
+              </label>
+              <div className="ww-modal-actions">
+                <button
+                  type="button"
+                  className="ww-btn-cancel"
+                  onClick={() => setDeletePaymentDialog(null)}
+                  disabled={deletingPayment}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="debts-btn-danger"
+                  onClick={handleConfirmDeleteLinkedPayment}
+                  disabled={deletingPayment}
+                >
+                  {deletingPayment ? 'Deleting...' : 'Delete Payment'}
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {lightboxUrl && (
+        <div
+          className="ww-lightbox-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Debt receipt full view"
+          onClick={() => setLightboxUrl('')}
+        >
+          <button
+            type="button"
+            className="ww-lightbox-close"
+            onClick={() => setLightboxUrl('')}
+            aria-label="Close receipt viewer"
+          >
+            <X size={20} />
+          </button>
+          <img
+            src={lightboxUrl}
+            alt="Debt receipt"
+            className="ww-lightbox-img"
+            onClick={(e) => e.stopPropagation()}
+          />
+        </div>
+      )}
     </div>
   );
 };

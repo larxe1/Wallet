@@ -6,6 +6,7 @@ import {
   SlidersHorizontal,
   ChevronRight,
   ArrowDownLeft,
+  ArrowDownRight,
   ArrowUpRight,
   Receipt,
   Repeat,
@@ -15,6 +16,8 @@ import {
   Plus,
   CalendarClock,
   CreditCard,
+  HandCoins,
+  Minus,
 } from 'lucide-react';
 import { useDashboard } from '../hooks/useDashboard';
 import { useExpenses } from '../hooks/useExpenses';
@@ -26,19 +29,24 @@ import { useWallets } from '../hooks/useWallets';
 import { useCategories } from '../hooks/useCategories';
 import { usePaymentMethods } from '../hooks/usePaymentMethods';
 import { useFeedback } from '../context/FeedbackContext';
+import { useActivePeriod } from '../context/ActivePeriodContext';
 import { formatCurrency, formatDate, parseLocalDate } from '../utils/format';
 import {
   computeBudgetPlan,
+  computeMonthComparisonCallouts,
   computeNextRecurringDate as computeNextRecurringYmd,
+  fromCents,
   isRecurringEndedForMonth,
   isRecurringStartedForMonth,
+  listCreditCardStatements,
+  parseYmd,
   resolveRecurringExpenseClass,
+  toCents,
   todayLocalYmd,
 } from '../utils/budgetMath';
 import {
   LEDGER_START_MONTH,
   LEDGER_START_YEAR,
-  clampToLedgerStart,
   getPrimaryWalletId,
 } from '../utils/ledgerStart';
 import BalanceCard from '../components/BalanceCard';
@@ -148,13 +156,13 @@ const CHART_VIEWS = [
 ];
 
 const Dashboard = () => {
-  const currentDate = new Date();
-  const initialPeriod = clampToLedgerStart(
-    currentDate.getMonth(),
-    currentDate.getFullYear()
-  );
-  const [selectedMonth, setSelectedMonth] = useState(initialPeriod.month);
-  const [selectedYear, setSelectedYear] = useState(initialPeriod.year);
+  const {
+    selectedMonth,
+    selectedYear,
+    setPeriod,
+    resetToToday,
+    isCurrentMonth,
+  } = useActivePeriod();
   const [timeframe, setTimeframe] = useState('monthly'); // 'monthly' | 'annual'
   const [excludedCategoryIds, setExcludedCategoryIds] = useState(loadExcludedCategoryIds);
   const [activeChartView, setActiveChartView] = useState('trend'); // 'trend' | 'categories' | 'averages'
@@ -178,7 +186,7 @@ const Dashboard = () => {
   } = useExpenses(selectedMonth, selectedYear);
   const { income, fetchIncome, addIncome, updateIncome } = useIncome(selectedMonth, selectedYear);
   const { recurring, updateRecurring } = useRecurring();
-  const { createDebtsBatch } = useDebts();
+  const { debts, createDebtsBatch } = useDebts();
   const {
     budgetSettings,
     sinkingFunds,
@@ -503,6 +511,84 @@ const Dashboard = () => {
     variableBillMonths,
     bucketTransfers,
   ]);
+
+  const debtsSummary = useMemo(() => {
+    const todayYmd = todayLocalYmd();
+    let owedToMeCents = 0;
+    let iOweCents = 0;
+    let openCount = 0;
+    let overdueCount = 0;
+    for (const d of debts || []) {
+      if (!d || d.status === 'paid') continue;
+      const remainingCents = Math.max(0, toCents(d.amount) - toCents(d.paid_amount));
+      if (remainingCents <= 0) continue;
+      openCount += 1;
+      if (String(d.direction || 'owed_to_me').toLowerCase() === 'i_owe') {
+        iOweCents += remainingCents;
+      } else {
+        owedToMeCents += remainingCents;
+      }
+      if (d.due_date && String(d.due_date).slice(0, 10) < todayYmd) {
+        overdueCount += 1;
+      }
+    }
+    return {
+      openOwedToMe: fromCents(owedToMeCents),
+      openIOwe: fromCents(iOweCents),
+      openCount,
+      overdueCount,
+      hasOverdue: overdueCount > 0,
+    };
+  }, [debts]);
+
+  const unpaidCreditCardStatementsTotal = useMemo(() => {
+    const creditCards = (paymentMethods || []).filter(
+      (pm) => String(pm?.type || '').toLowerCase() === 'credit' && pm.statement_cutoff_day != null,
+    );
+    if (creditCards.length === 0) return 0;
+    const todayYmd = todayLocalYmd();
+    const todayParts = parseYmd(todayYmd);
+    if (!todayParts) return 0;
+    const allExp = dashboardData?.allExpenses || expenses || [];
+    let totalCents = 0;
+    for (const card of creditCards) {
+      const statements = listCreditCardStatements({
+        card,
+        anchorYear: todayParts.year,
+        anchorMonth: todayParts.month,
+        expenses: allExp,
+        todayYmd,
+        monthsBack: 6,
+        monthsForward: 0,
+      });
+      for (const stmt of statements) {
+        if (!stmt || stmt.isPaid) continue;
+        if (stmt.status === 'overdue' || stmt.status === 'statement_closed') {
+          totalCents += Math.max(0, toCents(stmt.totalAmount));
+        }
+      }
+    }
+    return fromCents(totalCents);
+  }, [paymentMethods, dashboardData?.allExpenses, expenses]);
+
+  const prevMonthExpenses = useMemo(() => {
+    const prevM = selectedMonth === 0 ? 11 : selectedMonth - 1;
+    const prevY = selectedMonth === 0 ? selectedYear - 1 : selectedYear;
+    const prefix = `${prevY}-${String(prevM + 1).padStart(2, '0')}`;
+    return (dashboardData?.allExpenses || []).filter(
+      (e) => String(e?.expense_date || '').slice(0, 7) === prefix,
+    );
+  }, [dashboardData?.allExpenses, selectedMonth, selectedYear]);
+
+  const comparisonCallouts = useMemo(
+    () =>
+      computeMonthComparisonCallouts({
+        currentExpenses: expenses,
+        previousExpenses: prevMonthExpenses,
+        categories,
+      }),
+    [expenses, prevMonthExpenses, categories],
+  );
 
   const periodIncome = Number(dashboardData?.periodIncome) || 0;
   const periodExpenses = Number(dashboardData?.periodExpenses) || 0;
@@ -972,10 +1058,20 @@ const Dashboard = () => {
                 minYear={LEDGER_START_YEAR}
                 hideMonth={timeframe === 'annual'}
                 onChange={(m, y) => {
-                  setSelectedMonth(m);
-                  setSelectedYear(y);
+                  setPeriod(m, y);
                 }}
               />
+
+              {!isCurrentMonth && (
+                <button
+                  type="button"
+                  className="dash-today-pill"
+                  onClick={resetToToday}
+                  title="Jump to current month"
+                >
+                  Today
+                </button>
+              )}
 
               <div className="dash-timeframe-switch" role="group" aria-label="Timeframe">
                 {['monthly', 'annual'].map((mode) => {
@@ -1045,6 +1141,29 @@ const Dashboard = () => {
               </div>
             </div>
           </header>
+
+          {/* SM-4: Compact Month-over-Month Comparison Pills (numbers + label only) */}
+          {timeframe === 'monthly' &&
+            comparisonCallouts.hasPreviousData &&
+            comparisonCallouts.pills.length > 0 && (
+              <div className="dash-compare-row" aria-label="Month comparison">
+                {comparisonCallouts.pills.slice(0, 3).map((pill) => (
+                  <span
+                    key={`${pill.kind}-${pill.label}`}
+                    className={`dash-compare-pill tabular-nums is-${pill.direction}`}
+                  >
+                    {pill.direction === 'up' ? (
+                      <ArrowUpRight size={13} aria-hidden="true" />
+                    ) : pill.direction === 'down' ? (
+                      <ArrowDownRight size={13} aria-hidden="true" />
+                    ) : (
+                      <Minus size={13} aria-hidden="true" />
+                    )}
+                    <span>{pill.shortText}</span>
+                  </span>
+                ))}
+              </div>
+            )}
 
           {/* Primary Chart Card (NO double-nested glass cards) */}
           <section className="dash-chart-card" aria-label="Spending trend and overview">
@@ -1451,6 +1570,50 @@ const Dashboard = () => {
               </div>
             </div>
           </div>
+
+          {/* UI-2: Compact Debts Shortcut Card */}
+          <Link to="/debts" className="dash-mini-card dash-mini-link dash-debts-card">
+            <div className="dash-mini-top">
+              <span className="dash-mini-title">
+                <HandCoins size={14} className="dash-mini-icon emerald" aria-hidden="true" />
+                <span>Debts</span>
+              </span>
+              <span
+                className={`dash-debts-badge tabular-nums ${
+                  debtsSummary.hasOverdue ? 'is-overdue' : ''
+                }`}
+              >
+                {debtsSummary.hasOverdue
+                  ? `${debtsSummary.overdueCount} overdue`
+                  : debtsSummary.openCount > 0
+                    ? `${debtsSummary.openCount} open`
+                    : 'Settled'}
+              </span>
+            </div>
+
+            <div className="dash-debts-grid tabular-nums">
+              <div className="dash-debts-col">
+                <span className="dash-debts-label">Owed to Me</span>
+                <span className="dash-debts-val is-income">
+                  {formatCurrency(debtsSummary.openOwedToMe)}
+                </span>
+              </div>
+              <div className="dash-debts-col">
+                <span className="dash-debts-label">I Owe</span>
+                <span
+                  className={`dash-debts-val ${
+                    debtsSummary.openIOwe > 0
+                      ? debtsSummary.hasOverdue
+                        ? 'is-danger'
+                        : 'is-violet'
+                      : ''
+                  }`}
+                >
+                  {formatCurrency(debtsSummary.openIOwe)}
+                </span>
+              </div>
+            </div>
+          </Link>
         </aside>
       </div>
 
@@ -1583,9 +1746,17 @@ const Dashboard = () => {
           budgetSettings={budgetSettings}
           sinkingFunds={sinkingFunds}
           recurring={recurring}
+          categories={categories}
+          monthExpenses={expenses}
           allIncome={dashboardData?.allIncome || income}
           allExpenses={dashboardData?.allExpenses || expenses}
           bucketTransfers={bucketTransfers}
+          cashOnHandBalance={
+            cashOnHand?.allTime?.balance ?? cashOnHand?.thisMonth?.balance ?? 0
+          }
+          unpaidCreditCardStatementsTotal={unpaidCreditCardStatementsTotal}
+          openOwedToMeTotal={debtsSummary.openOwedToMe}
+          openIOweTotal={debtsSummary.openIOwe}
           schemaMigrationRequired={schemaMigrationRequired}
           saving={budgetSaving}
           onSaveBudgetSettings={handleSaveBudgetSettings}

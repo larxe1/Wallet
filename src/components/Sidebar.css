@@ -59,8 +59,12 @@
   flex-shrink: 0;
 }
 
-.rail-item--mobile-settings {
+.rail-mobile-label {
   display: none;
+}
+
+.rail-item--desktop-only {
+  display: inline-flex;
 }
 
 .rail-item:hover {
@@ -133,27 +137,29 @@
   transform: translateY(-50%) translateX(0);
 }
 
-/* Mobile Floating Bottom Dock (< 900px) */
+/* Mobile Floating Bottom Dock (< 900px) — 5 spacious labeled tabs */
 @media (max-width: 899px) {
   .sidebar-rail {
     top: auto;
-    left: 12px;
-    right: 12px;
-    bottom: 12px;
+    left: 10px;
+    right: 10px;
+    bottom: max(10px, env(safe-area-inset-bottom, 0px));
     width: auto;
-    height: 64px;
+    height: 68px;
     flex-direction: row;
     justify-content: center;
-    padding: 8px 10px;
+    padding: 6px 8px;
     border-radius: 22px;
-    background: rgba(15, 28, 24, 0.92);
+    background: rgba(15, 28, 24, 0.94);
     gap: 0;
   }
 
   .rail-cluster--primary {
     flex-direction: row;
-    justify-content: space-around;
+    justify-content: space-between;
+    align-items: stretch;
     width: 100%;
+    height: 100%;
     margin-top: 0;
     padding: 0;
     background: transparent;
@@ -162,17 +168,44 @@
   }
 
   .rail-cluster--utility,
-  .rail-cluster--footer {
+  .rail-cluster--footer,
+  .rail-item--desktop-only {
     display: none;
   }
 
-  .rail-item--mobile-settings {
-    display: inline-flex;
+  .rail-item {
+    flex: 1 1 0;
+    width: auto;
+    min-width: 0;
+    height: 100%;
+    min-height: 48px;
+    flex-direction: column;
+    gap: 3px;
+    border-radius: 15px;
+    padding: 6px 4px;
   }
 
-  .rail-item {
-    width: 42px;
-    height: 42px;
+  .rail-active-pill {
+    border-radius: 15px;
+  }
+
+  .rail-icon {
+    width: 19px;
+    height: 19px;
+  }
+
+  .rail-mobile-label {
+    display: block;
+    position: relative;
+    z-index: 1;
+    font-size: 0.65rem;
+    font-weight: 700;
+    line-height: 1;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
   }
 
   .rail-tooltip {
@@ -182,33 +215,34 @@
 
 @media (max-width: 400px) {
   .sidebar-rail {
-    left: 8px;
-    right: 8px;
-    bottom: 8px;
-    height: 58px;
-    padding: 6px;
+    left: 6px;
+    right: 6px;
+    bottom: max(8px, env(safe-area-inset-bottom, 0px));
+    height: 64px;
+    padding: 5px 6px;
     border-radius: 18px;
   }
 
   .rail-cluster--primary {
     gap: 2px;
-    justify-content: space-between;
   }
 
   .rail-item {
-    width: 38px;
-    height: 38px;
-    border-radius: 12px;
-    flex-shrink: 1;
-    min-width: 0;
+    border-radius: 13px;
+    padding: 5px 2px;
+    gap: 2px;
   }
 
   .rail-active-pill {
-    border-radius: 12px;
+    border-radius: 13px;
   }
 
   .rail-icon {
     width: 18px;
     height: 18px;
+  }
+
+  .rail-mobile-label {
+    font-size: 0.6rem;
   }
 }

@@ -10,7 +10,10 @@ import {
   V2_3_MIGRATION_REQUIRED_ERROR,
   V2_5_MIGRATION_REQUIRED_ERROR,
   V2_7_MIGRATION_REQUIRED_ERROR,
+  V2_10_MIGRATION_REQUIRED_ERROR,
 } from '../utils/budgetMath';
+
+const BATCH_INSERT_SIZE = 100;
 import { fetchAllPages } from '../utils/supabasePagination';
 import {
   claimKeywordUsageRecord,
@@ -40,7 +43,17 @@ function normalizeExpenseRow(row) {
     installment_total: row.installment_total ?? null,
     client_request_id: row.client_request_id ?? null,
     recurring_occurrence_date: row.recurring_occurrence_date ?? null,
+    receipt_path: row.receipt_path ?? null,
   };
+}
+
+function hasV210ExpenseFields(payload) {
+  return Boolean(payload && 'receipt_path' in payload);
+}
+
+function stripV210ExpenseFields(payload) {
+  const { receipt_path: _rp, ...rest } = payload;
+  return rest;
 }
 
 function hasV28ExpenseFields(payload) {
@@ -97,22 +110,34 @@ function stripV2ExpenseFields(payload) {
   return legacy;
 }
 
-function buildExpenseInsertPayload(exp, userId) {
-  const useEmergencyFund = Boolean(exp.use_emergency_fund);
-  const sinkingFundId = useEmergencyFund ? null : exp.sinking_fund_id || null;
+function buildExpenseInsertPayload(exp, userId, defaultWalletId = null) {
+  const {
+    _groupSplitDebts: _omitGroupSplit,
+    wallets: _omitWallets,
+    categories: _omitCategories,
+    payment_methods: _omitPaymentMethods,
+    ...cleanExp
+  } = exp || {};
+  const useEmergencyFund = Boolean(cleanExp.use_emergency_fund);
+  const sinkingFundId = useEmergencyFund ? null : cleanExp.sinking_fund_id || null;
   const isSinking = Boolean(sinkingFundId);
   const expenseClass =
-    !useEmergencyFund && !isSinking && isLinkedRecurringExpense(exp)
-      ? resolveExpenseClass(exp.expense_class, exp.categories?.name)
+    !useEmergencyFund && !isSinking && isLinkedRecurringExpense(cleanExp)
+      ? resolveExpenseClass(cleanExp.expense_class, exp?.categories?.name)
       : 'non_essential';
+  const walletId = cleanExp.wallet_id || defaultWalletId || null;
   return {
-    ...exp,
+    ...cleanExp,
+    ...(walletId ? { wallet_id: walletId } : {}),
     expense_class: expenseClass,
     use_emergency_fund: useEmergencyFund,
     sinking_fund_id: sinkingFundId,
+    ...(cleanExp.receipt_path !== undefined
+      ? { receipt_path: cleanExp.receipt_path ? String(cleanExp.receipt_path).trim() : null }
+      : {}),
     ...(useEmergencyFund || isSinking ? { variable_bill_id: null } : {}),
     user_id: userId,
-    expense_date: exp.expense_date || format(new Date(), 'yyyy-MM-dd'),
+    expense_date: cleanExp.expense_date || format(new Date(), 'yyyy-MM-dd'),
   };
 }
 
@@ -123,6 +148,14 @@ async function runExpenseWriteWithFallback(payloadOrArray, execFn) {
 
   let current = payloadOrArray;
   let res = await execFn(current);
+
+  if (res.error && isSchemaMissingError(res.error) && items.some(hasV210ExpenseFields)) {
+    if (items.some((p) => p?.receipt_path)) {
+      throw new Error(V2_10_MIGRATION_REQUIRED_ERROR);
+    }
+    current = mapPayload(stripV210ExpenseFields);
+    res = await execFn(current);
+  }
 
   if (res.error && isSchemaMissingError(res.error) && items.some(hasV28ExpenseFields)) {
     current = mapPayload(stripV28ExpenseFields);
@@ -353,16 +386,31 @@ export const useExpenses = (month, year) => {
         exclusivityUpdates.variable_bill_id = null;
       }
 
+      const {
+        _groupSplitDebts: _omitGroupSplit,
+        wallets: _omitWallets,
+        categories: _omitCategories,
+        payment_methods: _omitPaymentMethods,
+        ...sanitizedUpdates
+      } = updates || {};
+
       const cleanUpdates = {
-        ...updates,
+        ...sanitizedUpdates,
+        ...(sanitizedUpdates.receipt_path !== undefined
+          ? {
+              receipt_path: sanitizedUpdates.receipt_path
+                ? String(sanitizedUpdates.receipt_path).trim()
+                : null,
+            }
+          : {}),
         ...(nextUseEf !== undefined ? { use_emergency_fund: nextUseEf } : {}),
         ...(nextSinkingFundId !== undefined ? { sinking_fund_id: nextSinkingFundId } : {}),
         ...exclusivityUpdates,
-        ...(updates.expense_class !== undefined
+        ...(sanitizedUpdates.expense_class !== undefined
           ? {
               expense_class:
                 !effectiveUseEf && !effectiveSinkingId && isLinkedRecurringExpense(mergedCheck)
-                  ? resolveExpenseClass(updates.expense_class, mergedCheck.categories?.name)
+                  ? resolveExpenseClass(sanitizedUpdates.expense_class, mergedCheck.categories?.name)
                   : 'non_essential',
             }
           : {}),
@@ -490,6 +538,163 @@ export const useExpenses = (month, year) => {
     }
   };
 
+  const bulkUpdateExpenses = async (ids, patch = {}) => {
+    if (!user) return { data: null, updatedCount: 0, error: 'Not signed in' };
+    const uniqueIds = [...new Set((Array.isArray(ids) ? ids : []).filter(Boolean))];
+    if (uniqueIds.length === 0) {
+      return { data: [], updatedCount: 0, error: null };
+    }
+
+    const cleanPatch = {};
+    if (patch && typeof patch === 'object') {
+      if ('category_id' in patch) cleanPatch.category_id = patch.category_id || null;
+      if ('payment_method_id' in patch) cleanPatch.payment_method_id = patch.payment_method_id || null;
+      if ('expense_class' in patch) {
+        const cls = String(patch.expense_class || '').trim().toLowerCase();
+        cleanPatch.expense_class = cls === 'essential' ? 'essential' : 'non_essential';
+      }
+    }
+
+    if (Object.keys(cleanPatch).length === 0) {
+      return { data: [], updatedCount: 0, error: 'No valid fields to update.' };
+    }
+
+    setLoading(true);
+    setError(null);
+    try {
+      const { data: updatedRows, error: err } = await supabase
+        .from('expenses')
+        .update(cleanPatch)
+        .eq('user_id', user.id)
+        .in('id', uniqueIds)
+        .select(EXPENSE_SELECT);
+
+      if (err) throw err;
+      const normalized = (updatedRows || []).map(normalizeExpenseRow);
+      const updatedMap = new Map(normalized.map((r) => [r.id, r]));
+      setData((prev) => prev.map((e) => updatedMap.get(e.id) || e));
+      return { data: normalized, updatedCount: normalized.length, error: null };
+    } catch (err) {
+      const msg = isSchemaMissingError(err) ? MIGRATION_REQUIRED_ERROR : err.message;
+      setError(msg);
+      return { data: null, updatedCount: 0, error: msg };
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const bulkDeleteExpenses = async (ids) => {
+    if (!user) return { deletedRows: [], error: 'Not signed in' };
+    const uniqueIds = [...new Set((Array.isArray(ids) ? ids : []).filter(Boolean))];
+    if (uniqueIds.length === 0) {
+      return { deletedRows: [], error: null };
+    }
+
+    setLoading(true);
+    setError(null);
+    try {
+      const { data: deletedRows, error: err } = await supabase
+        .from('expenses')
+        .delete()
+        .eq('user_id', user.id)
+        .in('id', uniqueIds)
+        .select('*');
+
+      if (err) throw err;
+      const deletedIds = new Set((deletedRows || []).map((r) => r.id));
+      setData((prev) => prev.filter((e) => !deletedIds.has(e.id)));
+      return { deletedRows: deletedRows || [], error: null };
+    } catch (err) {
+      const msg = err.message || 'Failed to delete selected expenses.';
+      setError(msg);
+      return { deletedRows: [], error: msg };
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const resolveDefaultWalletId = async (providedWalletId = null) => {
+    if (providedWalletId) return providedWalletId;
+    const loadedWalletId = data.find((e) => e?.wallet_id)?.wallet_id || null;
+    if (loadedWalletId) return loadedWalletId;
+    try {
+      const { data: walletRows, error: wErr } = await supabase
+        .from('wallets')
+        .select('id')
+        .eq('user_id', user.id)
+        .order('sort_order', { ascending: true })
+        .order('id', { ascending: true })
+        .limit(1);
+      if (wErr) return null;
+      return walletRows?.[0]?.id || null;
+    } catch {
+      return null;
+    }
+  };
+
+  const insertExpensesBatch = async (
+    rows,
+    { defaultWalletId = null, onConflict = undefined } = {},
+  ) => {
+    if (!user) return { data: null, insertedCount: 0, error: 'Not signed in' };
+    const inputRows = Array.isArray(rows) ? rows.filter(Boolean) : [];
+    if (inputRows.length === 0) {
+      return { data: [], insertedCount: 0, error: null };
+    }
+
+    setLoading(true);
+    setError(null);
+    const allInserted = [];
+    try {
+      const needsWallet = inputRows.some((r) => !r?.wallet_id);
+      const fallbackWalletId = needsWallet
+        ? await resolveDefaultWalletId(defaultWalletId)
+        : defaultWalletId;
+
+      const payloads = inputRows.map((row) =>
+        buildExpenseInsertPayload(row, user.id, fallbackWalletId),
+      );
+
+      for (let i = 0; i < payloads.length; i += BATCH_INSERT_SIZE) {
+        const chunk = payloads.slice(i, i + BATCH_INSERT_SIZE);
+        const { data: insertedChunk, error: err } = await runExpenseWriteWithFallback(
+          chunk,
+          (ps) => {
+            const table = supabase.from('expenses');
+            const query = onConflict
+              ? table.upsert(ps, { onConflict })
+              : table.insert(ps);
+            return query.select(EXPENSE_SELECT);
+          },
+        );
+
+        if (err) throw err;
+        allInserted.push(...(insertedChunk || []).map(normalizeExpenseRow));
+      }
+
+      if (allInserted.length > 0) {
+        const insertedIds = new Set(allInserted.map((r) => r.id));
+        setData((prev) => [...allInserted, ...prev.filter((e) => !insertedIds.has(e.id))]);
+      }
+
+      return { data: allInserted, insertedCount: allInserted.length, error: null };
+    } catch (err) {
+      if (allInserted.length > 0) {
+        const insertedIds = new Set(allInserted.map((r) => r.id));
+        setData((prev) => [...allInserted, ...prev.filter((e) => !insertedIds.has(e.id))]);
+      }
+      const msg = isSchemaMissingError(err) ? MIGRATION_REQUIRED_ERROR : err.message;
+      setError(msg);
+      return { data: allInserted, insertedCount: allInserted.length, error: msg };
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const restoreExpensesRows = async (rows) => {
+    return insertExpensesBatch(rows, { onConflict: 'id' });
+  };
+
   return {
     data,
     expenses: data,
@@ -501,6 +706,10 @@ export const useExpenses = (month, year) => {
     addMultipleExpenses,
     updateExpense,
     deleteExpense,
+    bulkUpdateExpenses,
+    bulkDeleteExpenses,
+    insertExpensesBatch,
+    restoreExpensesRows,
     updateInstallmentGroup,
     deleteFutureInstallments,
   };

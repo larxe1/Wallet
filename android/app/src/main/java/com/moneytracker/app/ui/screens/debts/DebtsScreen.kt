@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Handshake
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -40,6 +41,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -90,6 +93,7 @@ fun DebtsScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 
+    var directionTab by remember { mutableStateOf(FinanceMath.DEBT_DIRECTION_OWED_TO_ME) } // "owed_to_me" | "i_owe" | "all"
     var filterTab by remember { mutableStateOf("active") } // "active" | "paid" | "all"
     var showFormSheet by remember { mutableStateOf(false) }
     var editingDebt by remember { mutableStateOf<Debt?>(null) }
@@ -108,14 +112,40 @@ fun DebtsScreen(
 
     val activeDebts = remember(state.debts) { state.debts.filter { it.status != "paid" } }
     val paidDebts = remember(state.debts) { state.debts.filter { it.status == "paid" } }
-    val totalOwed = remember(activeDebts) { activeDebts.sumOf { it.remainingAmount } }
-    val totalCollected = remember(state.debts) { state.debts.sumOf { it.paidAmount } }
+    val totalOwedToMe = remember(activeDebts) {
+        activeDebts
+            .filter { FinanceMath.normalizeDebtDirection(it.direction) == FinanceMath.DEBT_DIRECTION_OWED_TO_ME }
+            .sumOf { it.remainingAmount }
+    }
+    val totalIOwe = remember(activeDebts) {
+        activeDebts
+            .filter { FinanceMath.normalizeDebtDirection(it.direction) == FinanceMath.DEBT_DIRECTION_I_OWE }
+            .sumOf { it.remainingAmount }
+    }
+    val owedToMeCount = remember(state.debts) {
+        state.debts.count { FinanceMath.normalizeDebtDirection(it.direction) == FinanceMath.DEBT_DIRECTION_OWED_TO_ME }
+    }
+    val iOweCount = remember(state.debts) {
+        state.debts.count { FinanceMath.normalizeDebtDirection(it.direction) == FinanceMath.DEBT_DIRECTION_I_OWE }
+    }
 
-    val filteredDebts = remember(state.debts, activeDebts, paidDebts, filterTab) {
-        when (filterTab) {
-            "active" -> activeDebts
-            "paid" -> paidDebts
+    val directionFiltered = remember(state.debts, directionTab) {
+        when (directionTab) {
+            FinanceMath.DEBT_DIRECTION_OWED_TO_ME ->
+                state.debts.filter { FinanceMath.normalizeDebtDirection(it.direction) == FinanceMath.DEBT_DIRECTION_OWED_TO_ME }
+            FinanceMath.DEBT_DIRECTION_I_OWE ->
+                state.debts.filter { FinanceMath.normalizeDebtDirection(it.direction) == FinanceMath.DEBT_DIRECTION_I_OWE }
             else -> state.debts
+        }
+    }
+    val dirActive = remember(directionFiltered) { directionFiltered.filter { it.status != "paid" } }
+    val dirPaid = remember(directionFiltered) { directionFiltered.filter { it.status == "paid" } }
+
+    val filteredDebts = remember(directionFiltered, dirActive, dirPaid, filterTab) {
+        when (filterTab) {
+            "active" -> dirActive
+            "paid" -> dirPaid
+            else -> directionFiltered
         }
     }
 
@@ -176,23 +206,36 @@ fun DebtsScreen(
                 }
             }
 
-            // KPI Strip
+            // Directional KPI Strip
             item(key = "kpis") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    KpiStatTile(
-                        label = "Total Owed to Me",
-                        value = FinanceMath.formatPhpCurrency(totalOwed),
-                        valueColor = ObsidianColors.Warning,
-                        icon = Icons.Rounded.Handshake,
-                        iconTint = ObsidianColors.Warning,
-                        modifier = Modifier.fillMaxWidth()
-                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         KpiStatTile(
-                            label = "Active IOUs",
+                            label = "Owed to Me",
+                            value = FinanceMath.formatPhpCurrency(totalOwedToMe, compact = totalOwedToMe >= 1_000_000.0),
+                            valueColor = ObsidianColors.EmeraldBright,
+                            icon = Icons.Rounded.Handshake,
+                            iconTint = ObsidianColors.EmeraldPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        KpiStatTile(
+                            label = "I Owe",
+                            value = FinanceMath.formatPhpCurrency(totalIOwe, compact = totalIOwe >= 1_000_000.0),
+                            valueColor = ObsidianColors.Danger,
+                            icon = Icons.Rounded.Payments,
+                            iconTint = ObsidianColors.Danger,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        KpiStatTile(
+                            label = "Active Debts",
                             value = activeDebts.size.toString(),
                             valueColor = ObsidianColors.TextPrimary,
                             icon = Icons.Rounded.AccountBalanceWallet,
@@ -200,29 +243,62 @@ fun DebtsScreen(
                             modifier = Modifier.weight(1f)
                         )
                         KpiStatTile(
-                            label = "Collected",
-                            value = FinanceMath.formatPhpCurrency(totalCollected, compact = totalCollected >= 1_000_000.0),
-                            valueColor = ObsidianColors.EmeraldBright,
-                            icon = Icons.Rounded.Payments,
-                            iconTint = ObsidianColors.EmeraldPrimary,
+                            label = "Settled",
+                            value = paidDebts.size.toString(),
+                            valueColor = ObsidianColors.TextSecondary,
+                            icon = Icons.Rounded.CheckCircle,
+                            iconTint = ObsidianColors.SkyBlue,
                             modifier = Modifier.weight(1f)
                         )
                     }
                 }
             }
 
-            // Filter Pills: Active | Paid | All
-            item(key = "filter_pills") {
+            // Direction Tabs: Owed to Me | I Owe | All
+            item(key = "direction_pills") {
                 ObsidianSegmentedPill(
                     options = listOf(
-                        "active" to "Active (${activeDebts.size})",
-                        "paid" to "Paid (${paidDebts.size})",
+                        FinanceMath.DEBT_DIRECTION_OWED_TO_ME to "Owed to Me ($owedToMeCount)",
+                        FinanceMath.DEBT_DIRECTION_I_OWE to "I Owe ($iOweCount)",
                         "all" to "All (${state.debts.size})"
                     ),
-                    selected = filterTab,
-                    onSelect = { filterTab = it },
+                    selected = directionTab,
+                    onSelect = { directionTab = it },
                     modifier = Modifier.fillMaxWidth()
                 )
+            }
+
+            // Secondary Status Filter Chips: Active | Paid | All
+            item(key = "filter_pills") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(
+                        "active" to "Active (${dirActive.size})",
+                        "paid" to "Paid (${dirPaid.size})",
+                        "all" to "All (${directionFiltered.size})"
+                    ).forEach { (key, label) ->
+                        val selected = filterTab == key
+                        FilterChip(
+                            selected = selected,
+                            onClick = { filterTab = key },
+                            label = { Text(label, maxLines = 1) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = ObsidianColors.JadeSurface,
+                                labelColor = ObsidianColors.TextSecondary,
+                                selectedContainerColor = ObsidianColors.EmeraldPrimary.copy(alpha = 0.16f),
+                                selectedLabelColor = ObsidianColors.EmeraldBright
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = selected,
+                                borderColor = ObsidianColors.Hairline,
+                                selectedBorderColor = ObsidianColors.EmeraldPrimary
+                            )
+                        )
+                    }
+                }
             }
 
             if (!state.isLoading && filteredDebts.isEmpty()) {
@@ -295,6 +371,15 @@ fun DebtsScreen(
     if (showFormSheet) {
         DebtFormSheet(
             editingDebt = editingDebt,
+            onUploadReceipt = { bytes, mime, onResult ->
+                viewModel.uploadReceipt(bytes, mime, onResult)
+            },
+            onDownloadReceipt = { path, onResult ->
+                viewModel.downloadReceiptBytes(path, onResult)
+            },
+            onDeleteReceipt = { path, onDone ->
+                viewModel.deleteReceipt(path, onDone)
+            },
             onDismiss = {
                 showFormSheet = false
                 editingDebt = null
@@ -334,6 +419,47 @@ fun DebtsScreen(
                         }
                     }
                 }
+            },
+            onSaveWithDetails = { borrower, amount, desc, lentDate, dueDate, defaultTrack, defaultAlloc, direction, receiptPath, clearReceiptPath ->
+                val current = editingDebt
+                if (current != null) {
+                    viewModel.updateDebt(
+                        id = current.id,
+                        borrowerName = borrower,
+                        amount = amount,
+                        description = desc,
+                        lentDate = lentDate,
+                        dueDate = dueDate,
+                        defaultTrackAsIncome = defaultTrack,
+                        defaultIncomeAllocation = defaultAlloc,
+                        paidAmount = current.paidAmount,
+                        direction = direction,
+                        receiptPath = receiptPath,
+                        clearReceiptPath = clearReceiptPath
+                    ) { ok ->
+                        if (ok) {
+                            showFormSheet = false
+                            editingDebt = null
+                        }
+                    }
+                } else {
+                    viewModel.addDebt(
+                        borrowerName = borrower,
+                        amount = amount,
+                        description = desc,
+                        lentDate = lentDate,
+                        dueDate = dueDate,
+                        defaultTrackAsIncome = defaultTrack,
+                        defaultIncomeAllocation = defaultAlloc,
+                        direction = direction,
+                        receiptPath = receiptPath
+                    ) { ok ->
+                        if (ok) {
+                            showFormSheet = false
+                            editingDebt = null
+                        }
+                    }
+                }
             }
         )
     }
@@ -358,6 +484,25 @@ fun DebtsScreen(
                 ) { ok ->
                     if (ok) settlingDebt = null
                 }
+            },
+            onSaveWithExpense = { amount, paidDate, trackAsIncome, alloc, walletId, sinkingFundId, splits, note, trackAsExpense, categoryId, paymentMethodId, expenseClass ->
+                viewModel.recordDebtPayment(
+                    debt = target,
+                    amount = amount,
+                    paidDate = paidDate,
+                    trackAsIncome = trackAsIncome,
+                    incomeAllocation = alloc,
+                    walletId = walletId,
+                    sinkingFundId = sinkingFundId,
+                    allocationSplits = splits,
+                    note = note,
+                    trackAsExpense = trackAsExpense,
+                    categoryId = categoryId,
+                    paymentMethodId = paymentMethodId,
+                    expenseClass = expenseClass
+                ) { ok ->
+                    if (ok) settlingDebt = null
+                }
             }
         )
     }
@@ -376,9 +521,11 @@ fun DebtsScreen(
 
     pendingDeletePayment?.let { payment ->
         val hasLinkedIncome = !payment.incomeId.isNullOrBlank()
+        val hasLinkedExpense = !payment.expenseId.isNullOrBlank()
         var deleteLinkedIncome by remember(payment.id) { mutableStateOf(false) }
+        var deleteLinkedExpense by remember(payment.id) { mutableStateOf(false) }
 
-        if (hasLinkedIncome) {
+        if (hasLinkedIncome || hasLinkedExpense) {
             AlertDialog(
                 onDismissRequest = { pendingDeletePayment = null },
                 containerColor = ObsidianColors.JadeElevated,
@@ -386,35 +533,63 @@ fun DebtsScreen(
                 textContentColor = ObsidianColors.TextSecondary,
                 title = { Text("Delete Payment", fontWeight = FontWeight.SemiBold) },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
                             text = "Remove this ${FinanceMath.formatPhpCurrency(payment.amount)} payment from debt history?",
                             style = MaterialTheme.typography.bodyMedium,
                             color = ObsidianColors.TextSecondary
                         )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { deleteLinkedIncome = !deleteLinkedIncome }
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Checkbox(
-                                checked = deleteLinkedIncome,
-                                onCheckedChange = { deleteLinkedIncome = it },
-                                colors = CheckboxDefaults.colors(
-                                    checkedColor = ObsidianColors.Danger,
-                                    checkmarkColor = ObsidianColors.TextPrimary,
-                                    uncheckedColor = ObsidianColors.TextSecondary
+                        if (hasLinkedIncome) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { deleteLinkedIncome = !deleteLinkedIncome }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = deleteLinkedIncome,
+                                    onCheckedChange = { deleteLinkedIncome = it },
+                                    colors = CheckboxDefaults.colors(
+                                        checkedColor = ObsidianColors.Danger,
+                                        checkmarkColor = ObsidianColors.TextPrimary,
+                                        uncheckedColor = ObsidianColors.TextSecondary
+                                    )
                                 )
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Also delete linked income entry",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = ObsidianColors.TextPrimary
-                            )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Also delete linked income entry",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ObsidianColors.TextPrimary
+                                )
+                            }
+                        }
+                        if (hasLinkedExpense) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { deleteLinkedExpense = !deleteLinkedExpense }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = deleteLinkedExpense,
+                                    onCheckedChange = { deleteLinkedExpense = it },
+                                    colors = CheckboxDefaults.colors(
+                                        checkedColor = ObsidianColors.Danger,
+                                        checkmarkColor = ObsidianColors.TextPrimary,
+                                        uncheckedColor = ObsidianColors.TextSecondary
+                                    )
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Also delete linked expense entry",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ObsidianColors.TextPrimary
+                                )
+                            }
                         }
                     }
                 },
@@ -426,7 +601,11 @@ fun DebtsScreen(
                 confirmButton = {
                     TextButton(
                         onClick = {
-                            viewModel.deleteDebtPayment(payment, deleteLinkedIncome = deleteLinkedIncome)
+                            viewModel.deleteDebtPayment(
+                                payment = payment,
+                                deleteLinkedIncome = deleteLinkedIncome,
+                                deleteLinkedExpense = deleteLinkedExpense
+                            )
                             pendingDeletePayment = null
                         }
                     ) {
@@ -439,7 +618,11 @@ fun DebtsScreen(
                 title = "Delete Payment",
                 message = "Remove this ${FinanceMath.formatPhpCurrency(payment.amount)} payment?",
                 onConfirm = {
-                    viewModel.deleteDebtPayment(payment, deleteLinkedIncome = false)
+                    viewModel.deleteDebtPayment(
+                        payment = payment,
+                        deleteLinkedIncome = false,
+                        deleteLinkedExpense = false
+                    )
                     pendingDeletePayment = null
                 },
                 onDismiss = { pendingDeletePayment = null }
@@ -462,6 +645,7 @@ private fun DebtCard(
 ) {
     val isPaid = debt.status == "paid"
     val isPartial = debt.status == "partial"
+    val isIOwe = FinanceMath.normalizeDebtDirection(debt.direction) == FinanceMath.DEBT_DIRECTION_I_OWE
     val today = remember { LocalDate.now() }
     val parsedDue = remember(debt.dueDate) { FinanceMath.parseLocalDate(debt.dueDate) }
     val isOverdue = !isPaid && parsedDue != null && parsedDue.isBefore(today)
@@ -551,10 +735,15 @@ private fun DebtCard(
                 isPartial -> ObsidianColors.ElectricViolet
                 else -> ObsidianColors.Warning
             }
+            DebtPillBadge(
+                text = if (isIOwe) "I Owe" else "Owed to Me",
+                color = if (isIOwe) ObsidianColors.Danger else ObsidianColors.EmeraldBright
+            )
+
             DebtPillBadge(text = statusLabel, color = statusColor)
 
             DebtPillBadge(
-                text = "Lent ${FinanceMath.formatDateDisplay(debt.lentDate, "MMM d, yyyy").ifBlank { debt.lentDate }}",
+                text = "${if (isIOwe) "Borrowed" else "Lent"} ${FinanceMath.formatDateDisplay(debt.lentDate, "MMM d, yyyy").ifBlank { debt.lentDate }}",
                 color = ObsidianColors.TextSecondary
             )
 
@@ -569,10 +758,38 @@ private fun DebtCard(
                 )
             }
 
-            DebtPillBadge(
-                text = if (debt.defaultTrackAsIncome) "Count as Income" else "Don't track",
-                color = if (debt.defaultTrackAsIncome) ObsidianColors.EmeraldPrimary else ObsidianColors.TextMuted
-            )
+            if (!isIOwe) {
+                DebtPillBadge(
+                    text = if (debt.defaultTrackAsIncome) "Count as Income" else "Don't track",
+                    color = if (debt.defaultTrackAsIncome) ObsidianColors.EmeraldPrimary else ObsidianColors.TextMuted
+                )
+            }
+
+            if (!debt.receiptPath.isNullOrBlank()) {
+                Surface(
+                    color = ObsidianColors.SkyBlue.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Image,
+                            contentDescription = "Has receipt",
+                            tint = ObsidianColors.SkyBlue,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = "Receipt",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ObsidianColors.SkyBlue,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
         }
 
         if (payments.isNotEmpty()) {
@@ -647,7 +864,11 @@ private fun DebtCard(
                                     )
                                 }
                                 val sub = buildList {
-                                    add(if (payment.trackAsIncome) "Counted as income" else "Untracked")
+                                    when {
+                                        payment.trackAsExpense -> add("Logged as expense")
+                                        payment.trackAsIncome -> add("Counted as income")
+                                        else -> add("Untracked")
+                                    }
                                     if (!payment.note.isNullOrBlank()) add(payment.note)
                                 }.joinToString(" · ")
                                 Text(

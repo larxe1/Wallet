@@ -18,6 +18,9 @@ export const V2_7_MIGRATION_REQUIRED_ERROR =
 export const V2_8_MIGRATION_REQUIRED_ERROR =
   'Run supabase/migrations/20261213_v2_8_debts_early_pay_smart_categories.sql in Supabase SQL Editor first.';
 
+export const V2_10_MIGRATION_REQUIRED_ERROR =
+  'Run supabase/migrations/20261224_v2_10_v2_release.sql in Supabase SQL Editor first.';
+
 export const LEDGER_START_YMD = `${String(LEDGER_START_YEAR).padStart(4, '0')}-${String(LEDGER_START_MONTH + 1).padStart(2, '0')}-01`;
 
 export function isOnOrAfterLedgerStart(dateStr) {
@@ -3330,10 +3333,38 @@ export function computeUpcomingBillReminders({
     if (!parseYmd(dueDateYmd)) continue;
     if (dueDateYmd > windowEndYmd) continue;
 
+    const baseName = debt.borrower_name || debt.description || 'Debt';
+    const hasExplicitDirection =
+      debt.direction !== undefined &&
+      debt.direction !== null &&
+      String(debt.direction).trim() !== '';
+
+    if (!hasExplicitDirection) {
+      reminders.push({
+        id: `debt:${debt.id}:${dueDateYmd}`,
+        kind: 'debt_due',
+        title: baseName,
+        amount: fromCents(remainingCents),
+        dueDateYmd,
+        daysUntilDue: diffDaysYmd(todayStr, dueDateYmd),
+        isOverdue: dueDateYmd < todayStr,
+        debtId: debt.id,
+      });
+      continue;
+    }
+
+    const direction =
+      String(debt.direction).trim().toLowerCase() === 'i_owe' ? 'i_owe' : 'owed_to_me';
+    const isIOwe = direction === 'i_owe';
+    const directionLabel = isIOwe ? 'You owe' : 'Owed to you';
+
     reminders.push({
       id: `debt:${debt.id}:${dueDateYmd}`,
       kind: 'debt_due',
-      title: debt.borrower_name || debt.description || 'Debt',
+      title: isIOwe ? `You owe ${baseName}` : `${baseName} (Owed to you)`,
+      subtitle: directionLabel,
+      badge: directionLabel,
+      direction,
       amount: fromCents(remainingCents),
       dueDateYmd,
       daysUntilDue: diffDaysYmd(todayStr, dueDateYmd),
@@ -3969,4 +4000,263 @@ export function computeGroupSplitDebts({
   }
 
   return invalid(`Unsupported split mode: ${mode}`);
+}
+
+// =====================================================================
+// v2.10 Core Math: Category Caps, Net Cash Position, Month Comparison Callouts
+// =====================================================================
+
+function formatIntegerWithCommas(intVal) {
+  return String(Math.abs(Math.trunc(intVal))).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+
+/**
+ * Formats an integer centavo amount compactly with peso sign and commas,
+ * omitting `.00` for whole pesos (e.g. `₱820`, `₱1,240`, `₱1,240.50`, `-₱820`).
+ */
+export function formatPesoCompact(cents) {
+  const rounded = Math.round(Number(cents) || 0);
+  const absCents = Math.abs(rounded);
+  const pesos = Math.floor(absCents / 100);
+  const rem = absCents % 100;
+  const pesoStr = formatIntegerWithCommas(pesos);
+  const body = rem === 0
+    ? `₱${pesoStr}`
+    : `₱${pesoStr}.${String(rem).padStart(2, '0')}`;
+  return rounded < 0 ? `-${body}` : body;
+}
+
+/**
+ * Computes monthly category cap statuses in exact integer centavos.
+ * Filters categories with `monthly_cap > 0`, sums month expenses by `category_id`,
+ * and sorts over-budget first, then highest `pct` descending, then name ascending.
+ */
+export function computeCategoryCapStatuses({ expenses = [], categories = [] } = {}) {
+  const spentByCat = new Map();
+
+  for (const exp of expenses || []) {
+    if (!exp || exp.deleted_at || exp.is_deleted) continue;
+    const catId = exp.category_id ?? exp.categoryId ?? null;
+    if (catId === null || catId === undefined || catId === '') continue;
+    const amtCents = toCents(exp.amount);
+    if (amtCents <= 0) continue;
+    spentByCat.set(catId, (spentByCat.get(catId) || 0) + amtCents);
+  }
+
+  const statuses = [];
+  for (const cat of categories || []) {
+    if (!cat || cat.deleted_at || cat.is_deleted) continue;
+    const rawCap = cat.monthly_cap ?? cat.monthlyCap;
+    if (rawCap === null || rawCap === undefined || rawCap === '') continue;
+    const capCents = toCents(rawCap);
+    if (capCents <= 0) continue;
+
+    const spentCents = spentByCat.get(cat.id) || 0;
+    const remainingCents = capCents - spentCents;
+    const pct = Math.round((spentCents * 100) / capCents) || 0;
+    const isOverBudget = spentCents > capCents;
+    const isNearLimit = pct >= 85 && !isOverBudget;
+
+    statuses.push({
+      categoryId: cat.id,
+      categoryName: String(cat.name || ''),
+      categoryIcon: cat.icon ?? null,
+      capAmount: fromCents(capCents),
+      spentAmount: fromCents(spentCents),
+      remainingAmount: fromCents(remainingCents),
+      capCents,
+      spentCents,
+      remainingCents,
+      pct,
+      isOverBudget,
+      isNearLimit,
+    });
+  }
+
+  statuses.sort((a, b) => {
+    if (a.isOverBudget !== b.isOverBudget) return a.isOverBudget ? -1 : 1;
+    if (b.pct !== a.pct) return b.pct - a.pct;
+    return a.categoryName.localeCompare(b.categoryName);
+  });
+
+  return statuses;
+}
+
+/**
+ * Computes net cash position (free cash after earmarked funds, unpaid credit cards, and debts I owe,
+ * plus optional free cash including receivables owed to me) in exact integer centavos.
+ */
+export function computeNetCashPosition({
+  cashOnHand = 0,
+  emergencyFundBalance = 0,
+  sinkingFundsTotalSaved = 0,
+  unpaidCreditCardStatementsTotal = 0,
+  openOwedToMeTotal = 0,
+  openIOweTotal = 0,
+} = {}) {
+  const cashOnHandCents = toCents(cashOnHand);
+  const emergencyFundCents = Math.max(0, toCents(emergencyFundBalance));
+  const sinkingFundsCents = Math.max(0, toCents(sinkingFundsTotalSaved));
+  const unpaidCreditCardsCents = Math.max(0, toCents(unpaidCreditCardStatementsTotal));
+  const owedToMeCents = Math.max(0, toCents(openOwedToMeTotal));
+  const iOweCents = Math.max(0, toCents(openIOweTotal));
+
+  const earmarkedTotalCents = emergencyFundCents + sinkingFundsCents;
+  const freeCashCents =
+    cashOnHandCents - earmarkedTotalCents - unpaidCreditCardsCents - iOweCents;
+  const freeCashWithReceivablesCents = freeCashCents + owedToMeCents;
+
+  return {
+    cashOnHand: fromCents(cashOnHandCents),
+    emergencyFund: fromCents(emergencyFundCents),
+    sinkingFunds: fromCents(sinkingFundsCents),
+    earmarkedTotal: fromCents(earmarkedTotalCents),
+    unpaidCreditCards: fromCents(unpaidCreditCardsCents),
+    owedToMe: fromCents(owedToMeCents),
+    iOwe: fromCents(iOweCents),
+    freeCash: fromCents(freeCashCents),
+    freeCashWithReceivables: fromCents(freeCashWithReceivablesCents),
+    cashOnHandCents,
+    emergencyFundCents,
+    sinkingFundsCents,
+    earmarkedTotalCents,
+    unpaidCreditCardsCents,
+    owedToMeCents,
+    iOweCents,
+    freeCashCents,
+    freeCashWithReceivablesCents,
+  };
+}
+
+/**
+ * Computes ultra-compact month-over-month comparison callout pills (max 3: total, topIncrease, topDecrease).
+ * Strictly short numbers + label only (e.g., `Total -₱820 (-4%)`, `Dining +₱1,240 (+28%)`).
+ */
+export function computeMonthComparisonCallouts({
+  currentExpenses = [],
+  previousExpenses = [],
+  categories = [],
+} = {}) {
+  const catNames = new Map();
+  for (const cat of categories || []) {
+    if (cat && cat.id != null) {
+      catNames.set(cat.id, String(cat.name || '').trim() || 'Uncategorized');
+    }
+  }
+
+  const sumExpenses = (list) => {
+    let totalCents = 0;
+    const byCat = new Map();
+    const fallbackNames = new Map();
+    let validCount = 0;
+
+    for (const exp of list || []) {
+      if (!exp || exp.deleted_at || exp.is_deleted) continue;
+      const amtCents = toCents(exp.amount);
+      if (amtCents <= 0) continue;
+      validCount += 1;
+      totalCents += amtCents;
+
+      const catId = exp.category_id ?? exp.categoryId ?? '__uncategorized__';
+      byCat.set(catId, (byCat.get(catId) || 0) + amtCents);
+      if (!fallbackNames.has(catId)) {
+        const inlineName = String(exp.categories?.name ?? exp.categoryName ?? '').trim();
+        if (inlineName) fallbackNames.set(catId, inlineName);
+      }
+    }
+
+    return { totalCents, byCat, fallbackNames, validCount };
+  };
+
+  const curr = sumExpenses(currentExpenses);
+  const prev = sumExpenses(previousExpenses);
+
+  const hasPreviousData = prev.validCount > 0 && prev.totalCents > 0;
+  if (!hasPreviousData) {
+    return { hasPreviousData: false, pills: [] };
+  }
+
+  const buildPill = (kind, label, currCents, prevCents) => {
+    const deltaCents = currCents - prevCents;
+    const rawPct =
+      prevCents > 0 ? Math.round(((currCents - prevCents) * 100) / prevCents) : null;
+    const pctChange = rawPct === null ? null : rawPct || 0;
+    const direction = deltaCents > 0 ? 'up' : deltaCents < 0 ? 'down' : 'flat';
+
+    let shortText;
+    if (deltaCents === 0) {
+      shortText = pctChange !== null ? `${label} ₱0 (0%)` : `${label} ₱0`;
+    } else {
+      const signedPeso =
+        deltaCents > 0
+          ? `+${formatPesoCompact(deltaCents)}`
+          : `-${formatPesoCompact(Math.abs(deltaCents))}`;
+      if (pctChange !== null) {
+        const signedPct = pctChange > 0 ? `+${pctChange}%` : `${pctChange}%`;
+        shortText = `${label} ${signedPeso} (${signedPct})`;
+      } else {
+        shortText = `${label} ${signedPeso}`;
+      }
+    }
+
+    return {
+      kind,
+      label,
+      deltaAmount: fromCents(deltaCents),
+      deltaCents,
+      pctChange,
+      direction,
+      shortText,
+    };
+  };
+
+  const pills = [buildPill('total', 'Total', curr.totalCents, prev.totalCents)];
+
+  const allCatKeys = new Set([...curr.byCat.keys(), ...prev.byCat.keys()]);
+  const MIN_CATEGORY_DELTA_CENTS = 10000; // ₱100
+
+  let topIncrease = null;
+  let topDecrease = null;
+
+  for (const catKey of allCatKeys) {
+    const cCents = curr.byCat.get(catKey) || 0;
+    const pCents = prev.byCat.get(catKey) || 0;
+    const deltaCents = cCents - pCents;
+    if (Math.abs(deltaCents) < MIN_CATEGORY_DELTA_CENTS) continue;
+
+    const label =
+      catKey === '__uncategorized__'
+        ? 'Uncategorized'
+        : catNames.get(catKey) ||
+          curr.fallbackNames.get(catKey) ||
+          prev.fallbackNames.get(catKey) ||
+          'Uncategorized';
+
+    if (deltaCents >= MIN_CATEGORY_DELTA_CENTS) {
+      if (
+        !topIncrease ||
+        deltaCents > topIncrease.deltaCents ||
+        (deltaCents === topIncrease.deltaCents && label.localeCompare(topIncrease.label) < 0)
+      ) {
+        topIncrease = { label, cCents, pCents, deltaCents };
+      }
+    } else if (deltaCents <= -MIN_CATEGORY_DELTA_CENTS) {
+      if (
+        !topDecrease ||
+        deltaCents < topDecrease.deltaCents ||
+        (deltaCents === topDecrease.deltaCents && label.localeCompare(topDecrease.label) < 0)
+      ) {
+        topDecrease = { label, cCents, pCents, deltaCents };
+      }
+    }
+  }
+
+  if (topIncrease) {
+    pills.push(buildPill('increase', topIncrease.label, topIncrease.cCents, topIncrease.pCents));
+  }
+  if (topDecrease) {
+    pills.push(buildPill('decrease', topDecrease.label, topDecrease.cCents, topDecrease.pCents));
+  }
+
+  return { hasPreviousData: true, pills };
 }

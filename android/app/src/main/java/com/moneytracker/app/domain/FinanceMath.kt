@@ -1,6 +1,8 @@
 package com.moneytracker.app.domain
 
 import com.moneytracker.app.data.model.AutoSweepItem
+import com.moneytracker.app.data.model.BackupRestorePlan
+import com.moneytracker.app.data.model.BackupRestoreTablePlan
 import com.moneytracker.app.data.model.BackupValidationResult
 import com.moneytracker.app.data.model.BucketTransfer
 import com.moneytracker.app.data.model.BudgetBreakdownItem
@@ -12,6 +14,7 @@ import com.moneytracker.app.data.model.CashOnHandPeriod
 import com.moneytracker.app.data.model.CashOnHandSummary
 import com.moneytracker.app.data.model.Category
 import com.moneytracker.app.data.model.CategoryAverage
+import com.moneytracker.app.data.model.CategoryCapStatus
 import com.moneytracker.app.data.model.CategoryKeywordStat
 import com.moneytracker.app.data.model.CategorySpend
 import com.moneytracker.app.data.model.CreditCardStatement
@@ -24,6 +27,7 @@ import com.moneytracker.app.data.model.EmergencyFundSpentItem
 import com.moneytracker.app.data.model.EmergencySourceItem
 import com.moneytracker.app.data.model.Expense
 import com.moneytracker.app.data.model.ExpenseInsert
+import com.moneytracker.app.data.model.ExpenseTemplate
 import com.moneytracker.app.data.model.ExtraAllocationItem
 import com.moneytracker.app.data.model.FlexiblePendingItem
 import com.moneytracker.app.data.model.ForecastMonth
@@ -39,9 +43,13 @@ import com.moneytracker.app.data.model.InstallmentPlan
 import com.moneytracker.app.data.model.InstallmentPlanSummary
 import com.moneytracker.app.data.model.MonthCloseoutScorecard
 import com.moneytracker.app.data.model.MonthCloseoutSummary
+import com.moneytracker.app.data.model.MonthComparisonPill
+import com.moneytracker.app.data.model.MonthComparisonResult
+import com.moneytracker.app.data.model.NetCashPosition
 import com.moneytracker.app.data.model.OtherCashItem
 import com.moneytracker.app.data.model.PaceDeltaTone
 import com.moneytracker.app.data.model.PaceSummary
+import com.moneytracker.app.data.model.ParsedStatementRow
 import com.moneytracker.app.data.model.PaymentMethod
 import com.moneytracker.app.data.model.PriorMonthAutoSweep
 import com.moneytracker.app.data.model.RecurringSummary
@@ -49,6 +57,7 @@ import com.moneytracker.app.data.model.RecurringTransaction
 import com.moneytracker.app.data.model.SinkingFund
 import com.moneytracker.app.data.model.SinkingFundContribution
 import com.moneytracker.app.data.model.SinkingFundSpentItem
+import com.moneytracker.app.data.model.StatementCsvParseResult
 import com.moneytracker.app.data.model.SweepableLeftovers
 import com.moneytracker.app.data.model.TrendPoint
 import com.moneytracker.app.data.model.UpcomingBillReminder
@@ -65,6 +74,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.intOrNull
@@ -77,6 +87,7 @@ import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
+import java.time.format.DateTimeFormatterBuilder
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 import java.util.UUID
@@ -3451,7 +3462,41 @@ object FinanceMath {
     // Bill Reminders (zero pacing warnings), CSV/JSON Data Safety & Search
     // =====================================================================
 
-    const val BACKUP_SCHEMA_VERSION = "2.5.0"
+    const val BACKUP_SCHEMA_VERSION = "2.6.0"
+
+    const val DEBT_DIRECTION_OWED_TO_ME = "owed_to_me"
+    const val DEBT_DIRECTION_I_OWE = "i_owe"
+
+    const val V2_10_MIGRATION_REQUIRED_ERROR =
+        "Run supabase/migrations/20261224_v2_10_v2_release.sql in Supabase SQL Editor first."
+
+    val RESTORE_INSERT_ORDER: List<String> = listOf(
+        "wallets",
+        "categories",
+        "payment_methods",
+        "sinking_funds",
+        "budget_settings",
+        "recurring_transactions",
+        "variable_bill_months",
+        "expenses",
+        "income",
+        "bucket_transfers",
+        "debts",
+        "debt_payments",
+        "category_keyword_stats",
+        "expense_templates"
+    )
+
+    private val JOINED_RELATION_KEYS: Set<String> = setOf(
+        "categories",
+        "payment_methods",
+        "wallets"
+    )
+
+    fun normalizeDebtDirection(direction: String?): String {
+        val raw = direction?.trim()?.lowercase(Locale.US)
+        return if (raw == DEBT_DIRECTION_I_OWE) DEBT_DIRECTION_I_OWE else DEBT_DIRECTION_OWED_TO_ME
+    }
 
     private val INSTALLMENT_SUFFIX_REGEX =
         Regex("""^(.*?)\s*\((?:Installment\s+)?(\d+)/(\d+)\)\s*$""", RegexOption.IGNORE_CASE)
@@ -4112,9 +4157,12 @@ object FinanceMath {
             val dueDateYmd = dueDate.format(ISO_DATE)
             if (dueDateYmd > windowEndYmd) continue
 
-            val title = debt.borrowerName.trim().ifEmpty {
+            val dir = normalizeDebtDirection(debt.direction)
+            val badge = if (dir == DEBT_DIRECTION_I_OWE) "You owe" else "Owed to you"
+            val baseTitle = debt.borrowerName.trim().ifEmpty {
                 debt.description?.trim()?.takeIf { it.isNotEmpty() } ?: "Debt"
             }
+            val title = if (dir == DEBT_DIRECTION_I_OWE) "You owe $baseTitle" else "$baseTitle (Owed to you)"
 
             reminders.add(
                 UpcomingBillReminder(
@@ -4125,7 +4173,9 @@ object FinanceMath {
                     dueDateYmd = dueDateYmd,
                     daysUntilDue = ChronoUnit.DAYS.between(today, dueDate).toInt(),
                     isOverdue = dueDateYmd < todayStr,
-                    debtId = debt.id
+                    debtId = debt.id,
+                    debtDirection = dir,
+                    badge = badge
                 )
             )
         }
@@ -4282,7 +4332,8 @@ object FinanceMath {
         bucketTransfers: List<BucketTransfer> = emptyList(),
         debts: List<Debt> = emptyList(),
         debtPayments: List<DebtPayment> = emptyList(),
-        categoryKeywordStats: List<CategoryKeywordStat> = emptyList()
+        categoryKeywordStats: List<CategoryKeywordStat> = emptyList(),
+        expenseTemplates: List<ExpenseTemplate> = emptyList()
     ): String {
         val root: JsonObject = buildJsonObject {
             put("schema_version", BACKUP_SCHEMA_VERSION)
@@ -4304,6 +4355,7 @@ object FinanceMath {
                     put("debts", debts.size)
                     put("debt_payments", debtPayments.size)
                     put("category_keyword_stats", categoryKeywordStats.size)
+                    put("expense_templates", expenseTemplates.size)
                 }
             )
             put(
@@ -4325,6 +4377,7 @@ object FinanceMath {
                     put("debts", backupJson.encodeToJsonElement(debts))
                     put("debt_payments", backupJson.encodeToJsonElement(debtPayments))
                     put("category_keyword_stats", backupJson.encodeToJsonElement(categoryKeywordStats))
+                    put("expense_templates", backupJson.encodeToJsonElement(expenseTemplates))
                 }
             )
         }
@@ -4346,13 +4399,15 @@ object FinanceMath {
         "bucket_transfers",
         "debts",
         "debt_payments",
-        "category_keyword_stats"
+        "category_keyword_stats",
+        "expense_templates"
     )
 
     private val NEWER_BACKUP_COLLECTIONS = setOf(
         "debts",
         "debt_payments",
-        "category_keyword_stats"
+        "category_keyword_stats",
+        "expense_templates"
     )
 
     /**
@@ -4841,5 +4896,692 @@ object FinanceMath {
             othersTotalCents = sumCents,
             drafts = drafts
         )
+    }
+
+    // =====================================================================
+    // v2.0.0 (Migration v2.10): Category Caps, Net Cash Position,
+    // Month Comparison Pills (numbers + few words only), Backup Restore
+    // Planner, & Statement CSV Importer + Duplicate Detection
+    // =====================================================================
+
+    private val MONTH_COMP_MIN_DELTA_CENTS = 10_000L // ₱100.00
+    private val STATEMENT_DATE_SLASH_REGEX = Regex("""^(\d{1,2})[/\-](\d{1,2})[/\-](\d{4})$""")
+    private val STATEMENT_CURRENCY_STRIP_REGEX = Regex("""(?:php|₱|\s|,)""", RegexOption.IGNORE_CASE)
+    private val STATEMENT_WHITESPACE_REGEX = Regex("""\s+""")
+    private val STATEMENT_MONTH_NAME_FMT: DateTimeFormatter = DateTimeFormatterBuilder()
+        .parseCaseInsensitive()
+        .appendPattern("MMM d, yyyy")
+        .toFormatter(Locale.US)
+    private val STATEMENT_FULL_MONTH_NAME_FMT: DateTimeFormatter = DateTimeFormatterBuilder()
+        .parseCaseInsensitive()
+        .appendPattern("MMMM d, yyyy")
+        .toFormatter(Locale.US)
+
+    /**
+     * Computes per-category monthly spending cap statuses in integer centavos.
+     * Sorted: over-budget first, then highest pct desc, then category name asc.
+     */
+    fun computeCategoryCapStatuses(
+        expenses: List<Expense>,
+        categories: List<Category>
+    ): List<CategoryCapStatus> {
+        val cappedCategories = categories.filter { cat ->
+            val cap = cat.monthlyCap
+            cap != null && cap.isFinite() && toCents(cap) > 0L
+        }
+        if (cappedCategories.isEmpty()) return emptyList()
+
+        val spentByCategoryCents = mutableMapOf<String, Long>()
+        for (exp in expenses) {
+            val catId = exp.categoryId?.takeIf { it.isNotBlank() } ?: continue
+            val cents = toCents(exp.amount)
+            spentByCategoryCents[catId] = (spentByCategoryCents[catId] ?: 0L) + cents
+        }
+
+        return cappedCategories.map { cat ->
+            val capCents = toCents(cat.monthlyCap ?: 0.0)
+            val spentCents = spentByCategoryCents[cat.id] ?: 0L
+            val remainingCents = capCents - spentCents
+            val pct = if (capCents > 0L) {
+                Math.round((spentCents * 100.0) / capCents).toInt()
+            } else {
+                0
+            }
+            val isOverBudget = spentCents > capCents
+            val isNearLimit = pct >= 85 && !isOverBudget
+            CategoryCapStatus(
+                categoryId = cat.id,
+                categoryName = cat.name,
+                categoryIcon = cat.icon,
+                capAmount = fromCents(capCents),
+                spentAmount = fromCents(spentCents),
+                remainingAmount = fromCents(remainingCents),
+                capCents = capCents,
+                spentCents = spentCents,
+                remainingCents = remainingCents,
+                pct = pct,
+                isOverBudget = isOverBudget,
+                isNearLimit = isNearLimit
+            )
+        }.sortedWith(
+            compareByDescending<CategoryCapStatus> { it.isOverBudget }
+                .thenByDescending { it.pct }
+                .thenBy { it.categoryName.lowercase(Locale.US) }
+        )
+    }
+
+    /**
+     * Computes true spendable net cash position in integer centavos.
+     */
+    fun computeNetCashPosition(
+        cashOnHand: Double = 0.0,
+        emergencyFundBalance: Double = 0.0,
+        sinkingFundsTotalSaved: Double = 0.0,
+        unpaidCreditCardStatementsTotal: Double = 0.0,
+        openOwedToMeTotal: Double = 0.0,
+        openIOweTotal: Double = 0.0
+    ): NetCashPosition {
+        val cashCents = toCents(cashOnHand)
+        val efCents = max(0L, toCents(emergencyFundBalance))
+        val sfCents = max(0L, toCents(sinkingFundsTotalSaved))
+        val earmarkedCents = efCents + sfCents
+        val unpaidCcCents = max(0L, toCents(unpaidCreditCardStatementsTotal))
+        val owedToMeCents = max(0L, toCents(openOwedToMeTotal))
+        val iOweCents = max(0L, toCents(openIOweTotal))
+        val freeCashCents = cashCents - earmarkedCents - unpaidCcCents - iOweCents
+        val freeCashWithReceivablesCents = freeCashCents + owedToMeCents
+
+        return NetCashPosition(
+            cashOnHand = fromCents(cashCents),
+            emergencyFundBalance = fromCents(efCents),
+            sinkingFundsTotalSaved = fromCents(sfCents),
+            earmarkedTotal = fromCents(earmarkedCents),
+            unpaidCreditCardStatementsTotal = fromCents(unpaidCcCents),
+            openOwedToMeTotal = fromCents(owedToMeCents),
+            openIOweTotal = fromCents(iOweCents),
+            freeCash = fromCents(freeCashCents),
+            freeCashWithReceivables = fromCents(freeCashWithReceivablesCents),
+            cashCents = cashCents,
+            earmarkedCents = earmarkedCents,
+            unpaidCcCents = unpaidCcCents,
+            owedToMeCents = owedToMeCents,
+            iOweCents = iOweCents,
+            freeCashCents = freeCashCents,
+            freeCashWithReceivablesCents = freeCashWithReceivablesCents
+        )
+    }
+
+    private fun formatShortPesoDelta(deltaCents: Long): String {
+        if (deltaCents == 0L) return "₱0"
+        val sign = if (deltaCents > 0L) "+" else "-"
+        val absCents = abs(deltaCents)
+        val absVal = fromCents(absCents)
+        val pattern = if (absCents % 100L == 0L) "#,##0" else "#,##0.00"
+        val fmt = DecimalFormat(pattern, DecimalFormatSymbols(Locale.US))
+        return "${sign}₱${fmt.format(absVal)}"
+    }
+
+    private fun buildComparisonPill(
+        kind: String,
+        label: String,
+        currCents: Long,
+        prevCents: Long
+    ): MonthComparisonPill {
+        val deltaCents = currCents - prevCents
+        val direction = when {
+            deltaCents > 0L -> "up"
+            deltaCents < 0L -> "down"
+            else -> "flat"
+        }
+        val pctChange = if (prevCents > 0L) {
+            Math.round((deltaCents * 100.0) / prevCents).toInt()
+        } else {
+            null
+        }
+        val shortText = when {
+            deltaCents == 0L -> "$label ₱0 (0%)"
+            pctChange != null -> {
+                val pctStr = if (pctChange > 0) "+$pctChange%" else "$pctChange%"
+                "$label ${formatShortPesoDelta(deltaCents)} ($pctStr)"
+            }
+            else -> "$label ${formatShortPesoDelta(deltaCents)}"
+        }
+        return MonthComparisonPill(
+            kind = kind,
+            label = label,
+            deltaAmount = fromCents(deltaCents),
+            deltaCents = deltaCents,
+            pctChange = pctChange,
+            direction = direction,
+            shortText = shortText
+        )
+    }
+
+    /**
+     * Computes max 3 compact comparison pills (total delta, biggest increase >= ₱100, biggest decrease >= ₱100).
+     * Strictly numbers + a few words only — zero sentences or prose.
+     */
+    fun computeMonthComparisonCallouts(
+        currentExpenses: List<Expense>,
+        previousExpenses: List<Expense>,
+        categories: List<Category> = emptyList()
+    ): MonthComparisonResult {
+        val currTotalCents = currentExpenses.sumOf { toCents(it.amount) }
+        val prevTotalCents = previousExpenses.sumOf { toCents(it.amount) }
+        if (previousExpenses.isEmpty() || prevTotalCents <= 0L) {
+            return MonthComparisonResult(hasPreviousData = false, pills = emptyList())
+        }
+
+        val pills = mutableListOf(
+            buildComparisonPill(
+                kind = "total",
+                label = "Total",
+                currCents = currTotalCents,
+                prevCents = prevTotalCents
+            )
+        )
+
+        val categoryNames = categories.associate { it.id to it.name }.toMutableMap()
+        val currByCat = mutableMapOf<String, Long>()
+        val prevByCat = mutableMapOf<String, Long>()
+
+        for (exp in currentExpenses) {
+            val key = exp.categoryId?.takeIf { it.isNotBlank() } ?: "__uncategorized__"
+            if (key != "__uncategorized__" && !categoryNames.containsKey(key)) {
+                exp.categories?.name?.takeIf { it.isNotBlank() }?.let { categoryNames[key] = it }
+            }
+            currByCat[key] = (currByCat[key] ?: 0L) + toCents(exp.amount)
+        }
+        for (exp in previousExpenses) {
+            val key = exp.categoryId?.takeIf { it.isNotBlank() } ?: "__uncategorized__"
+            if (key != "__uncategorized__" && !categoryNames.containsKey(key)) {
+                exp.categories?.name?.takeIf { it.isNotBlank() }?.let { categoryNames[key] = it }
+            }
+            prevByCat[key] = (prevByCat[key] ?: 0L) + toCents(exp.amount)
+        }
+
+        val allKeys = currByCat.keys + prevByCat.keys
+        data class CatDelta(val label: String, val curr: Long, val prev: Long, val delta: Long)
+
+        val significant = allKeys.mapNotNull { key ->
+            val curr = currByCat[key] ?: 0L
+            val prev = prevByCat[key] ?: 0L
+            val delta = curr - prev
+            if (abs(delta) < MONTH_COMP_MIN_DELTA_CENTS) {
+                null
+            } else {
+                val label = if (key == "__uncategorized__") {
+                    "Uncategorized"
+                } else {
+                    categoryNames[key]?.trim()?.takeIf { it.isNotEmpty() } ?: "Other"
+                }
+                CatDelta(label = label, curr = curr, prev = prev, delta = delta)
+            }
+        }
+
+        significant.filter { it.delta > 0L }.maxByOrNull { it.delta }?.let { inc ->
+            pills.add(buildComparisonPill("increase", inc.label, inc.curr, inc.prev))
+        }
+        significant.filter { it.delta < 0L }.minByOrNull { it.delta }?.let { dec ->
+            pills.add(buildComparisonPill("decrease", dec.label, dec.curr, dec.prev))
+        }
+
+        return MonthComparisonResult(
+            hasPreviousData = true,
+            pills = pills.take(3)
+        )
+    }
+
+    /**
+     * Plans a safe FK-ordered backup restore in "merge" (default) or "replace" mode.
+     * Strips joined sub-objects (`categories`, `payment_methods`, `wallets`) and stamps `user_id` if provided.
+     */
+    fun planBackupRestore(
+        rawJson: String,
+        existingIdsByTable: Map<String, Set<String>> = emptyMap(),
+        mode: String = "merge",
+        userId: String? = null
+    ): BackupRestorePlan {
+        val validation = validateBackupJson(rawJson)
+        if (!validation.isValid) {
+            return BackupRestorePlan(
+                isValid = false,
+                mode = if (mode.trim().lowercase(Locale.US) == "replace") "replace" else "merge",
+                insertOrder = RESTORE_INSERT_ORDER,
+                errors = validation.errors
+            )
+        }
+        val root = runCatching { backupJson.parseToJsonElement(rawJson) as? JsonObject }.getOrNull()
+            ?: return BackupRestorePlan(
+                isValid = false,
+                mode = if (mode.trim().lowercase(Locale.US) == "replace") "replace" else "merge",
+                insertOrder = RESTORE_INSERT_ORDER,
+                errors = listOf("Unable to parse backup JSON root object.")
+            )
+        return planBackupRestore(
+            parsedBackup = root,
+            existingIdsByTable = existingIdsByTable,
+            mode = mode,
+            userId = userId
+        )
+    }
+
+    fun planBackupRestore(
+        parsedBackup: JsonObject,
+        existingIdsByTable: Map<String, Set<String>> = emptyMap(),
+        mode: String = "merge",
+        userId: String? = null
+    ): BackupRestorePlan {
+        val normalizedMode = if (mode.trim().lowercase(Locale.US) == "replace") "replace" else "merge"
+        val dataObj = parsedBackup["data"] as? JsonObject ?: return BackupRestorePlan(
+            isValid = false,
+            mode = normalizedMode,
+            insertOrder = RESTORE_INSERT_ORDER,
+            errors = listOf("Missing or invalid top-level \"data\" object.")
+        )
+
+        val deleteOrder = if (normalizedMode == "replace") {
+            RESTORE_INSERT_ORDER.reversed().filter { it != "budget_settings" }
+        } else {
+            emptyList()
+        }
+
+        val cleanUserId = userId?.trim()?.takeIf { it.isNotEmpty() }
+        val tables = linkedMapOf<String, BackupRestoreTablePlan>()
+        var totalToInsert = 0
+        var totalSkipped = 0
+
+        for (table in RESTORE_INSERT_ORDER) {
+            val rawEl = dataObj[table]
+            val rawObjects: List<JsonObject> = when {
+                rawEl == null || rawEl is JsonNull -> emptyList()
+                table == "budget_settings" && rawEl is JsonObject -> listOf(rawEl)
+                rawEl is JsonArray -> rawEl.mapNotNull { it as? JsonObject }
+                else -> emptyList()
+            }
+
+            val existingIds = existingIdsByTable[table].orEmpty()
+            val toInsert = mutableListOf<JsonObject>()
+            var skipped = 0
+
+            for (obj in rawObjects) {
+                val idValue = if (table == "budget_settings") {
+                    cleanUserId ?: (obj["user_id"] as? JsonPrimitive)?.contentOrNull
+                } else {
+                    (obj["id"] as? JsonPrimitive)?.contentOrNull
+                }
+                if (normalizedMode == "merge" && !idValue.isNullOrBlank() && idValue in existingIds) {
+                    skipped++
+                    continue
+                }
+                val cleaned = buildJsonObject {
+                    for ((k, v) in obj) {
+                        if (k in JOINED_RELATION_KEYS) continue
+                        if (k == "user_id" && cleanUserId != null) continue
+                        put(k, v)
+                    }
+                    if (cleanUserId != null) {
+                        put("user_id", cleanUserId)
+                    }
+                }
+                toInsert.add(cleaned)
+            }
+
+            tables[table] = BackupRestoreTablePlan(
+                toInsert = toInsert,
+                skippedCount = skipped
+            )
+            totalToInsert += toInsert.size
+            totalSkipped += skipped
+        }
+
+        return BackupRestorePlan(
+            isValid = true,
+            mode = normalizedMode,
+            deleteOrder = deleteOrder,
+            insertOrder = RESTORE_INSERT_ORDER,
+            tables = tables,
+            totalToInsert = totalToInsert,
+            totalSkipped = totalSkipped
+        )
+    }
+
+    private fun parseRfc4180CsvRecords(rawText: String): List<List<String>> {
+        val text = rawText.removePrefix("\uFEFF")
+        val records = mutableListOf<List<String>>()
+        var currentRow = mutableListOf<String>()
+        val field = StringBuilder()
+        var inQuotes = false
+        var i = 0
+        val len = text.length
+
+        while (i < len) {
+            val c = text[i]
+            if (inQuotes) {
+                if (c == '"') {
+                    if (i + 1 < len && text[i + 1] == '"') {
+                        field.append('"')
+                        i++
+                    } else {
+                        inQuotes = false
+                    }
+                } else {
+                    field.append(c)
+                }
+            } else {
+                when (c) {
+                    '"' -> inQuotes = true
+                    ',' -> {
+                        currentRow.add(field.toString())
+                        field.setLength(0)
+                    }
+                    '\r' -> {
+                        currentRow.add(field.toString())
+                        field.setLength(0)
+                        if (currentRow.any { it.isNotBlank() }) {
+                            records.add(currentRow)
+                        }
+                        currentRow = mutableListOf()
+                        if (i + 1 < len && text[i + 1] == '\n') i++
+                    }
+                    '\n' -> {
+                        currentRow.add(field.toString())
+                        field.setLength(0)
+                        if (currentRow.any { it.isNotBlank() }) {
+                            records.add(currentRow)
+                        }
+                        currentRow = mutableListOf()
+                    }
+                    else -> field.append(c)
+                }
+            }
+            i++
+        }
+
+        if (field.isNotEmpty() || currentRow.isNotEmpty()) {
+            currentRow.add(field.toString())
+            if (currentRow.any { it.isNotBlank() }) {
+                records.add(currentRow)
+            }
+        }
+        return records
+    }
+
+    private fun parseStatementDate(rawDate: String, preferDayFirst: Boolean = false): String? {
+        val trimmed = rawDate.trim()
+        if (trimmed.isEmpty()) return null
+
+        // YYYY-MM-DD (or ISO prefix)
+        parseLocalDate(trimmed)?.let { return it.format(ISO_DATE) }
+
+        // MM/DD/YYYY or DD/MM/YYYY
+        STATEMENT_DATE_SLASH_REGEX.matchEntire(trimmed)?.let { match ->
+            val p1 = match.groupValues[1].toIntOrNull() ?: return null
+            val p2 = match.groupValues[2].toIntOrNull() ?: return null
+            val year = match.groupValues[3].toIntOrNull() ?: return null
+            val (month, day) = when {
+                p1 > 12 && p2 in 1..12 -> p2 to p1 // DD/MM/YYYY
+                p2 > 12 && p1 in 1..12 -> p1 to p2 // MM/DD/YYYY
+                preferDayFirst -> p2 to p1 // File-level DD/MM/YYYY disambiguation
+                else -> p1 to p2 // default MM/DD/YYYY
+            }
+            return runCatching { LocalDate.of(year, month, day).format(ISO_DATE) }.getOrNull()
+        }
+
+        // MMM DD, YYYY or MMMM DD, YYYY
+        runCatching { LocalDate.parse(trimmed, STATEMENT_MONTH_NAME_FMT).format(ISO_DATE) }
+            .getOrNull()?.let { return it }
+        return runCatching { LocalDate.parse(trimmed, STATEMENT_FULL_MONTH_NAME_FMT).format(ISO_DATE) }
+            .getOrNull()
+    }
+
+    private fun parseStatementAmountCents(rawValue: String): Long? {
+        val trimmed = rawValue.trim()
+        if (trimmed.isEmpty()) return null
+        val isAccountingNegative = trimmed.startsWith("(") && trimmed.endsWith(")")
+        val unwrapped = if (isAccountingNegative) {
+            trimmed.substring(1, trimmed.length - 1).trim()
+        } else {
+            trimmed
+        }
+        val cleaned = STATEMENT_CURRENCY_STRIP_REGEX.replace(unwrapped, "")
+        if (cleaned.isEmpty() || cleaned == "-" || cleaned == "+") return null
+        val value = cleaned.toDoubleOrNull() ?: return null
+        if (!value.isFinite()) return null
+        val signedValue = if (isAccountingNegative && value > 0.0) -value else value
+        return toCents(signedValue)
+    }
+
+    private fun normalizeStatementDescription(desc: String?): String {
+        return STATEMENT_WHITESPACE_REGEX.replace(desc.orEmpty().trim().lowercase(Locale.US), " ")
+    }
+
+    /**
+     * Parses a bank/card statement CSV (RFC 4180) with BOM stripping, quoted commas/newlines,
+     * auto-mapped headers, multi-format dates, and currency/accounting-negative cleanup.
+     */
+    fun parseStatementCsv(rawText: String): StatementCsvParseResult {
+        if (rawText.isBlank()) {
+            return StatementCsvParseResult(errors = listOf("CSV file is empty."))
+        }
+
+        val records = parseRfc4180CsvRecords(rawText)
+        if (records.isEmpty()) {
+            return StatementCsvParseResult(errors = listOf("No rows found in CSV file."))
+        }
+
+        val headers = records.first().map { it.trim() }
+        val normalizedHeaders = headers.map {
+            it.lowercase(Locale.US).replace(Regex("""[^a-z0-9]"""), "")
+        }
+
+        val usedCols = mutableSetOf<Int>()
+        val columnMap = linkedMapOf<String, Int>()
+        val headerSpecs = listOf(
+            "date" to listOf("date", "transactiondate", "postingdate", "valuedate", "txndate"),
+            "description" to listOf("description", "merchant", "details", "memo", "particulars", "payee", "narrative"),
+            "paymentMethod" to listOf("paymentmethod", "account", "card", "method", "wallet"),
+            "category" to listOf("category", "categoryname"),
+            "type" to listOf("type", "transactiontype", "drcr"),
+            "debit" to listOf("debit", "withdrawal", "outflow", "charge"),
+            "credit" to listOf("credit", "deposit", "inflow"),
+            "amount" to listOf("amount", "phpamount", "transactionamount")
+        )
+
+        // Pass 1: exact normalized header matches (prevent double-mapping)
+        for ((key, aliases) in headerSpecs) {
+            if (columnMap.containsKey(key)) continue
+            for (alias in aliases) {
+                val idx = normalizedHeaders.indices.firstOrNull { it !in usedCols && normalizedHeaders[it] == alias }
+                if (idx != null) {
+                    columnMap[key] = idx
+                    usedCols.add(idx)
+                    break
+                }
+            }
+        }
+        // Pass 2: substring fallback for still-unmapped keys across still-unused columns
+        for ((key, aliases) in headerSpecs) {
+            if (columnMap.containsKey(key)) continue
+            for (alias in aliases) {
+                val idx = normalizedHeaders.indices.firstOrNull {
+                    it !in usedCols && normalizedHeaders[it].contains(alias)
+                }
+                if (idx != null) {
+                    columnMap[key] = idx
+                    usedCols.add(idx)
+                    break
+                }
+            }
+        }
+
+        val errors = mutableListOf<String>()
+        if (!columnMap.containsKey("date")) {
+            errors.add("Missing required date column.")
+        }
+        if (!columnMap.containsKey("amount") && !columnMap.containsKey("debit") && !columnMap.containsKey("credit")) {
+            errors.add("Missing amount (or debit/credit) column.")
+        }
+
+        val rows = mutableListOf<ParsedStatementRow>()
+        val dataRecords = records.drop(1)
+
+        // Detect file-level DD/MM/YYYY preference if any row has first numeric token > 12 and second <= 12
+        var preferDayFirst = false
+        val dateColIdx = columnMap["date"]
+        if (dateColIdx != null) {
+            for (cols in dataRecords) {
+                val rawDateCell = cols.getOrNull(dateColIdx)?.trim().orEmpty()
+                val match = STATEMENT_DATE_SLASH_REGEX.matchEntire(rawDateCell)
+                if (match != null) {
+                    val p1 = match.groupValues[1].toIntOrNull()
+                    val p2 = match.groupValues[2].toIntOrNull()
+                    if (p1 != null && p2 != null && p1 > 12 && p2 in 1..12) {
+                        preferDayFirst = true
+                        break
+                    }
+                }
+            }
+        }
+
+        dataRecords.forEachIndexed { idx, cols ->
+            val rawMap = linkedMapOf<String, String>()
+            headers.forEachIndexed { colIdx, header ->
+                val key = header.ifBlank { "col_$colIdx" }
+                rawMap[key] = cols.getOrNull(colIdx)?.trim().orEmpty()
+            }
+
+            fun getCell(key: String): String {
+                val colIdx = columnMap[key] ?: return ""
+                return cols.getOrNull(colIdx)?.trim().orEmpty()
+            }
+
+            val rawDate = getCell("date")
+            val parsedDate = parseStatementDate(rawDate, preferDayFirst)
+            val description = getCell("description").ifBlank { "Imported transaction" }
+            val rawType = getCell("type").lowercase(Locale.US)
+            val categoryName = getCell("category").takeIf { it.isNotEmpty() }
+            val paymentMethodLabel = getCell("paymentMethod").takeIf { it.isNotEmpty() }
+
+            var resolvedType = "expense"
+            var resolvedAmountCents: Long? = null
+            var rowError: String? = null
+
+            val debitRaw = getCell("debit")
+            val creditRaw = getCell("credit")
+            val amountRaw = getCell("amount")
+
+            val explicitType = when {
+                rawType in setOf("income", "credit", "cr", "deposit", "inflow") -> "income"
+                rawType in setOf("expense", "debit", "dr", "withdrawal", "outflow", "charge") -> "expense"
+                else -> null
+            }
+
+            if (columnMap.containsKey("amount") && amountRaw.isNotEmpty()) {
+                val amtCents = parseStatementAmountCents(amountRaw)
+                if (amtCents != null && abs(amtCents) > 0L) {
+                    resolvedAmountCents = abs(amtCents)
+                    resolvedType = when {
+                        explicitType != null -> explicitType
+                        amtCents < 0L -> "expense"
+                        else -> "expense"
+                    }
+                }
+            } else if (columnMap.containsKey("debit") || columnMap.containsKey("credit")) {
+                val debitCents = parseStatementAmountCents(debitRaw)
+                val creditCents = parseStatementAmountCents(creditRaw)
+                val hasDebit = debitCents != null && abs(debitCents) > 0L
+                val hasCredit = creditCents != null && abs(creditCents) > 0L
+                when {
+                    hasDebit && hasCredit -> {
+                        rowError = "Row contains both debit and credit amounts."
+                    }
+                    hasDebit -> {
+                        resolvedType = explicitType ?: "expense"
+                        resolvedAmountCents = abs(debitCents!!)
+                    }
+                    hasCredit -> {
+                        resolvedType = explicitType ?: "income"
+                        resolvedAmountCents = abs(creditCents!!)
+                    }
+                }
+            }
+
+            if (rowError == null) {
+                if (parsedDate == null) {
+                    rowError = "Invalid date: \"$rawDate\""
+                } else if (resolvedAmountCents == null || resolvedAmountCents <= 0L) {
+                    rowError = "Invalid or zero amount."
+                }
+            } else if (parsedDate == null) {
+                rowError = "Invalid date: \"$rawDate\"; $rowError"
+            }
+
+            if (rowError != null) {
+                errors.add("Row ${idx + 1}: $rowError")
+            }
+
+            val safeCents = resolvedAmountCents ?: 0L
+            rows.add(
+                ParsedStatementRow(
+                    rowIndex = idx + 1,
+                    date = parsedDate ?: rawDate,
+                    description = description,
+                    amount = fromCents(safeCents),
+                    amountCents = safeCents,
+                    type = resolvedType,
+                    categoryName = categoryName,
+                    paymentMethodLabel = paymentMethodLabel,
+                    raw = rawMap,
+                    error = rowError,
+                    selected = rowError == null
+                )
+            )
+        }
+
+        return StatementCsvParseResult(
+            headers = headers,
+            columnMap = columnMap,
+            rows = rows,
+            errors = errors
+        )
+    }
+
+    /**
+     * Flags duplicate statement rows by matching `(date, amountCents, normalizedDescription)`.
+     */
+    fun detectStatementDuplicates(
+        parsedRows: List<ParsedStatementRow>,
+        existingExpenses: List<Expense> = emptyList(),
+        existingIncome: List<Income> = emptyList()
+    ): List<ParsedStatementRow> {
+        val expenseKeys = mutableMapOf<String, String>()
+        for (exp in existingExpenses) {
+            val date = exp.expenseDate.take(10)
+            val key = "$date|${toCents(exp.amount)}|${normalizeStatementDescription(exp.description)}"
+            expenseKeys.putIfAbsent(key, exp.id)
+        }
+
+        val incomeKeys = mutableMapOf<String, String>()
+        for (inc in existingIncome) {
+            val date = inc.incomeDate.take(10)
+            val key = "$date|${toCents(inc.amount)}|${normalizeStatementDescription(inc.description)}"
+            incomeKeys.putIfAbsent(key, inc.id)
+        }
+
+        return parsedRows.map { row ->
+            val key = "${row.date.take(10)}|${row.amountCents}|${normalizeStatementDescription(row.description)}"
+            val matchedId = if (row.type == "income") {
+                incomeKeys[key]
+            } else {
+                expenseKeys[key]
+            }
+            val isDuplicate = matchedId != null
+            row.copy(
+                isDuplicate = isDuplicate,
+                matchedId = matchedId,
+                selected = !isDuplicate && row.error == null
+            )
+        }
     }
 }

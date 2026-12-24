@@ -5,16 +5,20 @@ import {
   computeBudgetForecast,
   computeBudgetPlan,
   computeCashOnHand,
+  computeCategoryCapStatuses,
   computeCreditCardStatement,
   computeGroupSplitDebts,
   computeInstallmentPlans,
   computeMonthCloseoutSummary,
+  computeMonthComparisonCallouts,
+  computeNetCashPosition,
   computeNextRecurringDate,
   computeNextScheduledAfter,
   computeTodaySpent,
   computeUpcomingBillReminders,
   DEFAULT_BUDGET_SETTINGS,
   defaultExpenseClassForCategory,
+  formatPesoCompact,
   fromCents,
   getRecurringOccurrencesInMonth,
   INCOME_ALLOCATIONS,
@@ -46,6 +50,7 @@ import {
   V2_5_MIGRATION_REQUIRED_ERROR,
   V2_7_MIGRATION_REQUIRED_ERROR,
   V2_8_MIGRATION_REQUIRED_ERROR,
+  V2_10_MIGRATION_REQUIRED_ERROR,
   WANTS_SWEEP_MODES,
 } from '../src/utils/budgetMath.js';
 
@@ -4589,4 +4594,334 @@ test('v1.9.0: configurable prior-month leftover Wants auto-sweep (all 4 modes, o
   });
   assert.equal(forecast.months[0].emergencyAllocation, 3000);
   assert.equal(forecast.months[0].wantsAllowance, 12000);
+});
+
+test('v2.10: V2_10_MIGRATION_REQUIRED_ERROR references 20261224_v2_10_v2_release.sql', () => {
+  assert.ok(V2_10_MIGRATION_REQUIRED_ERROR.includes('20261224_v2_10_v2_release.sql'));
+});
+
+test('v2.10: computeCategoryCapStatuses filters capped categories, uses exact centavos, and sorts over-budget -> pct desc -> name asc', () => {
+  // Empty inputs
+  assert.deepEqual(computeCategoryCapStatuses(), []);
+  assert.deepEqual(computeCategoryCapStatuses({ expenses: [], categories: [] }), []);
+
+  const categories = [
+    { id: 'c-nocap', name: 'Uncapped', icon: 'x', monthly_cap: null },
+    { id: 'c-zero', name: 'ZeroCap', icon: 'x', monthly_cap: 0 },
+    { id: 'c-neg', name: 'NegCap', icon: 'x', monthly_cap: -100 },
+    { id: 'c-dining', name: 'Dining', icon: 'utensils', monthly_cap: 5000 },
+    { id: 'c-coffee', name: 'Coffee', icon: 'coffee', monthly_cap: 1000 },
+    { id: 'c-transport', name: 'Transport', icon: 'car', monthly_cap: 2000 },
+    { id: 'c-books', name: 'Books', icon: 'book', monthly_cap: 1000 },
+    { id: 'c-apps', name: 'Apps', icon: 'grid', monthly_cap: 1000 },
+    { id: 'c-exact', name: 'ExactCap', icon: 'check', monthly_cap: 1000 },
+    { id: 'c-tinyover', name: 'TinyOver', icon: 'alert', monthly_cap: 1000 },
+  ];
+
+  const expenses = [
+    // Dining: 5,500.35 / 5,000 (110%, over budget)
+    { id: 'e1', category_id: 'c-dining', amount: 2500.10 },
+    { id: 'e2', category_id: 'c-dining', amount: 3000.25 },
+    // Soft-deleted & null expenses must be ignored
+    { id: 'e-del1', category_id: 'c-dining', amount: 9999, deleted_at: '2026-12-20T00:00:00Z' },
+    { id: 'e-del2', category_id: 'c-coffee', amount: 9999, is_deleted: true },
+    null,
+    { id: 'e-nocat', category_id: null, amount: 500 },
+    // Coffee: 850 / 1,000 (85%, near limit)
+    { id: 'e3', category_id: 'c-coffee', amount: 850 },
+    // Transport: 1,680 / 2,000 (84%, NOT near limit)
+    { id: 'e4', category_id: 'c-transport', amount: 1680 },
+    // Books & Apps: both 500 / 1,000 (50%, tie-break by name ascending -> Apps before Books)
+    { id: 'e5', category_id: 'c-books', amount: 500 },
+    { id: 'e6', category_id: 'c-apps', amount: 500 },
+    // ExactCap: 1,000 / 1,000 (100%, NOT over budget, IS near limit)
+    { id: 'e7', category_id: 'c-exact', amount: 1000 },
+    // TinyOver: 1,000.01 / 1,000 (rounds to 100%, IS over budget -> must sort before ExactCap)
+    { id: 'e8', category_id: 'c-tinyover', amount: 1000.01 },
+  ];
+
+  const statuses = computeCategoryCapStatuses({ expenses, categories });
+  assert.deepEqual(
+    statuses.map((s) => s.categoryName),
+    ['Dining', 'TinyOver', 'ExactCap', 'Coffee', 'Transport', 'Apps', 'Books'],
+  );
+
+  // Over budget item check (centavo-exact)
+  assert.deepEqual(statuses[0], {
+    categoryId: 'c-dining',
+    categoryName: 'Dining',
+    categoryIcon: 'utensils',
+    capAmount: 5000,
+    spentAmount: 5500.35,
+    remainingAmount: -500.35,
+    capCents: 500000,
+    spentCents: 550035,
+    remainingCents: -50035,
+    pct: 110,
+    isOverBudget: true,
+    isNearLimit: false,
+  });
+
+  // Tiny over budget (1 centavo over)
+  assert.equal(statuses[1].categoryName, 'TinyOver');
+  assert.equal(statuses[1].remainingCents, -1);
+  assert.equal(statuses[1].pct, 100);
+  assert.equal(statuses[1].isOverBudget, true);
+  assert.equal(statuses[1].isNearLimit, false);
+
+  // Exact 100% cap is near limit, not over budget
+  assert.equal(statuses[2].categoryName, 'ExactCap');
+  assert.equal(statuses[2].remainingCents, 0);
+  assert.equal(statuses[2].pct, 100);
+  assert.equal(statuses[2].isOverBudget, false);
+  assert.equal(statuses[2].isNearLimit, true);
+
+  // 85% boundary is near limit
+  assert.equal(statuses[3].categoryName, 'Coffee');
+  assert.equal(statuses[3].pct, 85);
+  assert.equal(statuses[3].isNearLimit, true);
+  assert.equal(statuses[3].isOverBudget, false);
+
+  // 84% is neither near limit nor over budget
+  assert.equal(statuses[4].categoryName, 'Transport');
+  assert.equal(statuses[4].pct, 84);
+  assert.equal(statuses[4].isNearLimit, false);
+  assert.equal(statuses[4].isOverBudget, false);
+});
+
+test('v2.10: computeNetCashPosition computes exact centavo earmarked, freeCash, and freeCashWithReceivables', () => {
+  // Zero / default inputs
+  const zero = computeNetCashPosition();
+  assert.equal(zero.freeCash, 0);
+  assert.equal(zero.freeCashCents, 0);
+  assert.equal(zero.freeCashWithReceivables, 0);
+  assert.equal(zero.earmarkedTotalCents, 0);
+
+  // Positive free cash with fractional centavos (0.1 + 0.2 precision check)
+  const pos = computeNetCashPosition({
+    cashOnHand: 50000.30,
+    emergencyFundBalance: 15000.10,
+    sinkingFundsTotalSaved: 5000.20,
+    unpaidCreditCardStatementsTotal: 8500.50,
+    openOwedToMeTotal: 3200.75,
+    openIOweTotal: 1500.00,
+  });
+  assert.equal(pos.cashOnHandCents, 5000030);
+  assert.equal(pos.emergencyFundCents, 1500010);
+  assert.equal(pos.sinkingFundsCents, 500020);
+  assert.equal(pos.earmarkedTotalCents, 2000030);
+  assert.equal(pos.earmarkedTotal, 20000.3);
+  assert.equal(pos.unpaidCreditCardsCents, 850050);
+  assert.equal(pos.iOweCents, 150000);
+  assert.equal(pos.owedToMeCents, 320075);
+  // freeCash = 50000.30 - 20000.30 - 8500.50 - 1500.00 = 19999.50
+  assert.equal(pos.freeCashCents, 1999950);
+  assert.equal(pos.freeCash, 19999.5);
+  // freeCashWithReceivables = 19999.50 + 3200.75 = 23200.25
+  assert.equal(pos.freeCashWithReceivablesCents, 2320025);
+  assert.equal(pos.freeCashWithReceivables, 23200.25);
+
+  // Negative free cash when liabilities + earmarked exceed cash on hand
+  const neg = computeNetCashPosition({
+    cashOnHand: 10000,
+    emergencyFundBalance: 8000,
+    sinkingFundsTotalSaved: 3000,
+    unpaidCreditCardStatementsTotal: 4000,
+    openOwedToMeTotal: 6000,
+    openIOweTotal: 1000,
+  });
+  assert.equal(neg.freeCashCents, -600000);
+  assert.equal(neg.freeCash, -6000);
+  assert.equal(neg.freeCashWithReceivablesCents, 0);
+  assert.equal(neg.freeCashWithReceivables, 0);
+});
+
+test('v2.10: formatPesoCompact and computeMonthComparisonCallouts emit strictly compact pills with zero prose', () => {
+  assert.equal(formatPesoCompact(82000), '₱820');
+  assert.equal(formatPesoCompact(124000), '₱1,240');
+  assert.equal(formatPesoCompact(124050), '₱1,240.50');
+  assert.equal(formatPesoCompact(124005), '₱1,240.05');
+  assert.equal(formatPesoCompact(0), '₱0');
+  assert.equal(formatPesoCompact(-82000), '-₱820');
+
+  // Empty previous month -> hasPreviousData false, zero pills
+  assert.deepEqual(
+    computeMonthComparisonCallouts({
+      currentExpenses: [{ id: 'e1', category_id: 'c1', amount: 1000 }],
+      previousExpenses: [],
+      categories: [{ id: 'c1', name: 'Dining' }],
+    }),
+    { hasPreviousData: false, pills: [] },
+  );
+
+  const categories = [
+    { id: 'c-dining', name: 'Dining' },
+    { id: 'c-bills', name: 'Bills' },
+    { id: 'c-small', name: 'Snacks' },
+    { id: 'c-new', name: 'Travel' },
+  ];
+
+  // Previous total: 20,500 (Dining 4,400 + Bills 7,500 + Snacks 8,600)
+  // Current total:  21,290 (Dining 5,640 + Bills 7,050 + Snacks 8,600)
+  // => Total +790 (+4%), Dining +1,240 (+28%), Bills -450 (-6%)
+  const res = computeMonthComparisonCallouts({
+    previousExpenses: [
+      { id: 'p1', category_id: 'c-dining', amount: 4400 },
+      { id: 'p2', category_id: 'c-bills', amount: 7500 },
+      { id: 'p3', category_id: 'c-small', amount: 8600 },
+    ],
+    currentExpenses: [
+      { id: 'n1', category_id: 'c-dining', amount: 5640 },
+      { id: 'n2', category_id: 'c-bills', amount: 7050 },
+      { id: 'n3', category_id: 'c-small', amount: 8600 },
+    ],
+    categories,
+  });
+
+  assert.equal(res.hasPreviousData, true);
+  assert.equal(res.pills.length, 3);
+  assert.deepEqual(res.pills[0], {
+    kind: 'total',
+    label: 'Total',
+    deltaAmount: 790,
+    deltaCents: 79000,
+    pctChange: 4,
+    direction: 'up',
+    shortText: 'Total +₱790 (+4%)',
+  });
+  assert.deepEqual(res.pills[1], {
+    kind: 'increase',
+    label: 'Dining',
+    deltaAmount: 1240,
+    deltaCents: 124000,
+    pctChange: 28,
+    direction: 'up',
+    shortText: 'Dining +₱1,240 (+28%)',
+  });
+  assert.deepEqual(res.pills[2], {
+    kind: 'decrease',
+    label: 'Bills',
+    deltaAmount: -450,
+    deltaCents: -45000,
+    pctChange: -6,
+    direction: 'down',
+    shortText: 'Bills -₱450 (-6%)',
+  });
+
+  // Flat total (0 delta) + brand-new category with null pctChange (no parenthetical %)
+  const flatRes = computeMonthComparisonCallouts({
+    previousExpenses: [
+      { id: 'p1', category_id: 'c-bills', amount: 500 },
+      { id: 'p2', category_id: 'c-small', amount: 50 },
+    ],
+    currentExpenses: [
+      { id: 'n1', category_id: 'c-new', amount: 500 },
+      { id: 'n2', category_id: 'c-small', amount: 50 },
+    ],
+    categories,
+  });
+  assert.equal(flatRes.pills[0].direction, 'flat');
+  assert.equal(flatRes.pills[0].shortText, 'Total ₱0 (0%)');
+  assert.equal(flatRes.pills[1].kind, 'increase');
+  assert.equal(flatRes.pills[1].pctChange, null);
+  assert.equal(flatRes.pills[1].shortText, 'Travel +₱500');
+  assert.equal(flatRes.pills[2].kind, 'decrease');
+  assert.equal(flatRes.pills[2].shortText, 'Bills -₱500 (-100%)');
+
+  // Verify strict no-prose invariant: shortText never ends with period or contains prose words
+  for (const pill of [...res.pills, ...flatRes.pills]) {
+    assert.ok(!pill.shortText.includes('. '), `Unexpected sentence in "${pill.shortText}"`);
+    assert.ok(pill.shortText.split(/\s+/).length <= 4, `Too verbose: "${pill.shortText}"`);
+  }
+
+  // Category deltas below ₱100 (10000 cents) are omitted
+  const tinyDelta = computeMonthComparisonCallouts({
+    previousExpenses: [{ id: 'p1', category_id: 'c-small', amount: 500 }],
+    currentExpenses: [{ id: 'n1', category_id: 'c-small', amount: 599.99 }],
+    categories,
+  });
+  assert.equal(tinyDelta.pills.length, 1);
+  assert.equal(tinyDelta.pills[0].kind, 'total');
+  assert.equal(tinyDelta.pills[0].shortText, 'Total +₱99.99 (+20%)');
+});
+
+test('v2.10: computeUpcomingBillReminders distinguishes i_owe vs owed_to_me while preserving legacy rows without direction', () => {
+  const debts = [
+    {
+      id: 'd-iowe',
+      borrower_name: 'Carlos',
+      direction: 'i_owe',
+      amount: 2500,
+      paid_amount: 500,
+      status: 'partial',
+      due_date: '2026-12-22',
+    },
+    {
+      id: 'd-owed',
+      borrower_name: 'Ana',
+      direction: 'owed_to_me',
+      amount: 1200,
+      paid_amount: 0,
+      status: 'open',
+      due_date: '2026-12-23',
+    },
+    {
+      id: 'd-legacy',
+      borrower_name: 'LegacyFriend',
+      amount: 800,
+      paid_amount: 0,
+      status: 'open',
+      due_date: '2026-12-21',
+    },
+  ];
+
+  const reminders = computeUpcomingBillReminders({
+    debts,
+    todayYmd: '2026-12-21',
+    leadDays: 3,
+  });
+  const debtReminders = reminders.filter((r) => r.kind === 'debt_due');
+  assert.equal(debtReminders.length, 3);
+
+  // Legacy row has no direction/subtitle/badge and keeps exact legacy title
+  assert.deepEqual(debtReminders[0], {
+    id: 'debt:d-legacy:2026-12-21',
+    kind: 'debt_due',
+    title: 'LegacyFriend',
+    amount: 800,
+    dueDateYmd: '2026-12-21',
+    daysUntilDue: 0,
+    isOverdue: false,
+    debtId: 'd-legacy',
+  });
+
+  // i_owe row clearly says You owe
+  assert.deepEqual(debtReminders[1], {
+    id: 'debt:d-iowe:2026-12-22',
+    kind: 'debt_due',
+    title: 'You owe Carlos',
+    subtitle: 'You owe',
+    badge: 'You owe',
+    direction: 'i_owe',
+    amount: 2000,
+    dueDateYmd: '2026-12-22',
+    daysUntilDue: 1,
+    isOverdue: false,
+    debtId: 'd-iowe',
+  });
+
+  // owed_to_me row clearly says Owed to you
+  assert.deepEqual(debtReminders[2], {
+    id: 'debt:d-owed:2026-12-23',
+    kind: 'debt_due',
+    title: 'Ana (Owed to you)',
+    subtitle: 'Owed to you',
+    badge: 'Owed to you',
+    direction: 'owed_to_me',
+    amount: 1200,
+    dueDateYmd: '2026-12-23',
+    daysUntilDue: 2,
+    isOverdue: false,
+    debtId: 'd-owed',
+  });
 });

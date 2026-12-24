@@ -1,7 +1,13 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
-import { isSchemaMissingError, V2_5_MIGRATION_REQUIRED_ERROR } from '../utils/budgetMath';
+import {
+  fromCents,
+  isSchemaMissingError,
+  toCents,
+  V2_5_MIGRATION_REQUIRED_ERROR,
+  V2_10_MIGRATION_REQUIRED_ERROR,
+} from '../utils/budgetMath';
 import {
   claimKeywordUsageRecord,
   extractTokens,
@@ -9,6 +15,26 @@ import {
   notifyKeywordUsageRecorded,
   subscribeKeywordUsageRecorded,
 } from '../utils/smartCategories';
+
+function normalizeMonthlyCap(raw) {
+  if (raw === undefined) return { provided: false, value: undefined, error: null };
+  if (raw === null || raw === '') return { provided: true, value: null, error: null };
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return {
+      provided: true,
+      value: null,
+      error: 'Monthly cap must be greater than zero.',
+    };
+  }
+  return { provided: true, value: fromCents(toCents(parsed)), error: null };
+}
+
+function stripMonthlyCap(payload) {
+  if (!payload || typeof payload !== 'object') return payload;
+  const { monthly_cap: _omitCap, ...rest } = payload;
+  return rest;
+}
 
 function isMissingRpcError(err) {
   if (!err) return false;
@@ -178,16 +204,48 @@ export const useCategories = () => {
   }, [user, applyOptimisticKeywordUsage]);
 
   const addCategory = async (category) => {
+    if (!user) return { data: null, error: 'Not signed in' };
+    const input =
+      typeof category === 'string'
+        ? { name: category }
+        : category && typeof category === 'object'
+          ? { ...category }
+          : {};
+    const capCheck = normalizeMonthlyCap(input.monthly_cap);
+    if (capCheck.error) {
+      setError(capCheck.error);
+      return { data: null, error: capCheck.error };
+    }
+
+    const payload = { ...input, user_id: user.id };
+    if (capCheck.provided) {
+      payload.monthly_cap = capCheck.value;
+    }
+
     setLoading(true);
+    setError(null);
     try {
-      const { data: newCategory, error: err } = await supabase
+      let { data: newCategory, error: err } = await supabase
         .from('categories')
-        .insert([{ ...category, user_id: user.id }])
+        .insert([payload])
         .select()
         .single();
-        
+
+      if (err && isSchemaMissingError(err) && 'monthly_cap' in payload) {
+        if (payload.monthly_cap !== null && payload.monthly_cap !== undefined) {
+          throw new Error(V2_10_MIGRATION_REQUIRED_ERROR);
+        }
+        const retry = await supabase
+          .from('categories')
+          .insert([stripMonthlyCap(payload)])
+          .select()
+          .single();
+        newCategory = retry.data;
+        err = retry.error;
+      }
+
       if (err) throw err;
-      setData(prev => [...prev, newCategory]);
+      setData((prev) => [...prev, newCategory]);
       return { data: newCategory, error: null };
     } catch (err) {
       setError(err.message);
@@ -198,18 +256,47 @@ export const useCategories = () => {
   };
 
   const updateCategory = async (id, updates) => {
+    if (!user) return { data: null, error: 'Not signed in' };
+    const input = updates && typeof updates === 'object' ? { ...updates } : {};
+    const capCheck = normalizeMonthlyCap(input.monthly_cap);
+    if (capCheck.error) {
+      setError(capCheck.error);
+      return { data: null, error: capCheck.error };
+    }
+
+    const payload = { ...input };
+    if (capCheck.provided) {
+      payload.monthly_cap = capCheck.value;
+    }
+
     setLoading(true);
+    setError(null);
     try {
-      const { data: updatedCategory, error: err } = await supabase
+      let { data: updatedCategory, error: err } = await supabase
         .from('categories')
-        .update(updates)
+        .update(payload)
         .eq('id', id)
         .eq('user_id', user.id)
         .select()
         .single();
-        
+
+      if (err && isSchemaMissingError(err) && 'monthly_cap' in payload) {
+        if (payload.monthly_cap !== null && payload.monthly_cap !== undefined) {
+          throw new Error(V2_10_MIGRATION_REQUIRED_ERROR);
+        }
+        const retry = await supabase
+          .from('categories')
+          .update(stripMonthlyCap(payload))
+          .eq('id', id)
+          .eq('user_id', user.id)
+          .select()
+          .single();
+        updatedCategory = retry.data;
+        err = retry.error;
+      }
+
       if (err) throw err;
-      setData(prev => prev.map(c => c.id === id ? updatedCategory : c));
+      setData((prev) => prev.map((c) => (c.id === id ? updatedCategory : c)));
       return { data: updatedCategory, error: null };
     } catch (err) {
       setError(err.message);

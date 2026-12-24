@@ -735,3 +735,182 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* Quick Templates Strip & Save as Template */
+.ww-tpl-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ww-tpl-strip-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--accent-emerald-bright, #35D49A);
+}
+
+.ww-tpl-strip-chips {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.ww-tpl-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: rgba(40, 201, 145, 0.1);
+  border: 1px solid rgba(40, 201, 145, 0.28);
+  color: var(--text-primary, #EEF6F1);
+  font-size: 0.75rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.ww-tpl-chip:hover {
+  background: rgba(40, 201, 145, 0.18);
+  border-color: rgba(40, 201, 145, 0.48);
+}
+
+.ww-tpl-chip:focus-visible,
+.ww-tpl-save-toggle:focus-visible,
+.ww-receipt-thumb-btn:focus-visible,
+.ww-lightbox-close:focus-visible {
+  outline: 2px solid var(--accent-emerald, #28C991);
+  outline-offset: 2px;
+}
+
+.ww-tpl-chip-amt {
+  font-family: var(--font-mono, 'JetBrains Mono', monospace);
+  font-size: 0.72rem;
+  color: #35D49A;
+}
+
+.ww-tpl-save-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(9, 17, 15, 0.42);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.ww-tpl-save-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--accent-emerald-bright, #35D49A);
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.ww-tpl-save-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.ww-tpl-save-row input[type="text"] {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg-surface-elevated, #172622);
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  border-radius: 10px;
+  padding: 8px 11px;
+  color: var(--text-primary, #EEF6F1);
+  font-size: 0.85rem;
+}
+
+/* Receipt Attachments & Lightbox */
+.ww-receipt-card {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(9, 17, 15, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.ww-receipt-preview-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ww-receipt-thumb-btn {
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--bg-canvas, #09110F);
+  cursor: zoom-in;
+  display: inline-flex;
+}
+
+.ww-receipt-thumb {
+  width: 68px;
+  height: 68px;
+  object-fit: cover;
+  display: block;
+}
+
+.ww-receipt-hint {
+  font-size: 0.76rem;
+  color: var(--text-secondary, #98B3AA);
+}
+
+.ww-receipt-ok {
+  margin: 0;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #35D49A;
+}
+
+.ww-lightbox-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: rgba(4, 8, 7, 0.9);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.ww-lightbox-close {
+  position: fixed;
+  top: 18px;
+  right: 18px;
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(18, 30, 27, 0.85);
+  color: #EEF6F1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.ww-lightbox-img {
+  max-width: min(92vw, 960px);
+  max-height: 88vh;
+  border-radius: 14px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+  object-fit: contain;
+}

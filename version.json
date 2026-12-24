@@ -1,6 +1,6 @@
 {
-  "version": "1.9.0",
-  "build": 15,
-  "releasedAt": "2026-12-23T12:00:00Z",
-  "releaseNotes": "Added configurable prior-month leftover Wants auto-sweep (50/50 Wants and Emergency default, tracked separately from your flat or percentage Emergency Fund reserve), fixed same-day transaction sorting to show newest entries first across Web and Android, and fixed the Android Quick Log calculator cursor position."
+  "version": "2.0.0",
+  "build": 16,
+  "releasedAt": "2026-12-24T12:00:00Z",
+  "releaseNotes": "Money Tracker v2.0.0 delivers UI and navigation polish (mobile 5-tab bottom dock with Debts and Settings in the top bar, 3-tab Settings, Android in-app alerts bell and debt badge, restored focus outlines, collapsible Budget Plan cards, and sticky date headers on Web Expenses), faster logging (1-tap expense templates, global quick-add, shared active month, and bulk actions), smarter controls (category monthly caps, net Free Cash position, compact numbers-only month comparison pills, and two-way debts for money owed to you and by you), and stronger data safety (receipt photo attachments, backup restore, and bank/card CSV statement import)."
 }

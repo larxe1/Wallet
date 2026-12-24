@@ -23,6 +23,7 @@ import { usePaymentMethods } from '../hooks/usePaymentMethods';
 import { useRecurring } from '../hooks/useRecurring';
 import { useBudgetPlan } from '../hooks/useBudgetPlan';
 import { useFeedback } from '../context/FeedbackContext';
+import { useActivePeriod } from '../context/ActivePeriodContext';
 import { formatCurrency, parseLocalDate, formatDate } from '../utils/format';
 import {
   formatYmd,
@@ -37,7 +38,6 @@ import {
 import {
   LEDGER_START_MONTH,
   LEDGER_START_YEAR,
-  clampToLedgerStart,
   getPrimaryWalletId,
 } from '../utils/ledgerStart';
 import CalendarView from '../components/CalendarView';
@@ -49,13 +49,13 @@ import CategoryIcon from '../components/CategoryIcon';
 import './Calendar.css';
 
 const Calendar = () => {
-  const currentDate = new Date();
-  const initialPeriod = clampToLedgerStart(
-    currentDate.getMonth(),
-    currentDate.getFullYear(),
-  );
-  const [selectedMonth, setSelectedMonth] = useState(initialPeriod.month);
-  const [selectedYear, setSelectedYear] = useState(initialPeriod.year);
+  const {
+    selectedMonth,
+    selectedYear,
+    setPeriod,
+    resetToToday,
+    isCurrentMonth,
+  } = useActivePeriod();
   const [selectedDate, setSelectedDate] = useState(null);
 
   const [showExpenseForm, setShowExpenseForm] = useState(false);
@@ -131,9 +131,7 @@ const Calendar = () => {
 
   const handleJumpToday = () => {
     const now = new Date();
-    const clamped = clampToLedgerStart(now.getMonth(), now.getFullYear());
-    setSelectedMonth(clamped.month);
-    setSelectedYear(clamped.year);
+    resetToToday();
     setSelectedDate(todayLocalYmd(now));
   };
 
@@ -336,20 +334,21 @@ const Calendar = () => {
             minMonth={LEDGER_START_MONTH}
             minYear={LEDGER_START_YEAR}
             onChange={(m, y) => {
-              setSelectedMonth(m);
-              setSelectedYear(y);
+              setPeriod(m, y);
             }}
           />
 
-          <button
-            type="button"
-            className="cal-today-btn"
-            onClick={handleJumpToday}
-            title="Jump to today"
-          >
-            <CalendarDays size={14} aria-hidden="true" />
-            <span>Today</span>
-          </button>
+          {!isCurrentMonth && (
+            <button
+              type="button"
+              className="cal-today-btn"
+              onClick={handleJumpToday}
+              title="Jump to today"
+            >
+              <CalendarDays size={14} aria-hidden="true" />
+              <span>Today</span>
+            </button>
+          )}
 
           <div className="calendar-page-actions">
             <button

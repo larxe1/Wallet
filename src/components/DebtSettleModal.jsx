@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useId, useMemo } from 'react';
 import { format, subDays } from 'date-fns';
 import { motion, AnimatePresence } from 'motion/react';
-import { X, Calculator, HandCoins, Wallet } from 'lucide-react';
+import { X, Calculator, HandCoins, Wallet, Receipt, ShieldCheck, Sparkles } from 'lucide-react';
 import { formatCurrency } from '../utils/format';
 import { fromCents, toCents, todayLocalYmd } from '../utils/budgetMath';
 import { getPrimaryWalletId } from '../utils/ledgerStart';
@@ -40,6 +40,8 @@ const DebtSettleModal = ({
   debt,
   wallets = [],
   sinkingFunds = [],
+  categories = [],
+  paymentMethods = [],
 }) => {
   const uid = useId();
   const titleId = `debt-settle-title-${uid}`;
@@ -50,11 +52,17 @@ const DebtSettleModal = ({
   const allocFieldId = `debt-settle-alloc-${uid}`;
   const sinkingFieldId = `debt-settle-sinking-${uid}`;
   const splitSinkingFieldId = `debt-settle-split-sinking-${uid}`;
+  const expCatFieldId = `debt-settle-exp-cat-${uid}`;
+  const expPmFieldId = `debt-settle-exp-pm-${uid}`;
 
   const [amount, setAmount] = useState('');
   const [paidDate, setPaidDate] = useState(todayLocalYmd());
   const [note, setNote] = useState('');
   const [trackAsIncome, setTrackAsIncome] = useState(false);
+  const [trackAsExpense, setTrackAsExpense] = useState(false);
+  const [expCategoryId, setExpCategoryId] = useState('');
+  const [expPaymentMethodId, setExpPaymentMethodId] = useState('');
+  const [expClass, setExpClass] = useState('non_essential');
   const [walletId, setWalletId] = useState('');
   const [selectedPreset, setSelectedPreset] = useState('exclude');
   const [budgetAllocation, setBudgetAllocation] = useState('exclude');
@@ -63,6 +71,8 @@ const DebtSettleModal = ({
   const [showCalc, setShowCalc] = useState(false);
   const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  const isIOwe = String(debt?.direction || '').toLowerCase() === 'i_owe';
 
   const activeSinkingFunds = useMemo(
     () => (sinkingFunds || []).filter((f) => f && f.is_active !== false),
@@ -89,7 +99,12 @@ const DebtSettleModal = ({
     setAmount(rem > 0 ? String(rem) : String(debt.amount || ''));
     setPaidDate(todayLocalYmd());
     setNote('');
-    setTrackAsIncome(Boolean(debt.default_track_as_income));
+    const debtIsIOwe = String(debt.direction || '').toLowerCase() === 'i_owe';
+    setTrackAsIncome(debtIsIOwe ? false : Boolean(debt.default_track_as_income));
+    setTrackAsExpense(false);
+    setExpCategoryId(categories[0]?.id || '');
+    setExpPaymentMethodId(paymentMethods[0]?.id || '');
+    setExpClass('non_essential');
     setWalletId(getPrimaryWalletId(wallets) || '');
 
     const rawAlloc = String(debt.default_income_allocation || 'exclude').toLowerCase();
@@ -108,7 +123,7 @@ const DebtSettleModal = ({
     setFormError('');
     setShowCalc(false);
     setSubmitting(false);
-  }, [isOpen, debt, wallets, activeSinkingFunds]);
+  }, [isOpen, debt, wallets, activeSinkingFunds, categories, paymentMethods]);
 
   useEffect(() => {
     if (!isOpen) return undefined;
@@ -177,6 +192,46 @@ const DebtSettleModal = ({
 
     let resolvedWalletId = null;
     let allocationSplitsPayload = null;
+
+    if (isIOwe) {
+      if (trackAsExpense) {
+        resolvedWalletId = walletId || getPrimaryWalletId(wallets);
+        if (!resolvedWalletId) {
+          setFormError('Select a wallet to log this repayment as an expense.');
+          return;
+        }
+        if (!expCategoryId) {
+          setFormError('Select a category for the linked expense.');
+          return;
+        }
+        if (!expPaymentMethodId) {
+          setFormError('Select a payment method for the linked expense.');
+          return;
+        }
+      }
+
+      setFormError('');
+      setSubmitting(true);
+      try {
+        const result = await onConfirm({
+          amount: numericAmount,
+          paidDate: paidDate || todayLocalYmd(),
+          note: note.trim() || null,
+          trackAsIncome: false,
+          track_as_expense: trackAsExpense,
+          category_id: trackAsExpense ? expCategoryId : null,
+          payment_method_id: trackAsExpense ? expPaymentMethodId : null,
+          expense_class: trackAsExpense ? expClass : null,
+          walletId: trackAsExpense ? resolvedWalletId : null,
+        });
+        if (result?.error) {
+          setFormError(result.error);
+        }
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
 
     if (trackAsIncome) {
       resolvedWalletId = walletId || getPrimaryWalletId(wallets);
@@ -269,7 +324,7 @@ const DebtSettleModal = ({
             transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
           >
             <div className="ww-modal-header">
-              <h2 id={titleId}>Record Repayment</h2>
+              <h2 id={titleId}>{isIOwe ? 'Record Payment Made' : 'Record Repayment'}</h2>
               <button
                 type="button"
                 className="ww-modal-close"
@@ -284,7 +339,10 @@ const DebtSettleModal = ({
             <form onSubmit={handleSubmit} className="ww-expense-form">
               <div className="ww-debt-settle-summary">
                 <div>
-                  <span className="ww-debt-settle-borrower">{debt.borrower_name}</span>
+                  <span className="ww-debt-settle-borrower">
+                    {debt.borrower_name}
+                    {isIOwe ? ' (I Owe)' : ''}
+                  </span>
                   {debt.description && (
                     <span className="ww-debt-settle-desc">{debt.description}</span>
                   )}
@@ -398,203 +456,374 @@ const DebtSettleModal = ({
                 </div>
               </div>
 
-              <div className="ww-field">
-                <label>Accounting Treatment</label>
-                <div
-                  className="ww-debt-mode-grid"
-                  role="radiogroup"
-                  aria-label="How should this repayment be tracked?"
-                >
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={!trackAsIncome}
-                    className={`ww-debt-mode-btn ${!trackAsIncome ? 'is-active' : ''}`}
-                    onClick={() => setTrackAsIncome(false)}
-                  >
-                    <HandCoins size={15} aria-hidden="true" />
-                    <span className="ww-debt-mode-copy">
-                      <strong>Don&apos;t track</strong>
-                      <small>Mark repaid without adding income</small>
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={trackAsIncome}
-                    className={`ww-debt-mode-btn ${trackAsIncome ? 'is-active is-income' : ''}`}
-                    onClick={() => setTrackAsIncome(true)}
-                  >
-                    <Wallet size={15} aria-hidden="true" />
-                    <span className="ww-debt-mode-copy">
-                      <strong>Count as Income</strong>
-                      <small>Creates an income row &amp; updates wallet</small>
-                    </span>
-                  </button>
-                </div>
-              </div>
-
-              {trackAsIncome && (
-                <div className="ww-debt-income-box">
-                  {wallets.length > 0 && (
-                    <div className="ww-field">
-                      <label htmlFor={walletFieldId}>Deposit to Wallet</label>
-                      <select
-                        id={walletFieldId}
-                        value={walletId}
-                        onChange={(e) => setWalletId(e.target.value)}
-                        required
-                      >
-                        <option value="" disabled>
-                          Select Wallet
-                        </option>
-                        {wallets.map((w) => (
-                          <option key={w.id} value={w.id}>
-                            {w.name}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  )}
-
+              {isIOwe ? (
+                <>
                   <div className="ww-field">
-                    <label htmlFor={allocFieldId}>Where does this go?</label>
+                    <label>Accounting Treatment</label>
                     <div
-                      id={allocFieldId}
-                      className="ww-inc-alloc-chips"
-                      role="group"
-                      aria-label="Income destination"
+                      className="ww-debt-mode-grid"
+                      role="radiogroup"
+                      aria-label="How should this payment be tracked?"
                     >
-                      {PRESET_OPTIONS.map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          className={`ww-inc-alloc-chip ${selectedPreset === opt.id ? 'active' : ''}`}
-                          onClick={() => handleSelectPreset(opt)}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={!trackAsExpense}
+                        className={`ww-debt-mode-btn ${!trackAsExpense ? 'is-active' : ''}`}
+                        onClick={() => setTrackAsExpense(false)}
+                      >
+                        <HandCoins size={15} aria-hidden="true" />
+                        <span className="ww-debt-mode-copy">
+                          <strong>Don&apos;t track</strong>
+                          <small>Mark paid without creating an expense</small>
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={trackAsExpense}
+                        className={`ww-debt-mode-btn ${trackAsExpense ? 'is-active is-income' : ''}`}
+                        onClick={() => setTrackAsExpense(true)}
+                      >
+                        <Receipt size={15} aria-hidden="true" />
+                        <span className="ww-debt-mode-copy">
+                          <strong>Log repayment as Expense</strong>
+                          <small>Creates a linked expense entry</small>
+                        </span>
+                      </button>
                     </div>
                   </div>
 
-                  {selectedPreset === 'split_50_50' && (
-                    <div className="ww-inc-split-summary" role="status">
-                      <span>50/50 Split Preview:</span>
-                      <strong className="tabular-nums">
-                        {formatCurrency(autoHalfSplit.wants)} Wants ·{' '}
-                        {formatCurrency(autoHalfSplit.emergency)} Emergency
-                      </strong>
+                  {trackAsExpense && (
+                    <div className="ww-debt-income-box">
+                      {wallets.length > 0 && (
+                        <div className="ww-field">
+                          <label htmlFor={walletFieldId}>Wallet</label>
+                          <select
+                            id={walletFieldId}
+                            value={walletId}
+                            onChange={(e) => setWalletId(e.target.value)}
+                            required
+                          >
+                            <option value="" disabled>
+                              Select Wallet
+                            </option>
+                            {wallets.map((w) => (
+                              <option key={w.id} value={w.id}>
+                                {w.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+
+                      <div className="ww-form-row">
+                        <div className="ww-field">
+                          <label htmlFor={expCatFieldId}>Category</label>
+                          <select
+                            id={expCatFieldId}
+                            value={expCategoryId}
+                            onChange={(e) => setExpCategoryId(e.target.value)}
+                            required
+                          >
+                            <option value="" disabled>
+                              Select Category
+                            </option>
+                            {categories.map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div className="ww-field">
+                          <label htmlFor={expPmFieldId}>Payment Method</label>
+                          <select
+                            id={expPmFieldId}
+                            value={expPaymentMethodId}
+                            onChange={(e) => setExpPaymentMethodId(e.target.value)}
+                            required
+                          >
+                            <option value="" disabled>
+                              Select Method
+                            </option>
+                            {paymentMethods.map((pm) => (
+                              <option key={pm.id} value={pm.id}>
+                                {pm.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+
+                      <div className="ww-field">
+                        <label>Classification</label>
+                        <div className="ww-class-toggle" role="radiogroup" aria-label="Expense classification">
+                          <button
+                            type="button"
+                            role="radio"
+                            aria-checked={expClass === 'essential'}
+                            className={`ww-class-btn ${expClass === 'essential' ? 'is-essential' : ''}`}
+                            onClick={() => setExpClass('essential')}
+                          >
+                            <ShieldCheck size={14} aria-hidden="true" />
+                            <span>Essential</span>
+                          </button>
+                          <button
+                            type="button"
+                            role="radio"
+                            aria-checked={expClass === 'non_essential'}
+                            className={`ww-class-btn ${expClass === 'non_essential' ? 'is-wants' : ''}`}
+                            onClick={() => setExpClass('non_essential')}
+                          >
+                            <Sparkles size={14} aria-hidden="true" />
+                            <span>Wants</span>
+                          </button>
+                        </div>
+                      </div>
                     </div>
                   )}
-
-                  {selectedPreset === 'split_custom' && (
-                    <div className="ww-inc-split-box">
-                      <div className="ww-inc-split-head">
-                        <span>Custom Split Amounts</span>
-                        <span
-                          className={`ww-inc-split-rem tabular-nums ${
-                            customRemainingCents < 0
-                              ? 'is-over'
-                              : customRemainingCents === 0
-                                ? 'is-exact'
-                                : ''
-                          }`}
-                        >
-                          Remaining: {formatCurrency(fromCents(customRemainingCents))}
+                </>
+              ) : (
+                <>
+                  <div className="ww-field">
+                    <label>Accounting Treatment</label>
+                    <div
+                      className="ww-debt-mode-grid"
+                      role="radiogroup"
+                      aria-label="How should this repayment be tracked?"
+                    >
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={!trackAsIncome}
+                        className={`ww-debt-mode-btn ${!trackAsIncome ? 'is-active' : ''}`}
+                        onClick={() => setTrackAsIncome(false)}
+                      >
+                        <HandCoins size={15} aria-hidden="true" />
+                        <span className="ww-debt-mode-copy">
+                          <strong>Don&apos;t track</strong>
+                          <small>Mark repaid without adding income</small>
                         </span>
-                      </div>
+                      </button>
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={trackAsIncome}
+                        className={`ww-debt-mode-btn ${trackAsIncome ? 'is-active is-income' : ''}`}
+                        onClick={() => setTrackAsIncome(true)}
+                      >
+                        <Wallet size={15} aria-hidden="true" />
+                        <span className="ww-debt-mode-copy">
+                          <strong>Count as Income</strong>
+                          <small>Creates an income row &amp; updates wallet</small>
+                        </span>
+                      </button>
+                    </div>
+                  </div>
 
-                      <div className="ww-inc-split-grid">
-                        <label className="ww-inc-split-item">
-                          <span>Wants (₱)</span>
-                          <input
-                            type="number"
-                            min="0"
-                            step="0.01"
-                            placeholder="0.00"
-                            value={splitDraft.wants}
-                            onChange={(e) =>
-                              setSplitDraft((prev) => ({ ...prev, wants: e.target.value }))
-                            }
-                          />
-                        </label>
-                        <label className="ww-inc-split-item">
-                          <span>Grocery (₱)</span>
-                          <input
-                            type="number"
-                            min="0"
-                            step="0.01"
-                            placeholder="0.00"
-                            value={splitDraft.grocery}
-                            onChange={(e) =>
-                              setSplitDraft((prev) => ({ ...prev, grocery: e.target.value }))
-                            }
-                          />
-                        </label>
-                        <label className="ww-inc-split-item">
-                          <span>Utilities / Bills (₱)</span>
-                          <input
-                            type="number"
-                            min="0"
-                            step="0.01"
-                            placeholder="0.00"
-                            value={splitDraft.utilities}
-                            onChange={(e) =>
-                              setSplitDraft((prev) => ({ ...prev, utilities: e.target.value }))
-                            }
-                          />
-                        </label>
-                        <label className="ww-inc-split-item">
-                          <span>Emergency (₱)</span>
-                          <input
-                            type="number"
-                            min="0"
-                            step="0.01"
-                            placeholder="0.00"
-                            value={splitDraft.emergency}
-                            onChange={(e) =>
-                              setSplitDraft((prev) => ({ ...prev, emergency: e.target.value }))
-                            }
-                          />
-                        </label>
-                        <label className="ww-inc-split-item">
-                          <span>Sinking Fund (₱)</span>
-                          <input
-                            type="number"
-                            min="0"
-                            step="0.01"
-                            placeholder="0.00"
-                            value={splitDraft.sinking}
-                            onChange={(e) =>
-                              setSplitDraft((prev) => ({ ...prev, sinking: e.target.value }))
-                            }
-                          />
-                        </label>
-                        <label className="ww-inc-split-item">
-                          <span>Next Month (₱)</span>
-                          <input
-                            type="number"
-                            min="0"
-                            step="0.01"
-                            placeholder="0.00"
-                            value={splitDraft.next_month}
-                            onChange={(e) =>
-                              setSplitDraft((prev) => ({ ...prev, next_month: e.target.value }))
-                            }
-                          />
-                        </label>
-                      </div>
-
-                      {splitSinkingCents > 0 && (
+                  {trackAsIncome && (
+                    <div className="ww-debt-income-box">
+                      {wallets.length > 0 && (
                         <div className="ww-field">
-                          <label htmlFor={splitSinkingFieldId}>Target Sinking Fund</label>
+                          <label htmlFor={walletFieldId}>Deposit to Wallet</label>
                           <select
-                            id={splitSinkingFieldId}
-                            value={splitDraft.sinking_fund_id}
-                            onChange={(e) =>
-                              setSplitDraft((prev) => ({ ...prev, sinking_fund_id: e.target.value }))
-                            }
+                            id={walletFieldId}
+                            value={walletId}
+                            onChange={(e) => setWalletId(e.target.value)}
+                            required
+                          >
+                            <option value="" disabled>
+                              Select Wallet
+                            </option>
+                            {wallets.map((w) => (
+                              <option key={w.id} value={w.id}>
+                                {w.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+
+                      <div className="ww-field">
+                        <label htmlFor={allocFieldId}>Where does this go?</label>
+                        <div
+                          id={allocFieldId}
+                          className="ww-inc-alloc-chips"
+                          role="group"
+                          aria-label="Income destination"
+                        >
+                          {PRESET_OPTIONS.map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              className={`ww-inc-alloc-chip ${selectedPreset === opt.id ? 'active' : ''}`}
+                              onClick={() => handleSelectPreset(opt)}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {selectedPreset === 'split_50_50' && (
+                        <div className="ww-inc-split-summary" role="status">
+                          <span>50/50 Split Preview:</span>
+                          <strong className="tabular-nums">
+                            {formatCurrency(autoHalfSplit.wants)} Wants ·{' '}
+                            {formatCurrency(autoHalfSplit.emergency)} Emergency
+                          </strong>
+                        </div>
+                      )}
+
+                      {selectedPreset === 'split_custom' && (
+                        <div className="ww-inc-split-box">
+                          <div className="ww-inc-split-head">
+                            <span>Custom Split Amounts</span>
+                            <span
+                              className={`ww-inc-split-rem tabular-nums ${
+                                customRemainingCents < 0
+                                  ? 'is-over'
+                                  : customRemainingCents === 0
+                                    ? 'is-exact'
+                                    : ''
+                              }`}
+                            >
+                              Remaining: {formatCurrency(fromCents(customRemainingCents))}
+                            </span>
+                          </div>
+
+                          <div className="ww-inc-split-grid">
+                            <label className="ww-inc-split-item">
+                              <span>Wants (₱)</span>
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                placeholder="0.00"
+                                value={splitDraft.wants}
+                                onChange={(e) =>
+                                  setSplitDraft((prev) => ({ ...prev, wants: e.target.value }))
+                                }
+                              />
+                            </label>
+                            <label className="ww-inc-split-item">
+                              <span>Grocery (₱)</span>
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                placeholder="0.00"
+                                value={splitDraft.grocery}
+                                onChange={(e) =>
+                                  setSplitDraft((prev) => ({ ...prev, grocery: e.target.value }))
+                                }
+                              />
+                            </label>
+                            <label className="ww-inc-split-item">
+                              <span>Utilities / Bills (₱)</span>
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                placeholder="0.00"
+                                value={splitDraft.utilities}
+                                onChange={(e) =>
+                                  setSplitDraft((prev) => ({ ...prev, utilities: e.target.value }))
+                                }
+                              />
+                            </label>
+                            <label className="ww-inc-split-item">
+                              <span>Emergency (₱)</span>
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                placeholder="0.00"
+                                value={splitDraft.emergency}
+                                onChange={(e) =>
+                                  setSplitDraft((prev) => ({ ...prev, emergency: e.target.value }))
+                                }
+                              />
+                            </label>
+                            <label className="ww-inc-split-item">
+                              <span>Sinking Fund (₱)</span>
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                placeholder="0.00"
+                                value={splitDraft.sinking}
+                                onChange={(e) =>
+                                  setSplitDraft((prev) => ({ ...prev, sinking: e.target.value }))
+                                }
+                              />
+                            </label>
+                            <label className="ww-inc-split-item">
+                              <span>Next Month (₱)</span>
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                placeholder="0.00"
+                                value={splitDraft.next_month}
+                                onChange={(e) =>
+                                  setSplitDraft((prev) => ({ ...prev, next_month: e.target.value }))
+                                }
+                              />
+                            </label>
+                          </div>
+
+                          {splitSinkingCents > 0 && (
+                            <div className="ww-field">
+                              <label htmlFor={splitSinkingFieldId}>Target Sinking Fund</label>
+                              <select
+                                id={splitSinkingFieldId}
+                                value={splitDraft.sinking_fund_id}
+                                onChange={(e) =>
+                                  setSplitDraft((prev) => ({ ...prev, sinking_fund_id: e.target.value }))
+                                }
+                                required
+                              >
+                                <option value="">Select a sinking fund...</option>
+                                {activeSinkingFunds.map((sf) => (
+                                  <option key={sf.id} value={sf.id}>
+                                    {sf.name}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
+
+                          <div className="ww-inc-split-quick">
+                            <button
+                              type="button"
+                              className="ww-inc-quick-btn"
+                              disabled={customRemainingCents <= 0}
+                              onClick={() => handlePutRestIn('wants')}
+                            >
+                              Put rest in Wants
+                            </button>
+                            <button
+                              type="button"
+                              className="ww-inc-quick-btn"
+                              disabled={customRemainingCents <= 0}
+                              onClick={() => handlePutRestIn('emergency')}
+                            >
+                              Put rest in Emergency
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {budgetAllocation === 'sinking' && (
+                        <div className="ww-field">
+                          <label htmlFor={sinkingFieldId}>Target Sinking Fund</label>
+                          <select
+                            id={sinkingFieldId}
+                            value={sinkingFundId}
+                            onChange={(e) => setSinkingFundId(e.target.value)}
                             required
                           >
                             <option value="">Select a sinking fund...</option>
@@ -606,47 +835,9 @@ const DebtSettleModal = ({
                           </select>
                         </div>
                       )}
-
-                      <div className="ww-inc-split-quick">
-                        <button
-                          type="button"
-                          className="ww-inc-quick-btn"
-                          disabled={customRemainingCents <= 0}
-                          onClick={() => handlePutRestIn('wants')}
-                        >
-                          Put rest in Wants
-                        </button>
-                        <button
-                          type="button"
-                          className="ww-inc-quick-btn"
-                          disabled={customRemainingCents <= 0}
-                          onClick={() => handlePutRestIn('emergency')}
-                        >
-                          Put rest in Emergency
-                        </button>
-                      </div>
                     </div>
                   )}
-
-                  {budgetAllocation === 'sinking' && (
-                    <div className="ww-field">
-                      <label htmlFor={sinkingFieldId}>Target Sinking Fund</label>
-                      <select
-                        id={sinkingFieldId}
-                        value={sinkingFundId}
-                        onChange={(e) => setSinkingFundId(e.target.value)}
-                        required
-                      >
-                        <option value="">Select a sinking fund...</option>
-                        {activeSinkingFunds.map((sf) => (
-                          <option key={sf.id} value={sf.id}>
-                            {sf.name}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  )}
-                </div>
+                </>
               )}
 
               {formError && (

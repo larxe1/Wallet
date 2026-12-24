@@ -29,6 +29,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Calculate
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Close
@@ -39,6 +40,7 @@ import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Savings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDefaults
@@ -82,6 +84,7 @@ import com.moneytracker.app.data.model.Category
 import com.moneytracker.app.data.model.CategoryKeywordStat
 import com.moneytracker.app.data.model.CategoryUsageSummary
 import com.moneytracker.app.data.model.Expense
+import com.moneytracker.app.data.model.ExpenseTemplate
 import com.moneytracker.app.data.model.GroupSplitDebtDraft
 import com.moneytracker.app.data.model.GroupSplitMode
 import com.moneytracker.app.data.model.GroupSplitParticipantInput
@@ -141,6 +144,18 @@ fun ExpenseFormSheet(
     usageSummaries: List<CategoryUsageSummary> = emptyList(),
     autoSortCategories: Boolean = true,
     defaultDate: String? = null,
+    templates: List<ExpenseTemplate> = emptyList(),
+    onSaveTemplate: ((
+        name: String,
+        amount: Double,
+        description: String?,
+        categoryId: String?,
+        paymentMethodId: String?,
+        expenseClass: String
+    ) -> Unit)? = null,
+    onUploadReceipt: ((bytes: ByteArray, mimeType: String, kind: String, onResult: (String?, String?) -> Unit) -> Unit)? = null,
+    onDownloadReceipt: ((path: String, onResult: (ByteArray?, String?) -> Unit) -> Unit)? = null,
+    onDeleteReceipt: ((path: String, onDone: ((Boolean) -> Unit)?) -> Unit)? = null,
     onDismiss: () -> Unit,
     onSave: (
         walletId: String,
@@ -155,6 +170,21 @@ fun ExpenseFormSheet(
         useEmergencyFund: Boolean,
         sinkingFundId: String?
     ) -> Unit,
+    onSaveWithReceipt: ((
+        walletId: String,
+        categoryId: String?,
+        paymentMethodId: String?,
+        amount: Double,
+        description: String,
+        expenseDate: String,
+        installmentMonths: Int,
+        expenseClass: String,
+        variableBillId: String?,
+        useEmergencyFund: Boolean,
+        sinkingFundId: String?,
+        receiptPath: String?,
+        clearReceiptPath: Boolean
+    ) -> Unit)? = null,
     onSaveAnother: ((
         walletId: String,
         categoryId: String?,
@@ -167,6 +197,20 @@ fun ExpenseFormSheet(
         variableBillId: String?,
         useEmergencyFund: Boolean,
         sinkingFundId: String?
+    ) -> Unit)? = null,
+    onSaveAnotherWithReceipt: ((
+        walletId: String,
+        categoryId: String?,
+        paymentMethodId: String?,
+        amount: Double,
+        description: String,
+        expenseDate: String,
+        installmentMonths: Int,
+        expenseClass: String,
+        variableBillId: String?,
+        useEmergencyFund: Boolean,
+        sinkingFundId: String?,
+        receiptPath: String?
     ) -> Unit)? = null,
     onSaveGroupSplit: ((
         walletId: String,
@@ -322,6 +366,13 @@ fun ExpenseFormSheet(
 
     var showCalculator by remember { mutableStateOf(false) }
     var showDatePicker by remember { mutableStateOf(false) }
+    var receiptPath by remember(editingExpense?.id, isDuplicate) {
+        mutableStateOf(if (isDuplicate) null else editingExpense?.receiptPath)
+    }
+    var clearReceiptPath by remember(editingExpense?.id, isDuplicate) {
+        mutableStateOf(false)
+    }
+    var showSaveTemplateDialog by remember { mutableStateOf(false) }
 
     val activeCategoryNameForSplit = remember(selectedCategoryId, categories) {
         categories.find { it.id == selectedCategoryId }?.name
@@ -415,6 +466,56 @@ fun ExpenseFormSheet(
             }
 
             Spacer(modifier = Modifier.height(12.dp))
+
+            if (!isEditing && templates.isNotEmpty()) {
+                Text(
+                    text = "Quick Fill Templates",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ObsidianColors.TextSecondary
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    items(templates, key = { "tpl-qf-${it.id}" }) { tpl ->
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                amountText = formatEditableDecimal(tpl.amount)
+                                description = tpl.description?.takeIf { it.isNotBlank() } ?: tpl.name
+                                if (!tpl.categoryId.isNullOrBlank()) {
+                                    categoryManuallyPicked = true
+                                    selectedCategoryId = tpl.categoryId
+                                }
+                                if (!tpl.paymentMethodId.isNullOrBlank()) {
+                                    selectedPaymentMethodId = tpl.paymentMethodId
+                                }
+                                useEmergencyFund = false
+                                useSinkingFund = false
+                                validationError = null
+                            },
+                            label = {
+                                Text(
+                                    text = "${tpl.name} · ${FinanceMath.formatPhpCurrency(tpl.amount, compact = true)}",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = ObsidianColors.JadeMuted,
+                                labelColor = ObsidianColors.EmeraldBright
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = false,
+                                borderColor = ObsidianColors.EmeraldPrimary.copy(alpha = 0.4f)
+                            )
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+            }
 
             // Large Peso Amount Input + Calculator Trigger
             Surface(
@@ -1169,6 +1270,22 @@ fun ExpenseFormSheet(
             }
 
             // Installment Plan (only when creating a new expense)
+            if (onUploadReceipt != null || onDownloadReceipt != null || !receiptPath.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(14.dp))
+                ReceiptAttachmentSection(
+                    receiptPath = receiptPath,
+                    onUploadReceipt = onUploadReceipt?.let { uploader ->
+                        { bytes, mime, onResult -> uploader(bytes, mime, "expense", onResult) }
+                    },
+                    onDownloadReceipt = onDownloadReceipt,
+                    onDeleteReceipt = onDeleteReceipt,
+                    onPathChanged = { newPath, cleared ->
+                        receiptPath = newPath
+                        clearReceiptPath = cleared
+                    }
+                )
+            }
+
             if (!isEditing) {
                 Spacer(modifier = Modifier.height(16.dp))
                 Surface(
@@ -1824,7 +1941,29 @@ fun ExpenseFormSheet(
                         }
                         val resolvedVarBillId = if (useEmergencyFund || resolvedSinkingFundId != null) null else selectedVariableBillId
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        if (keepOpen && onSaveAnother != null) {
+                        if (keepOpen && onSaveAnotherWithReceipt != null) {
+                            onSaveAnotherWithReceipt(
+                                selectedWalletId,
+                                selectedCategoryId,
+                                selectedPaymentMethodId,
+                                parsedAmount,
+                                description.trim(),
+                                dateStr,
+                                months,
+                                effectiveExpenseClass,
+                                resolvedVarBillId,
+                                useEmergencyFund,
+                                resolvedSinkingFundId,
+                                receiptPath
+                            )
+                            amountText = ""
+                            description = ""
+                            isInstallment = false
+                            categoryManuallyPicked = false
+                            receiptPath = null
+                            clearReceiptPath = false
+                            validationError = null
+                        } else if (keepOpen && onSaveAnother != null) {
                             onSaveAnother(
                                 selectedWalletId,
                                 selectedCategoryId,
@@ -1842,7 +1981,25 @@ fun ExpenseFormSheet(
                             description = ""
                             isInstallment = false
                             categoryManuallyPicked = false
+                            receiptPath = null
+                            clearReceiptPath = false
                             validationError = null
+                        } else if (onSaveWithReceipt != null) {
+                            onSaveWithReceipt(
+                                selectedWalletId,
+                                selectedCategoryId,
+                                selectedPaymentMethodId,
+                                parsedAmount,
+                                description.trim(),
+                                dateStr,
+                                months,
+                                effectiveExpenseClass,
+                                resolvedVarBillId,
+                                useEmergencyFund,
+                                resolvedSinkingFundId,
+                                receiptPath,
+                                clearReceiptPath
+                            )
                         } else {
                             onSave(
                                 selectedWalletId,
@@ -1862,7 +2019,35 @@ fun ExpenseFormSheet(
                 }
             }
 
-            if (!isEditing && (onSaveAnother != null || (splitEnabled && onSaveGroupSplit != null))) {
+            if (onSaveTemplate != null) {
+                OutlinedButton(
+                    onClick = {
+                        val parsed = amountText.toDoubleOrNull()
+                        if (parsed == null || parsed <= 0.0) {
+                            validationError = "Enter an amount before saving as template"
+                        } else {
+                            showSaveTemplateDialog = true
+                        }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, ObsidianColors.ElectricViolet.copy(alpha = 0.45f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = ObsidianColors.ElectricViolet),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 44.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.BookmarkAdd,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Save as Template", maxLines = 1)
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+            }
+
+            if (!isEditing && (onSaveAnother != null || onSaveAnotherWithReceipt != null || (splitEnabled && onSaveGroupSplit != null))) {
                 OutlinedButton(
                     onClick = { submitExpense(keepOpen = true) },
                     shape = RoundedCornerShape(14.dp),
@@ -1963,6 +2148,80 @@ fun ExpenseFormSheet(
                 )
             )
         }
+    }
+
+    if (showSaveTemplateDialog) {
+        val defaultName = description.trim().ifBlank {
+            categories.find { it.id == selectedCategoryId }?.name ?: "Quick Expense"
+        }
+        var tplName by remember(defaultName) { mutableStateOf(defaultName) }
+        var tplError by remember { mutableStateOf<String?>(null) }
+
+        AlertDialog(
+            onDismissRequest = { showSaveTemplateDialog = false },
+            containerColor = ObsidianColors.JadeElevated,
+            title = {
+                Text("Save as Template", color = ObsidianColors.TextPrimary, fontWeight = FontWeight.SemiBold)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = tplName,
+                        onValueChange = {
+                            tplName = it
+                            tplError = null
+                        },
+                        label = { Text("Template Name") },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = ObsidianColors.EmeraldPrimary,
+                            unfocusedBorderColor = ObsidianColors.Hairline,
+                            focusedTextColor = ObsidianColors.TextPrimary,
+                            unfocusedTextColor = ObsidianColors.TextPrimary
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = "Saves ${FinanceMath.formatPhpCurrency(amountText.toDoubleOrNull() ?: 0.0)} for 1-tap logging.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ObsidianColors.TextSecondary
+                    )
+                    if (!tplError.isNullOrBlank()) {
+                        Text(tplError.orEmpty(), style = MaterialTheme.typography.bodySmall, color = ObsidianColors.Danger)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSaveTemplateDialog = false }) {
+                    Text("Cancel", color = ObsidianColors.TextSecondary)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val cleanName = tplName.trim()
+                        val parsed = amountText.toDoubleOrNull() ?: 0.0
+                        if (cleanName.isEmpty()) {
+                            tplError = "Enter a template name"
+                        } else if (parsed <= 0.0) {
+                            tplError = "Amount must be greater than 0"
+                        } else {
+                            onSaveTemplate?.invoke(
+                                cleanName,
+                                parsed,
+                                description.trim().ifBlank { null },
+                                selectedCategoryId,
+                                selectedPaymentMethodId,
+                                effectiveExpenseClass
+                            )
+                            showSaveTemplateDialog = false
+                        }
+                    }
+                ) {
+                    Text("Save", color = ObsidianColors.EmeraldPrimary, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
     }
 
     if (showCalculator) {
