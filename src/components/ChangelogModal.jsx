@@ -5,6 +5,14 @@ import './ChangelogModal.css';
 
 const CHANGELOG = [
   {
+    version: 'v2.0.1',
+    date: '2026-12-25',
+    changes: [
+      'Fixed Android clean release builds by splitting DashboardViewModel.refresh() into smaller helper functions to prevent a Kotlin coroutine compiler out-of-memory error in CI',
+      'Increased Gradle and Kotlin daemon heap settings in android/gradle.properties for reliable CI builds',
+    ],
+  },
+  {
     version: 'v2.0.0',
     date: '2026-12-24',
     changes: [

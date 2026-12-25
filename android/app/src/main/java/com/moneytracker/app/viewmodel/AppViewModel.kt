@@ -49,6 +49,7 @@ import com.moneytracker.app.data.model.RecentTxItem
 import com.moneytracker.app.data.model.RecurringSummary
 import com.moneytracker.app.data.model.RecurringTransaction
 import com.moneytracker.app.data.model.SinkingFund
+import com.moneytracker.app.data.model.SmartCategoryCacheData
 import com.moneytracker.app.data.model.StatementCsvParseResult
 import com.moneytracker.app.data.model.StatementDueOverride
 import com.moneytracker.app.data.model.TransactionSortOrder
@@ -335,218 +336,236 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
         }
     }
 
+    private data class DebtRollup(
+        val openDebtCount: Int,
+        val overdueDebtCount: Int,
+        val activeDebtsCount: Int,
+        val openOwedToMeTotal: Double,
+        val openIOweTotal: Double
+    )
+
+    private data class CardRollup(
+        val statementsMap: Map<String, List<CreditCardStatement>>,
+        val currentCards: List<CreditCardStatement>,
+        val unpaidCcTotal: Double
+    )
+
+    private suspend fun fetchDashboardData(state: DashboardUiState): Pair<DashboardBundle, SmartCategoryCacheData> =
+        coroutineScope {
+            val bundleDef = async {
+                repository.fetchDashboardBundle(
+                    year = state.selectedYear,
+                    month = state.selectedMonth,
+                    timeframe = state.timeframe,
+                    excludedCategoryIds = state.excludedCategoryIds
+                )
+            }
+            val smartDef = async {
+                runCatching { repository.getSmartCategoryData() }
+                    .getOrElse { repository.getCachedSmartCategoryData() }
+            }
+            bundleDef.await() to smartDef.await()
+        }
+
+    private fun computeDebtRollup(debts: List<Debt>, todayStr: String): DebtRollup {
+        val activeDebts = debts.filter { it.status != "paid" }
+        val overdueCount = activeDebts.count {
+            val due = it.dueDate?.take(10)
+            !due.isNullOrBlank() && due < todayStr
+        }
+        val owedToMe = activeDebts.filter {
+            FinanceMath.normalizeDebtDirection(it.direction) == FinanceMath.DEBT_DIRECTION_OWED_TO_ME
+        }
+        val iOwe = activeDebts.filter {
+            FinanceMath.normalizeDebtDirection(it.direction) == FinanceMath.DEBT_DIRECTION_I_OWE
+        }
+        return DebtRollup(
+            openDebtCount = activeDebts.size,
+            overdueDebtCount = overdueCount,
+            activeDebtsCount = owedToMe.size,
+            openOwedToMeTotal = owedToMe.sumOf { max(0.0, it.remainingAmount) },
+            openIOweTotal = iOwe.sumOf { max(0.0, it.remainingAmount) }
+        )
+    }
+
+    private fun computeCardRollup(
+        paymentMethods: List<PaymentMethod>,
+        allExpenses: List<Expense>,
+        selectedYear: Int,
+        selectedMonth: Int,
+        today: LocalDate
+    ): CardRollup {
+        val creditCards = paymentMethods.filter { it.type.equals("credit", ignoreCase = true) }
+        val statementsMap = creditCards.associate { card ->
+            card.id to FinanceMath.listCreditCardStatements(
+                card = card,
+                anchorYear = selectedYear,
+                anchorMonth = selectedMonth,
+                expenses = allExpenses,
+                today = today,
+                monthsBack = 3,
+                monthsForward = 1
+            )
+        }
+        val currentCards = creditCards.mapNotNull { card ->
+            val stmts = statementsMap[card.id].orEmpty()
+            stmts.firstOrNull { it.hasBillingCycle && !it.isPaid && it.status in setOf("overdue", "statement_closed") }
+                ?: stmts.firstOrNull { it.hasBillingCycle && it.statementYear == selectedYear && it.statementMonth == selectedMonth }
+                ?: stmts.lastOrNull()
+        }
+        val unpaidCcTotal = statementsMap.values.flatten()
+            .filter { it.hasBillingCycle && !it.isPaid && it.status in setOf("overdue", "statement_closed") }
+            .sumOf { max(0.0, it.totalAmount) }
+        return CardRollup(
+            statementsMap = statementsMap,
+            currentCards = currentCards,
+            unpaidCcTotal = unpaidCcTotal
+        )
+    }
+
+    private fun buildUpdatedDashboardState(
+        current: DashboardUiState,
+        bundle: DashboardBundle,
+        smartData: SmartCategoryCacheData
+    ): DashboardUiState {
+        val visibleIds = bundle.summary.walletsData.map { it.wallet.id }.toSet()
+        val now = LocalDate.now()
+        val todayStr = now.format(FinanceMath.ISO_DATE)
+
+        val recent = buildRecentTransactions(bundle.monthExpenses, bundle.monthIncome, visibleIds)
+        val recSummary = FinanceMath.computeRecurringSummary(bundle.recurring, visibleWalletIds = visibleIds)
+        val pace = FinanceMath.computePaceDelta(bundle.summary.trendData)
+        val cashOnHand = FinanceMath.computeCashOnHand(
+            income = bundle.allIncome,
+            expenses = bundle.allExpenses,
+            recurringTransactions = bundle.recurring,
+            selectedYear = current.selectedYear,
+            selectedMonth = current.selectedMonth,
+            nowYear = now.year,
+            nowMonth = now.monthValue,
+            visibleWalletIds = visibleIds
+        )
+        val budgetPlan = FinanceMath.computeBudgetPlan(
+            year = current.selectedYear,
+            month = current.selectedMonth,
+            monthExpenses = bundle.monthExpenses,
+            monthIncome = bundle.monthIncome,
+            recurring = bundle.recurring,
+            budgetSettings = bundle.budgetSettings,
+            sinkingFunds = bundle.sinkingFunds,
+            variableBillMonths = bundle.variableBillMonths,
+            visibleWalletIds = visibleIds,
+            allIncome = bundle.allIncome,
+            allExpenses = bundle.allExpenses,
+            bucketTransfers = bundle.bucketTransfers
+        )
+        val prevYm = YearMonth.of(current.selectedYear, current.selectedMonth.coerceIn(1, 12)).minusMonths(1)
+        val hasPrevMonth = !FinanceMath.isBeforeMonthFloor(prevYm.year, prevYm.monthValue)
+        val prevStart = prevYm.atDay(1).format(FinanceMath.ISO_DATE)
+        val prevEnd = prevYm.atEndOfMonth().format(FinanceMath.ISO_DATE)
+        val prevMonthExpenses = if (hasPrevMonth) {
+            bundle.allExpenses.filter { it.expenseDate.take(10) in prevStart..prevEnd }
+        } else {
+            emptyList()
+        }
+        val prevPlan = if (hasPrevMonth) {
+            FinanceMath.computeBudgetPlan(
+                year = prevYm.year,
+                month = prevYm.monthValue,
+                monthExpenses = prevMonthExpenses,
+                monthIncome = bundle.allIncome.filter { it.incomeDate.take(10) in prevStart..prevEnd },
+                recurring = bundle.recurring,
+                budgetSettings = bundle.budgetSettings,
+                sinkingFunds = bundle.sinkingFunds,
+                variableBillMonths = bundle.variableBillMonths,
+                visibleWalletIds = visibleIds,
+                allIncome = bundle.allIncome,
+                allExpenses = bundle.allExpenses,
+                bucketTransfers = bundle.bucketTransfers
+            )
+        } else {
+            null
+        }
+        val monthCloseout = FinanceMath.computeMonthCloseoutSummary(budgetPlan, prevPlan, bundle.bucketTransfers, now)
+        val cards = computeCardRollup(bundle.paymentMethods, bundle.allExpenses, current.selectedYear, current.selectedMonth, now)
+        val debts = computeDebtRollup(bundle.debts, todayStr)
+        val sinkingSavedTotal = bundle.sinkingFunds.sumOf { max(0.0, it.savedAmount) }
+        val netCash = FinanceMath.computeNetCashPosition(
+            cashOnHand = cashOnHand.allTime.balance,
+            emergencyFundBalance = budgetPlan.settledEmergencyBalance,
+            sinkingFundsTotalSaved = sinkingSavedTotal,
+            unpaidCreditCardStatementsTotal = cards.unpaidCcTotal,
+            openOwedToMeTotal = debts.openOwedToMeTotal,
+            openIOweTotal = debts.openIOweTotal
+        )
+        val reminders = FinanceMath.computeUpcomingBillReminders(
+            recurring = bundle.recurring,
+            paymentMethods = bundle.paymentMethods,
+            monthExpenses = bundle.monthExpenses,
+            allExpenses = bundle.allExpenses,
+            variableBillMonths = bundle.variableBillMonths,
+            today = now,
+            leadDays = 14,
+            includeFlexible = true,
+            debts = bundle.debts
+        )
+
+        return current.copy(
+            summary = bundle.summary,
+            cashOnHand = cashOnHand,
+            budgetPlan = budgetPlan,
+            budgetSettings = bundle.budgetSettings,
+            sinkingFunds = bundle.sinkingFunds,
+            variableBillMonths = bundle.variableBillMonths,
+            bucketTransfers = bundle.bucketTransfers,
+            schemaMigrationRequired = bundle.schemaMigrationRequired,
+            recentTransactions = recent,
+            monthExpenses = bundle.monthExpenses,
+            monthIncome = bundle.monthIncome,
+            allExpenses = bundle.allExpenses,
+            allIncome = bundle.allIncome,
+            recurring = bundle.recurring,
+            recurringSummary = recSummary,
+            paceSummary = pace,
+            wallets = bundle.wallets,
+            categories = bundle.categories,
+            paymentMethods = bundle.paymentMethods,
+            creditCardStatements = cards.statementsMap,
+            currentCardStatements = cards.currentCards,
+            installmentPlans = FinanceMath.computeInstallmentPlans(bundle.allExpenses, now),
+            monthCloseoutSummary = monthCloseout,
+            categoryCapStatuses = FinanceMath.computeCategoryCapStatuses(bundle.monthExpenses, bundle.categories),
+            netCashPosition = netCash,
+            monthComparison = FinanceMath.computeMonthComparisonCallouts(bundle.monthExpenses, prevMonthExpenses, bundle.categories),
+            openIOweTotal = debts.openIOweTotal,
+            openOwedToMeTotal = debts.openOwedToMeTotal,
+            upcomingReminders = reminders,
+            overdueDebtCount = debts.overdueDebtCount,
+            openDebtCount = debts.openDebtCount,
+            activeDebtsTotalOwed = debts.openOwedToMeTotal,
+            activeDebtsCount = debts.activeDebtsCount,
+            keywordStats = smartData.keywordStats,
+            usageSummaries = smartData.usageSummaries,
+            autoSortCategories = bundle.budgetSettings.autoSortCategories,
+            isLoading = false,
+            error = null
+        )
+    }
+
+    private fun applyDashboardBundle(bundle: DashboardBundle, smartData: SmartCategoryCacheData) {
+        cachedExpenses = bundle.monthExpenses
+        cachedIncome = bundle.monthIncome
+        cachedRecurring = bundle.recurring
+        _uiState.update { current -> buildUpdatedDashboardState(current, bundle, smartData) }
+    }
+
     fun refresh() {
         val state = _uiState.value
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, error = null) }
-            runCatching {
-                coroutineScope {
-                    val bundleDef = async {
-                        repository.fetchDashboardBundle(
-                            year = state.selectedYear,
-                            month = state.selectedMonth,
-                            timeframe = state.timeframe,
-                            excludedCategoryIds = state.excludedCategoryIds
-                        )
-                    }
-                    val smartDef = async {
-                        runCatching { repository.getSmartCategoryData() }
-                            .getOrElse { repository.getCachedSmartCategoryData() }
-                    }
-                    bundleDef.await() to smartDef.await()
-                }
-            }.onSuccess { (bundle, smartData) ->
-                cachedExpenses = bundle.monthExpenses
-                cachedIncome = bundle.monthIncome
-                cachedRecurring = bundle.recurring
-                val visibleIds = bundle.summary.walletsData.map { it.wallet.id }.toSet()
-
-                val recent = buildRecentTransactions(
-                    expenses = bundle.monthExpenses,
-                    income = bundle.monthIncome,
-                    visibleWalletIds = visibleIds
-                )
-                val recSummary = FinanceMath.computeRecurringSummary(
-                    items = bundle.recurring,
-                    visibleWalletIds = visibleIds
-                )
-                val pace = FinanceMath.computePaceDelta(bundle.summary.trendData)
-                val now = LocalDate.now()
-                val cashOnHand = FinanceMath.computeCashOnHand(
-                    income = bundle.allIncome,
-                    expenses = bundle.allExpenses,
-                    recurringTransactions = bundle.recurring,
-                    selectedYear = state.selectedYear,
-                    selectedMonth = state.selectedMonth,
-                    nowYear = now.year,
-                    nowMonth = now.monthValue,
-                    visibleWalletIds = visibleIds
-                )
-                val budgetPlan = FinanceMath.computeBudgetPlan(
-                    year = state.selectedYear,
-                    month = state.selectedMonth,
-                    monthExpenses = bundle.monthExpenses,
-                    monthIncome = bundle.monthIncome,
-                    recurring = bundle.recurring,
-                    budgetSettings = bundle.budgetSettings,
-                    sinkingFunds = bundle.sinkingFunds,
-                    variableBillMonths = bundle.variableBillMonths,
-                    visibleWalletIds = visibleIds,
-                    allIncome = bundle.allIncome,
-                    allExpenses = bundle.allExpenses,
-                    bucketTransfers = bundle.bucketTransfers
-                )
-                val prevYm = YearMonth.of(state.selectedYear, state.selectedMonth.coerceIn(1, 12)).minusMonths(1)
-                val prevPlan = if (!FinanceMath.isBeforeMonthFloor(prevYm.year, prevYm.monthValue)) {
-                    val prevStart = prevYm.atDay(1).format(FinanceMath.ISO_DATE)
-                    val prevEnd = prevYm.atEndOfMonth().format(FinanceMath.ISO_DATE)
-                    FinanceMath.computeBudgetPlan(
-                        year = prevYm.year,
-                        month = prevYm.monthValue,
-                        monthExpenses = bundle.allExpenses.filter { it.expenseDate.take(10) in prevStart..prevEnd },
-                        monthIncome = bundle.allIncome.filter { it.incomeDate.take(10) in prevStart..prevEnd },
-                        recurring = bundle.recurring,
-                        budgetSettings = bundle.budgetSettings,
-                        sinkingFunds = bundle.sinkingFunds,
-                        variableBillMonths = bundle.variableBillMonths,
-                        visibleWalletIds = visibleIds,
-                        allIncome = bundle.allIncome,
-                        allExpenses = bundle.allExpenses,
-                        bucketTransfers = bundle.bucketTransfers
-                    )
-                } else {
-                    null
-                }
-                val monthCloseout = FinanceMath.computeMonthCloseoutSummary(
-                    plan = budgetPlan,
-                    prevPlan = prevPlan,
-                    bucketTransfers = bundle.bucketTransfers,
-                    today = now
-                )
-                val creditCards = bundle.paymentMethods.filter {
-                    it.type.equals("credit", ignoreCase = true)
-                }
-                val cardStatementsMap = creditCards.associate { card ->
-                    card.id to FinanceMath.listCreditCardStatements(
-                        card = card,
-                        anchorYear = state.selectedYear,
-                        anchorMonth = state.selectedMonth,
-                        expenses = bundle.allExpenses,
-                        today = now,
-                        monthsBack = 3,
-                        monthsForward = 1
-                    )
-                }
-                val currentCards = creditCards.mapNotNull { card ->
-                    val stmts = cardStatementsMap[card.id].orEmpty()
-                    stmts.firstOrNull { it.hasBillingCycle && !it.isPaid && it.status in setOf("overdue", "statement_closed") }
-                        ?: stmts.firstOrNull { it.hasBillingCycle && it.statementYear == state.selectedYear && it.statementMonth == state.selectedMonth }
-                        ?: stmts.lastOrNull()
-                }
-                val installmentPlans = FinanceMath.computeInstallmentPlans(
-                    allExpenses = bundle.allExpenses,
-                    today = now
-                )
-                val activeDebts = bundle.debts.filter { it.status != "paid" }
-                val todayStr = now.format(FinanceMath.ISO_DATE)
-                val openDebtCount = activeDebts.size
-                val overdueDebtCount = activeDebts.count {
-                    val due = it.dueDate?.take(10)
-                    !due.isNullOrBlank() && due < todayStr
-                }
-                val owedToMeDebts = activeDebts.filter {
-                    FinanceMath.normalizeDebtDirection(it.direction) == FinanceMath.DEBT_DIRECTION_OWED_TO_ME
-                }
-                val iOweDebts = activeDebts.filter {
-                    FinanceMath.normalizeDebtDirection(it.direction) == FinanceMath.DEBT_DIRECTION_I_OWE
-                }
-                val openOwedToMeTotal = owedToMeDebts.sumOf { max(0.0, it.remainingAmount) }
-                val openIOweTotal = iOweDebts.sumOf { max(0.0, it.remainingAmount) }
-                val activeDebtsCount = owedToMeDebts.size
-                val activeDebtsTotalOwed = openOwedToMeTotal
-
-                val categoryCapStatuses = FinanceMath.computeCategoryCapStatuses(
-                    expenses = bundle.monthExpenses,
-                    categories = bundle.categories
-                )
-                val unpaidCcTotal = cardStatementsMap.values.flatten()
-                    .filter { it.hasBillingCycle && !it.isPaid && it.status in setOf("overdue", "statement_closed") }
-                    .sumOf { max(0.0, it.totalAmount) }
-                val sinkingSavedTotal = bundle.sinkingFunds.sumOf { max(0.0, it.savedAmount) }
-                val netCashPosition = FinanceMath.computeNetCashPosition(
-                    cashOnHand = cashOnHand.allTime.balance,
-                    emergencyFundBalance = budgetPlan.settledEmergencyBalance,
-                    sinkingFundsTotalSaved = sinkingSavedTotal,
-                    unpaidCreditCardStatementsTotal = unpaidCcTotal,
-                    openOwedToMeTotal = openOwedToMeTotal,
-                    openIOweTotal = openIOweTotal
-                )
-                val prevMonthExpenses = if (!FinanceMath.isBeforeMonthFloor(prevYm.year, prevYm.monthValue)) {
-                    val prevStart = prevYm.atDay(1).format(FinanceMath.ISO_DATE)
-                    val prevEnd = prevYm.atEndOfMonth().format(FinanceMath.ISO_DATE)
-                    bundle.allExpenses.filter { it.expenseDate.take(10) in prevStart..prevEnd }
-                } else {
-                    emptyList()
-                }
-                val monthComparison = FinanceMath.computeMonthComparisonCallouts(
-                    currentExpenses = bundle.monthExpenses,
-                    previousExpenses = prevMonthExpenses,
-                    categories = bundle.categories
-                )
-                val upcomingReminders = FinanceMath.computeUpcomingBillReminders(
-                    recurring = bundle.recurring,
-                    paymentMethods = bundle.paymentMethods,
-                    monthExpenses = bundle.monthExpenses,
-                    allExpenses = bundle.allExpenses,
-                    variableBillMonths = bundle.variableBillMonths,
-                    today = now,
-                    leadDays = 14,
-                    includeFlexible = true,
-                    debts = bundle.debts
-                )
-
-                _uiState.update {
-                    it.copy(
-                        summary = bundle.summary,
-                        cashOnHand = cashOnHand,
-                        budgetPlan = budgetPlan,
-                        budgetSettings = bundle.budgetSettings,
-                        sinkingFunds = bundle.sinkingFunds,
-                        variableBillMonths = bundle.variableBillMonths,
-                        bucketTransfers = bundle.bucketTransfers,
-                        schemaMigrationRequired = bundle.schemaMigrationRequired,
-                        recentTransactions = recent,
-                        monthExpenses = bundle.monthExpenses,
-                        monthIncome = bundle.monthIncome,
-                        allExpenses = bundle.allExpenses,
-                        allIncome = bundle.allIncome,
-                        recurring = bundle.recurring,
-                        recurringSummary = recSummary,
-                        paceSummary = pace,
-                        wallets = bundle.wallets,
-                        categories = bundle.categories,
-                        paymentMethods = bundle.paymentMethods,
-                        creditCardStatements = cardStatementsMap,
-                        currentCardStatements = currentCards,
-                        installmentPlans = installmentPlans,
-                        monthCloseoutSummary = monthCloseout,
-                        categoryCapStatuses = categoryCapStatuses,
-                        netCashPosition = netCashPosition,
-                        monthComparison = monthComparison,
-                        openIOweTotal = openIOweTotal,
-                        openOwedToMeTotal = openOwedToMeTotal,
-                        upcomingReminders = upcomingReminders,
-                        overdueDebtCount = overdueDebtCount,
-                        openDebtCount = openDebtCount,
-                        activeDebtsTotalOwed = activeDebtsTotalOwed,
-                        activeDebtsCount = activeDebtsCount,
-                        keywordStats = smartData.keywordStats,
-                        usageSummaries = smartData.usageSummaries,
-                        autoSortCategories = bundle.budgetSettings.autoSortCategories,
-                        isLoading = false,
-                        error = null
-                    )
-                }
+            val result = runCatching { fetchDashboardData(state) }
+            result.onSuccess { (bundle, smartData) ->
+                applyDashboardBundle(bundle, smartData)
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(isLoading = false, error = err.message ?: "Unable to load dashboard")

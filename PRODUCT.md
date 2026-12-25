@@ -27,7 +27,7 @@ A visible-only web personal ledger engineered around single-wallet accounting, z
 
 ## Capabilities and Constraints
 
-- **Brand & Release**: `Money Tracker` (`v2.0.0`, build `16`), preserving release history from `v1.0.0` (formerly WalletWatch).
+- **Brand & Release**: `Money Tracker` (`v2.0.1`, build `17`), preserving release history from `v1.0.0` (formerly WalletWatch).
 - **Dashboard, Cash on Hand & Money Left Waterfall**:
   - `BalanceCard` displays cumulative **Cash on Hand** (`allTotalIncome - allTotalExpenses`) alongside the net **Free Cash** position, while period KPI cards show selected **Monthly Income** (`periodIncome`) and **Monthly Spent** (`periodExpenses`) with compact numbers-only month comparison pills, plus a **Spending Trend** chart (`Trend | Categories | Averages`) fetched via parallel queries in `useDashboard`.
   - `BudgetPlanPanel` wires `useBudgetPlan` and `budgetMath.js` to calculate the zero-based **Monthly Money Left** waterfall (`Monthly Income` -> `- Essential Commitments` -> `- Sinking Funds` -> `= Money Left to Allocate` -> `- Emergency Fund` (`%` or `₱`) -> `= Wants Allowance` -> `- Non-Essential Recurring & Wants Spent` -> `= Wants Left`) with **Left This Month**, **Safe / Day**, and **Safe / Week** pacing, configurable prior-month leftover **Wants auto-sweep** (`50/50 Wants & Emergency`, `100% Emergency Fund`, `100% Next Month Wants`, or `Manual Only`, with swept Emergency amounts tracked separately on top of the flat or percentage monthly reserve), plus a guided **Month-End Closeout Wizard** for settling variable bills, locking Projected EF, sweeping unspent leftovers, and reviewing the month scorecard.
