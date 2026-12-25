@@ -94,8 +94,11 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.moneytracker.app.data.model.UpcomingBillReminder
 import com.moneytracker.app.domain.FinanceMath
+import com.moneytracker.app.ui.components.AppUpdateBanner
 import com.moneytracker.app.ui.components.GlobalSearchSheet
 import com.moneytracker.app.ui.components.MoneyTrackerLogoMark
+import com.moneytracker.app.updater.AppUpdatePhase
+import com.moneytracker.app.updater.AppUpdateUiState
 import com.moneytracker.app.ui.screens.calendar.CalendarScreen
 import com.moneytracker.app.ui.screens.dashboard.DashboardScreen
 import com.moneytracker.app.ui.screens.debts.DebtsScreen
@@ -164,6 +167,15 @@ fun MoneyTrackerRoot(
 ) {
     val authViewModel: AuthViewModel = viewModel(factory = container.viewModelFactory)
     val authState by authViewModel.uiState.collectAsStateWithLifecycle()
+    val updateState by container.appUpdateManager.uiState.collectAsStateWithLifecycle()
+    val onRetryUpdate: () -> Unit = {
+        val failedPhase = updateState.phase as? AppUpdatePhase.Failed
+        if (failedPhase?.release != null && !failedPhase.isSignatureConflict) {
+            container.appUpdateManager.startDownloadAndInstall()
+        } else {
+            container.appUpdateManager.checkForUpdates(manual = true)
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -171,10 +183,32 @@ fun MoneyTrackerRoot(
             .background(ObsidianColors.ObsidianCanvas)
     ) {
         if (!authState.isAuthenticated) {
-            LoginScreen(viewModel = authViewModel)
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+            ) {
+                AppUpdateBanner(
+                    updateState = updateState,
+                    onDownloadAndInstall = { container.appUpdateManager.startDownloadAndInstall() },
+                    onCancelDownload = { container.appUpdateManager.cancelDownload() },
+                    onOpenUnknownSourcesSettings = { container.appUpdateManager.openUnknownSourcesSettings() },
+                    onInstallReadyUpdate = { container.appUpdateManager.installReadyUpdate() },
+                    onConfirmPendingUserAction = { container.appUpdateManager.confirmPendingUserAction() },
+                    onLaunchFallbackInstaller = { container.appUpdateManager.launchFallbackFileProviderInstaller() },
+                    onRetry = onRetryUpdate,
+                    onDismiss = { container.appUpdateManager.dismissBanner() },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                )
+                Box(modifier = Modifier.weight(1f)) {
+                    LoginScreen(viewModel = authViewModel)
+                }
+            }
         } else {
             AuthenticatedShell(
                 container = container,
+                updateState = updateState,
+                onRetryUpdate = onRetryUpdate,
                 pendingNavRoute = pendingNavRoute,
                 onRouteConsumed = onRouteConsumed,
                 onSignOut = { authViewModel.signOut() }
@@ -187,6 +221,8 @@ fun MoneyTrackerRoot(
 @Composable
 private fun AuthenticatedShell(
     container: AppContainer,
+    updateState: AppUpdateUiState,
+    onRetryUpdate: () -> Unit,
     pendingNavRoute: StateFlow<String?>,
     onRouteConsumed: () -> Unit,
     onSignOut: () -> Unit
@@ -665,6 +701,18 @@ private fun AuthenticatedShell(
                             else Modifier
                         )
                 ) {
+                    AppUpdateBanner(
+                        updateState = updateState,
+                        onDownloadAndInstall = { container.appUpdateManager.startDownloadAndInstall() },
+                        onCancelDownload = { container.appUpdateManager.cancelDownload() },
+                        onOpenUnknownSourcesSettings = { container.appUpdateManager.openUnknownSourcesSettings() },
+                        onInstallReadyUpdate = { container.appUpdateManager.installReadyUpdate() },
+                        onConfirmPendingUserAction = { container.appUpdateManager.confirmPendingUserAction() },
+                        onLaunchFallbackInstaller = { container.appUpdateManager.launchFallbackFileProviderInstaller() },
+                        onRetry = onRetryUpdate,
+                        onDismiss = { container.appUpdateManager.dismissBanner() },
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    )
                     if (dashboardState.pendingOfflineCount > 0) {
                         ShellOfflineQueueBanner(
                             pendingCount = dashboardState.pendingOfflineCount,
@@ -721,6 +769,7 @@ private fun AuthenticatedShell(
                         composable(Routes.SETTINGS) {
                             SettingsScreen(
                                 viewModel = settingsViewModel,
+                                appUpdateManager = container.appUpdateManager,
                                 onSignOut = onSignOut,
                                 onSnackbar = showSimpleSnackbar
                             )

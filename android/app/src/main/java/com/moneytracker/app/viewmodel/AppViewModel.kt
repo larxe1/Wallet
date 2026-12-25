@@ -62,6 +62,7 @@ import com.moneytracker.app.data.repository.MoneyRepository
 import com.moneytracker.app.domain.AiFinanceExport
 import com.moneytracker.app.domain.FinanceMath
 import com.moneytracker.app.domain.SmartCategoryEngine
+import com.moneytracker.app.updater.AppUpdateManager
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -85,6 +86,7 @@ class AppContainer(context: Context) {
     val widgetSnapshotStore: WidgetSnapshotStore = WidgetSnapshotStore(appContext)
     val offlineQueueStore: OfflineQueueStore = OfflineQueueStore(appContext)
     val billReminderStore: BillReminderStore = BillReminderStore(appContext)
+    val appUpdateManager: AppUpdateManager = AppUpdateManager(appContext)
     val supabaseClient: SupabaseClient = SupabaseClient(sessionStore)
     val repository: MoneyRepository = MoneyRepository(
         context = appContext,

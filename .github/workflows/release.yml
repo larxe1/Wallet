@@ -24,8 +24,9 @@ jobs:
             const fs = require("fs");
             const v = JSON.parse(fs.readFileSync("version.json", "utf8"));
             if (!v.version) throw new Error("Missing version in version.json");
+            if (!Number.isInteger(v.build) || v.build <= 0) throw new Error("Missing or invalid integer build in version.json");
             const notes = v.releaseNotes || `Money Tracker v${v.version}`;
-            fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${v.version}\nnotes<<GH_EOF\n${notes}\nGH_EOF\n`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${v.version}\nbuild=${v.build}\nnotes<<GH_EOF\n${notes}\nGH_EOF\n`);
           '
 
       - name: Verify tag matches version.json
@@ -36,6 +37,27 @@ jobs:
             echo "Tag ${GITHUB_REF_NAME} does not match version.json (${EXPECTED})"
             exit 1
           fi
+
+      - name: Verify android/app/build.gradle.kts matches version.json
+        run: |
+          node -e '
+            const fs = require("fs");
+            const v = JSON.parse(fs.readFileSync("version.json", "utf8"));
+            const gradle = fs.readFileSync("android/app/build.gradle.kts", "utf8");
+            const codeMatch = gradle.match(/^\s*versionCode\s*=\s*(?:[^\r\n]*\?:\s*)?(\d+)\s*$/m);
+            const nameMatch = gradle.match(/^\s*versionName\s*=\s*(?:[^\r\n]*\?:\s*)?"([^"]+)"\s*$/m);
+            if (!codeMatch || !nameMatch) {
+              console.error("::error::Could not parse versionCode or versionName from android/app/build.gradle.kts");
+              process.exit(1);
+            }
+            const versionCode = Number(codeMatch[1]);
+            const versionName = nameMatch[1];
+            if (versionName !== v.version || versionCode !== Number(v.build)) {
+              console.error(`::error::android/app/build.gradle.kts (${versionName}, build ${versionCode}) does not match version.json (${v.version}, build ${v.build})`);
+              process.exit(1);
+            }
+            console.log(`Verified lockstep: version=${versionName}, build=${versionCode}`);
+          '
 
       - name: Validate required Supabase secrets
         env:
@@ -115,6 +137,35 @@ jobs:
             exit 1
           fi
 
+      - name: Generate enriched release version.json with APK SHA-256
+        run: |
+          APK_SHA256="$(sha256sum Money-Tracker.apk | awk '{print tolower($1)}')"
+          export APK_SHA256
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const sha256 = (process.env.APK_SHA256 || "").trim().toLowerCase();
+            if (!/^[0-9a-f]{64}$/.test(sha256)) {
+              console.error(`::error::Invalid APK SHA-256 digest: ${sha256}`);
+              process.exit(1);
+            }
+            const base = JSON.parse(fs.readFileSync("version.json", "utf8"));
+            const apkSizeBytes = fs.statSync("Money-Tracker.apk").size;
+            if (!Number.isInteger(apkSizeBytes) || apkSizeBytes <= 0) {
+              console.error(`::error::Invalid APK size: ${apkSizeBytes}`);
+              process.exit(1);
+            }
+            const enriched = {
+              ...base,
+              apkAssetName: "Money-Tracker.apk",
+              apkSizeBytes,
+              sha256
+            };
+            fs.mkdirSync("release-assets", { recursive: true });
+            fs.writeFileSync(path.join("release-assets", "version.json"), `${JSON.stringify(enriched, null, 2)}\n`, "utf8");
+            console.log(`Generated release-assets/version.json (size=${apkSizeBytes}, sha256=${sha256})`);
+          '
+
       - name: Upload APK workflow artifact
         uses: actions/upload-artifact@v4
         with:
@@ -129,5 +180,5 @@ jobs:
           body: ${{ steps.meta.outputs.notes }}
           files: |
             Money-Tracker.apk
-            version.json
+            release-assets/version.json
           make_latest: true

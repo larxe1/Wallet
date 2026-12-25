@@ -62,6 +62,7 @@ import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material.icons.rounded.VerifiedUser
@@ -109,7 +110,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.moneytracker.app.BuildConfig
 import com.moneytracker.app.data.model.AiExportFormat
 import com.moneytracker.app.data.model.BillReminderSettings
 import com.moneytracker.app.data.model.Category
@@ -118,6 +118,7 @@ import com.moneytracker.app.data.model.ExpenseTemplate
 import com.moneytracker.app.data.model.PaymentMethod
 import com.moneytracker.app.domain.FinanceMath
 import com.moneytracker.app.ui.components.AiExportSheet
+import com.moneytracker.app.ui.components.AppUpdateSettingsCard
 import com.moneytracker.app.ui.components.BackupRestoreSheet
 import com.moneytracker.app.ui.components.CATEGORY_ICON_OPTIONS
 import com.moneytracker.app.ui.components.CategoryIcon
@@ -128,6 +129,7 @@ import com.moneytracker.app.ui.components.ObsidianSegmentedPill
 import com.moneytracker.app.ui.components.ObsidianSurfaceCard
 import com.moneytracker.app.ui.theme.MonoStyle
 import com.moneytracker.app.ui.theme.ObsidianColors
+import com.moneytracker.app.updater.AppUpdateManager
 import com.moneytracker.app.viewmodel.SettingsViewModel
 import com.moneytracker.app.widget.WalletGlanceWidgetReceiver
 import com.moneytracker.app.worker.BillReminderWorker
@@ -140,10 +142,12 @@ private val CARD_NETWORKS = listOf("Visa", "Mastercard", "Amex")
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
+    appUpdateManager: AppUpdateManager,
     onSignOut: () -> Unit,
     onSnackbar: (String) -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val updateState by appUpdateManager.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     var pmType by remember { mutableStateOf("credit") }
@@ -1501,17 +1505,32 @@ fun SettingsScreen(
         }
         }
 
-        // App Version Footer
-        item(key = "app_version_footer") {
-            Text(
-                text = "Money Tracker v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
-                style = MaterialTheme.typography.labelSmall,
-                color = ObsidianColors.TextMuted,
-                textAlign = TextAlign.Center,
+        // App Updates (visible across all Settings tabs)
+        item(key = "app_updates_section") {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 6.dp, bottom = 18.dp)
-            )
+                    .padding(top = 6.dp, bottom = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                SectionHeader(
+                    icon = Icons.Rounded.SystemUpdate,
+                    tint = ObsidianColors.EmeraldPrimary,
+                    title = "App Updates",
+                    count = null
+                )
+                AppUpdateSettingsCard(
+                    updateState = updateState,
+                    onCheckForUpdates = { appUpdateManager.checkForUpdates(manual = true) },
+                    onDownloadAndInstall = { appUpdateManager.startDownloadAndInstall() },
+                    onCancelDownload = { appUpdateManager.cancelDownload() },
+                    onOpenUnknownSourcesSettings = { appUpdateManager.openUnknownSourcesSettings() },
+                    onInstallReadyUpdate = { appUpdateManager.installReadyUpdate() },
+                    onConfirmPendingUserAction = { appUpdateManager.confirmPendingUserAction() },
+                    onLaunchFallbackInstaller = { appUpdateManager.launchFallbackFileProviderInstaller() },
+                    onOpenReleasePage = { appUpdateManager.openReleasePageInBrowser() }
+                )
+            }
         }
     }
     }

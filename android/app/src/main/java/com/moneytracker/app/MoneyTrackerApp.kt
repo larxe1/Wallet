@@ -14,6 +14,7 @@ class MoneyTrackerApp : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        container.appUpdateManager.initialize(this)
         BillReminderWorker.createNotificationChannel(this)
         WidgetSyncWorker.schedulePeriodicSync(this)
         BillReminderWorker.scheduleOrCancel(this, container.billReminderStore.getSettings())

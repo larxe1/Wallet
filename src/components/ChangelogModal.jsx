@@ -5,6 +5,14 @@ import './ChangelogModal.css';
 
 const CHANGELOG = [
   {
+    version: 'v2.0.2',
+    date: '2026-12-25',
+    changes: [
+      'Added a direct in-app Android APK self-updater with automatic update detection from GitHub Releases CDN, streaming download with SHA-256 and signing-key verification, automatic resume after granting install permission, and Android 14/15 PackageInstaller support without Obtainium',
+      'Enforced CI version lockstep between version.json and android/app/build.gradle.kts and added APK byte size and SHA-256 metadata to published release version.json',
+    ],
+  },
+  {
     version: 'v2.0.1',
     date: '2026-12-25',
     changes: [

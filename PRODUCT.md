@@ -27,7 +27,7 @@ A visible-only web personal ledger engineered around single-wallet accounting, z
 
 ## Capabilities and Constraints
 
-- **Brand & Release**: `Money Tracker` (`v2.0.1`, build `17`), preserving release history from `v1.0.0` (formerly WalletWatch).
+- **Brand & Release**: `Money Tracker` (`v2.0.2`, build `18`), preserving release history from `v1.0.0` (formerly WalletWatch), with direct in-app Android self-updating from GitHub Releases.
 - **Dashboard, Cash on Hand & Money Left Waterfall**:
   - `BalanceCard` displays cumulative **Cash on Hand** (`allTotalIncome - allTotalExpenses`) alongside the net **Free Cash** position, while period KPI cards show selected **Monthly Income** (`periodIncome`) and **Monthly Spent** (`periodExpenses`) with compact numbers-only month comparison pills, plus a **Spending Trend** chart (`Trend | Categories | Averages`) fetched via parallel queries in `useDashboard`.
   - `BudgetPlanPanel` wires `useBudgetPlan` and `budgetMath.js` to calculate the zero-based **Monthly Money Left** waterfall (`Monthly Income` -> `- Essential Commitments` -> `- Sinking Funds` -> `= Money Left to Allocate` -> `- Emergency Fund` (`%` or `₱`) -> `= Wants Allowance` -> `- Non-Essential Recurring & Wants Spent` -> `= Wants Left`) with **Left This Month**, **Safe / Day**, and **Safe / Week** pacing, configurable prior-month leftover **Wants auto-sweep** (`50/50 Wants & Emergency`, `100% Emergency Fund`, `100% Next Month Wants`, or `Manual Only`, with swept Emergency amounts tracked separately on top of the flat or percentage monthly reserve), plus a guided **Month-End Closeout Wizard** for settling variable bills, locking Projected EF, sweeping unspent leftovers, and reviewing the month scorecard.
@@ -45,6 +45,7 @@ A visible-only web personal ledger engineered around single-wallet accounting, z
   - Settings is organized into **3 tabs** for cleaner navigation across account/app preferences, categories & payment methods, and data safety.
   - Categories support renaming/icon editing, optional **monthly caps**, server-backed merging (`merge_categories`), and usage count warnings before deletion; payment methods show usage counts before deletion and inline billing cycle configuration for credit cards.
   - **Data Safety & Backups** exports all transactions to formula-safe CSV, downloads schema-versioned full JSON backups, validates and **restores JSON backups**, and supports **bank/card CSV statement import**.
+  - **Android App Updates**: Direct in-app APK self-updating checks GitHub Releases CDN metadata (`version.json` with SHA-256 and byte-size enrichment), verifies signing keys, and installs via Android PackageInstaller without requiring Obtainium.
 - **Variable Bills & Sinking Funds**:
   - Variable/capped expense rules reserve their monthly cap while unsettled, deduct overages from Wants immediately, and split settled leftovers by `spillover_wants_pct` (50% Wants / 50% Emergency default) when marked settled.
   - Sinking funds track goal targets, saved amounts, target dates, cadence (`one_time`, `semi_annual`, `annual`), optional monthly overrides, and quick top-ups.

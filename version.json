@@ -1,6 +1,6 @@
 {
-  "version": "2.0.1",
-  "build": 17,
-  "releasedAt": "2026-12-25T10:30:00Z",
-  "releaseNotes": "Patch release on top of v2.0.0 fixing the Android clean release build by splitting DashboardViewModel.refresh() into smaller helper functions to eliminate a Kotlin coroutine compiler out-of-memory error in CI, alongside updated Gradle/Kotlin daemon memory settings."
+  "version": "2.0.2",
+  "build": 18,
+  "releasedAt": "2026-12-25T12:30:00Z",
+  "releaseNotes": "Added a direct in-app Android APK self-updater with automatic update detection from the GitHub Releases CDN, streaming download with SHA-256 and signing-key verification, automatic resume after granting install permission, and Android 14/15 PackageInstaller support without requiring Obtainium. Also enforced CI version lockstep between version.json and android/app/build.gradle.kts and published APK size and SHA-256 metadata in release version.json."
 }
