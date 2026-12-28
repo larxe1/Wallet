@@ -325,7 +325,7 @@ fun RecurringScreen(
                     subtitle = if (hasFilter) {
                         "Try adjusting your search or filter chips."
                     } else {
-                        "Set up monthly or interval rules for salaries, rent, and subscriptions."
+                        "Add salaries, rent, and subscriptions."
                     },
                     actionLabel = if (hasFilter) "Reset Filters" else "Add Rule",
                     onAction = {

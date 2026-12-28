@@ -182,7 +182,7 @@ fun SettingsScreen(
         if (granted) {
             viewModel.updateBillReminderSettings(state.billReminderSettings.copy(enabled = true))
         } else {
-            onSnackbar("Notification permission denied — bill reminders remain paused")
+            onSnackbar("Notifications denied · reminders paused")
         }
     }
 
@@ -350,10 +350,10 @@ fun SettingsScreen(
                         if (manager.isRequestPinAppWidgetSupported) {
                             val accepted = manager.requestPinAppWidget(provider, null, null)
                             if (!accepted) {
-                                onSnackbar("Launcher declined the widget request. Add it from your home screen.")
+                                onSnackbar("Add it from your home screen.")
                             }
                         } else {
-                            onSnackbar("Launcher does not support 1-tap pinning. Add it from your widget picker.")
+                            onSnackbar("Add it from your widget picker.")
                         }
                     },
                     modifier = Modifier.fillMaxWidth()
@@ -387,7 +387,7 @@ fun SettingsScreen(
                         val periodCaption = state.aiExportPeriodLabel.takeIf { it.isNotBlank() }
                             ?: "Current period snapshot"
                         Text(
-                            text = "Complete Dashboard, recurring, statements, installments & ledger ($periodCaption)",
+                            text = "Full report · $periodCaption",
                             style = MaterialTheme.typography.bodySmall,
                             color = ObsidianColors.TextSecondary,
                             maxLines = 2,
@@ -558,7 +558,7 @@ fun SettingsScreen(
                             color = ObsidianColors.TextPrimary
                         )
                         Text(
-                            text = "Daily local notification for due recurring bills and credit card statements",
+                            text = "Daily alert for due bills and card statements",
                             style = MaterialTheme.typography.bodySmall,
                             color = ObsidianColors.TextSecondary
                         )
@@ -629,7 +629,7 @@ fun SettingsScreen(
                             color = ObsidianColors.TextPrimary
                         )
                         Text(
-                            text = "Remind near month-end if flexible bills have not been logged yet",
+                            text = "Month-end nudge for unlogged flexible bills",
                             style = MaterialTheme.typography.labelSmall,
                             color = ObsidianColors.TextMuted
                         )
@@ -751,7 +751,7 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(12.dp))
                 if (state.templates.isEmpty()) {
                     Text(
-                        text = "No templates yet. Create one for 1-tap logging on the Expenses tab.",
+                        text = "No templates yet.",
                         style = MaterialTheme.typography.bodySmall,
                         color = ObsidianColors.TextMuted
                     )
@@ -1041,7 +1041,7 @@ fun SettingsScreen(
                             color = ObsidianColors.TextPrimary
                         )
                         Text(
-                            text = "Prioritize frequent categories and auto-suggest matches as you type",
+                            text = "Suggests categories as you type",
                             style = MaterialTheme.typography.bodySmall,
                             color = ObsidianColors.TextSecondary
                         )
@@ -1158,7 +1158,7 @@ fun SettingsScreen(
         item {
             ObsidianSurfaceCard(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    text = "Export sanitized CSV spreadsheets or a full schema-versioned JSON backup of all wallets, transactions, recurring rules, and settings.",
+                    text = "CSV spreadsheets or a full JSON backup.",
                     style = MaterialTheme.typography.bodySmall,
                     color = ObsidianColors.TextSecondary
                 )

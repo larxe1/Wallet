@@ -237,7 +237,7 @@ fun MonthCloseoutSheet(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Confirm all variable bills are settled so unused caps release cleanly into leftovers.",
+                            text = "Settle variable bills to release unused caps.",
                             style = MaterialTheme.typography.bodySmall,
                             color = ObsidianColors.TextSecondary
                         )
@@ -334,7 +334,7 @@ fun MonthCloseoutSheet(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Move this month's planned Emergency Fund allocation into your settled EF balance.",
+                            text = "Move this month's planned EF into your settled balance.",
                             style = MaterialTheme.typography.bodySmall,
                             color = ObsidianColors.TextSecondary
                         )
@@ -415,7 +415,7 @@ fun MonthCloseoutSheet(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Optionally transfer positive Grocery, Utilities, or Wants balances into Emergency Fund or a Sinking Fund.",
+                            text = "Move leftover Grocery, Utilities, or Wants into a fund.",
                             style = MaterialTheme.typography.bodySmall,
                             color = ObsidianColors.TextSecondary
                         )
@@ -427,7 +427,7 @@ fun MonthCloseoutSheet(
                             }
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "Any unspent Wants not manually swept here will auto-sweep next month under your \"$activeSweepLabel\" setting. Manual sweeps here won't be double-counted.",
+                                text = "Unswept Wants auto-sweep next month · $activeSweepLabel",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = ObsidianColors.TextMuted
                             )
@@ -478,7 +478,7 @@ fun MonthCloseoutSheet(
                             Spacer(modifier = Modifier.height(10.dp))
                             if (activeFunds.isEmpty()) {
                                 Text(
-                                    text = "No active sinking funds available. Add one on Dashboard or sweep to Emergency Fund.",
+                                    text = "No active sinking funds.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = ObsidianColors.Warning
                                 )

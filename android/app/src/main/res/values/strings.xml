@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Money Tracker</string>
-    <string name="widget_name">Wallet Balance &amp; Quick Log</string>
-    <string name="widget_description">Glanceable PHP spending summary with wants allowance, upcoming bill, and one-tap quick logger.</string>
+    <string name="widget_name">Quick Log</string>
+    <string name="widget_description">Recent expense and one-tap Expense, Income, and Debt logging.</string>
     <string name="shortcut_expense_short">Log Expense</string>
     <string name="shortcut_expense_long">Quick Log Expense</string>
     <string name="shortcut_income_short">Log Income</string>

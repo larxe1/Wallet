@@ -193,7 +193,7 @@ fun InstallmentsSheet(
                     icon = Icons.Rounded.Layers,
                     title = "No installment plans",
                     subtitle = if (activeTab == InstallmentsTab.ACTIVE) {
-                        "Toggle \"Installment plan\" when adding an expense to track multi-month payments here."
+                        "Turn on \"Installment plan\" when adding an expense."
                     } else {
                         "No installment plans in this view yet."
                     }

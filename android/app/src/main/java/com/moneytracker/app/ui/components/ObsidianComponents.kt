@@ -869,7 +869,7 @@ fun AiExportSheet(
                 color = ObsidianColors.TextPrimary
             )
             Text(
-                text = "Complete Dashboard, recurring, statements, installments & ledger report for any AI (ChatGPT, Claude, Gemini).",
+                text = "Full report for ChatGPT, Claude, or Gemini",
                 style = MaterialTheme.typography.bodySmall,
                 color = ObsidianColors.TextSecondary
             )

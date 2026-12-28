@@ -693,7 +693,7 @@ fun ExpenseFormSheet(
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = "This date is before Dec 2026. It will still be saved, but monthly views start at Dec 2026.",
+                            text = "Before Dec 2026 · hidden from monthly views",
                             style = MaterialTheme.typography.bodySmall,
                             color = ObsidianColors.Warning
                         )
@@ -1010,7 +1010,7 @@ fun ExpenseFormSheet(
                     }
                     if (availableSinkingFunds.isEmpty() && !useSinkingFund) {
                         Text(
-                            text = "Add an active sinking fund in Budget to tag expenses against it.",
+                            text = "Add a sinking fund in Budget first.",
                             style = MaterialTheme.typography.labelSmall,
                             color = ObsidianColors.TextMuted,
                             modifier = Modifier.padding(bottom = 4.dp)
@@ -1077,10 +1077,10 @@ fun ExpenseFormSheet(
             ) {
                 when {
                     useEmergencyFund ->
-                        "Deducts from your Emergency Fund (won't affect Wants or Grocery)" to ObsidianColors.SkyBlue
+                        "From Emergency Fund" to ObsidianColors.SkyBlue
                     useSinkingFund -> {
                         val fundName = selectedSinkingFund?.name ?: "Sinking Fund"
-                        "Deducts from Sinking Fund: $fundName (won't affect Wants or Grocery)" to ObsidianColors.ElectricViolet
+                        "From $fundName" to ObsidianColors.ElectricViolet
                     }
                     selectedVariableBill != null -> {
                         val billName = selectedVariableBill.description?.takeIf { it.isNotBlank() }

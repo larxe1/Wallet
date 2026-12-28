@@ -750,7 +750,7 @@ fun BackupRestoreSheet(
                     }
                 } else {
                     Text(
-                        text = "Inserts missing records and skips existing IDs without deleting current data.",
+                        text = "Adds missing records. Nothing is deleted.",
                         style = MaterialTheme.typography.bodySmall,
                         color = ObsidianColors.TextSecondary
                     )

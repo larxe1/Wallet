@@ -61,7 +61,6 @@ import kotlin.math.roundToInt
 @Composable
 fun TrendBarChart(
     trendData: List<TrendPoint>,
-    isPrivacyMode: Boolean,
     modifier: Modifier = Modifier
 ) {
     if (trendData.isEmpty()) {
@@ -106,7 +105,6 @@ fun TrendBarChart(
             Text(
                 text = FinanceMath.formatPhpCurrency(
                     amount = selectedPoint.total,
-                    masked = isPrivacyMode
                 ),
                 style = MonoStyle.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold),
                 color = ObsidianColors.TextPrimary,
@@ -225,7 +223,6 @@ fun TrendBarChart(
 @Composable
 fun CategoryDonutChart(
     categories: List<CategorySpend>,
-    isPrivacyMode: Boolean,
     modifier: Modifier = Modifier
 ) {
     if (categories.isEmpty()) {
@@ -304,7 +301,6 @@ fun CategoryDonutChart(
                     text = FinanceMath.formatPhpCurrency(
                         amount = highlighted.totalAmount,
                         compact = true,
-                        masked = isPrivacyMode
                     ),
                     style = MonoStyle.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold),
                     color = ObsidianColors.TextPrimary,
@@ -384,7 +380,6 @@ fun CategoryDonutChart(
                         text = FinanceMath.formatPhpCurrency(
                             amount = cat.totalAmount,
                             compact = true,
-                            masked = isPrivacyMode
                         ),
                         style = MonoStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
                         color = ObsidianColors.TextPrimary,
@@ -402,7 +397,6 @@ fun CategoryDonutChart(
 @Composable
 fun CategoryAveragesList(
     averages: List<CategoryAverage>,
-    isPrivacyMode: Boolean,
     modifier: Modifier = Modifier
 ) {
     if (averages.isEmpty()) {
@@ -436,7 +430,7 @@ fun CategoryAveragesList(
                     )
                     Spacer(modifier = Modifier.width(12.dp))
                     Text(
-                        text = "${FinanceMath.formatPhpCurrency(avg.amount, masked = isPrivacyMode)}/mo",
+                        text = "${FinanceMath.formatPhpCurrency(avg.amount)}/mo",
                         style = MonoStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
                         color = ObsidianColors.TextSecondary,
                         maxLines = 1

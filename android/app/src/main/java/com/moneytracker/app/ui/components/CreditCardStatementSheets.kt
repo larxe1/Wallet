@@ -221,19 +221,19 @@ fun CreditCardStatementsSheet(
                 EmptyStateCard(
                     icon = Icons.Rounded.CreditCard,
                     title = "No credit cards configured",
-                    subtitle = "Add a credit card in Settings to track statement cut-off and due dates."
+                    subtitle = "Add a credit card in Settings."
                 )
             } else if (selectedCard.statementCutoffDay == null) {
                 EmptyStateCard(
                     icon = Icons.Rounded.CalendarToday,
                     title = "${selectedCard.label} cycle not set",
-                    subtitle = "Set a statement cut-off day in Settings → Payment Methods to compute billing windows and due dates."
+                    subtitle = "Set a cut-off day in Settings → Payment Methods."
                 )
             } else if (statements.isEmpty()) {
                 EmptyStateCard(
                     icon = Icons.Rounded.CreditCard,
                     title = "No statement cycles available",
-                    subtitle = "Statement history will appear once billing cycle dates are computed."
+                    subtitle = "No statements yet."
                 )
             } else {
                 LazyColumn(

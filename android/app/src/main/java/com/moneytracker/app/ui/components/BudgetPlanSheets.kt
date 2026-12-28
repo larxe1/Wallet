@@ -403,7 +403,7 @@ fun EmergencyFundSheet(
                     )
                 )
                 Text(
-                    text = "Set above ₱0 to track unlinked Bills/Utilities outside Wants (0 keeps them in Wants).",
+                    text = "₱0 keeps bills inside Wants",
                     style = MaterialTheme.typography.labelSmall,
                     color = ObsidianColors.TextMuted
                 )
@@ -620,7 +620,7 @@ fun EmergencyFundSheet(
                     }
                 }
                 Text(
-                    text = "Controls what happens to last month's unspent Wants next month. Any swept Emergency Fund portion is tracked separately on top of your flat or percent monthly EF reserve.",
+                    text = "Where last month's unspent Wants goes",
                     style = MaterialTheme.typography.labelSmall,
                     color = ObsidianColors.TextMuted
                 )
@@ -1405,7 +1405,7 @@ fun FlexibleRecurringLogSheet(
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = "Date is before Dec 2026 and will be hidden from monthly views.",
+                            text = "Before Dec 2026 · hidden from monthly views",
                             style = MaterialTheme.typography.bodySmall,
                             color = ObsidianColors.Warning
                         )
@@ -2050,7 +2050,7 @@ fun BudgetForecastSheet(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Clean forward projection from recurring plan & sinking funds",
+                            text = "From recurring plan and sinking funds",
                             style = MaterialTheme.typography.bodySmall,
                             color = ObsidianColors.TextSecondary,
                             maxLines = 2,
@@ -2106,7 +2106,7 @@ fun BudgetForecastSheet(
                         modifier = Modifier.size(15.dp)
                     )
                     Text(
-                        text = "Baseline template · Excludes overages, prior-month sweeps, windfalls & one-off spending",
+                        text = "Excludes overages, sweeps, windfalls, one-offs",
                         style = MaterialTheme.typography.labelSmall,
                         color = ObsidianColors.TextSecondary
                     )

@@ -470,7 +470,7 @@ fun GlobalSearchSheet(
                 EmptyStateCard(
                     icon = Icons.Rounded.Search,
                     title = "No matching transactions",
-                    subtitle = "Try clearing filters or searching by a different keyword."
+                    subtitle = "Clear filters or try another keyword."
                 )
             } else {
                 LazyColumn(

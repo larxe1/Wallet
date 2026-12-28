@@ -171,6 +171,8 @@ fun DashboardScreen(
         mutableStateOf(dashPrefs.getBoolean("card_expanded_free_cash", true))
     }
 
+    val sections = remember(dashPrefs) { DashboardSectionState(dashPrefs) }
+
     fun toggleCardPref(key: String, current: Boolean, setter: (Boolean) -> Unit) {
         val next = !current
         setter(next)
@@ -269,7 +271,7 @@ fun DashboardScreen(
                 }
             }
 
-            // Period & Filter Controls
+            // Month selector
             item(key = "controls") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
@@ -315,635 +317,16 @@ fun DashboardScreen(
                             }
                         }
                     }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        ObsidianSegmentedPill(
-                            options = listOf(
-                                DashboardTimeframe.MONTHLY to "Monthly",
-                                DashboardTimeframe.ANNUAL to "Annual"
-                            ),
-                            selected = state.timeframe,
-                            onSelect = { viewModel.setTimeframe(it) },
-                            modifier = Modifier.weight(1f),
-                            containerColor = ObsidianColors.JadeElevated
-                        )
-
-                        CategoryExclusionTrigger(
-                            excludedCount = state.excludedCategoryIds.size,
-                            onClick = { showCategoryFilterSheet = true }
-                        )
-                    }
                 }
             }
 
-            // Cash on Hand Card (This Month / All Time balance + recurring + quick-log actions)
+            // Balance, wants pacing, and quick-log actions
             item(key = "balance_card") {
-                CashOnHandCard(
+                DashboardHero(
                     cashOnHand = state.cashOnHand,
-                    isPrivacyMode = false,
+                    plan = if (isAnnual) null else budgetPlan,
                     onQuickAdd = { type -> quickAddType = type }
                 )
-            }
-
-            // Selected-period Income & Spent KPI Tiles (no duplicated cumulative figures)
-            item(key = "kpi_row") {
-                val incomeSubtitle = if (!isAnnual && scheduledPeriodIncome > 0.0) {
-                    "${FinanceMath.formatPhpCurrency(postedPeriodIncome, compact = true)} posted · ${FinanceMath.formatPhpCurrency(scheduledPeriodIncome, compact = true)} sched."
-                } else {
-                    null
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    KpiStatTile(
-                        label = if (isAnnual) "Annual Income" else "Monthly Income",
-                        value = FinanceMath.formatPhpCurrency(
-                            amount = displayedPeriodIncome,
-                            compact = displayedPeriodIncome >= 1_000_000.0
-                        ),
-                        valueColor = ObsidianColors.EmeraldPrimary,
-                        badge = incomeBadge,
-                        icon = Icons.Rounded.ArrowDownward,
-                        iconTint = ObsidianColors.EmeraldPrimary,
-                        subtitle = incomeSubtitle,
-                        modifier = Modifier.weight(1f)
-                    )
-                    KpiStatTile(
-                        label = if (isAnnual) "Annual Spent" else "Monthly Spent",
-                        value = FinanceMath.formatPhpCurrency(
-                            amount = periodExpenses,
-                            compact = periodExpenses >= 1_000_000.0
-                        ),
-                        valueColor = ObsidianColors.Danger,
-                        badge = expenseBadge,
-                        icon = Icons.Rounded.ArrowUpward,
-                        iconTint = ObsidianColors.Danger,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-
-            // Month Comparison Pills (strictly numbers + few words, zero sentences)
-            if (!isAnnual && state.monthComparison.hasPreviousData && state.monthComparison.pills.isNotEmpty()) {
-                item(key = "month_comparison") {
-                    MonthComparisonPillsRow(comparison = state.monthComparison)
-                }
-            }
-
-            // Free Cash Net Position Card (collapsible)
-            val netCash = state.netCashPosition
-            if (netCash != null) {
-                item(key = "free_cash") {
-                    FreeCashPositionCard(
-                        position = netCash,
-                        isExpanded = freeCashExpanded,
-                        onToggleExpand = {
-                            toggleCardPref("free_cash", freeCashExpanded) { freeCashExpanded = it }
-                        }
-                    )
-                }
-            }
-
-            // Category Caps Card (collapsible)
-            if (state.categoryCapStatuses.isNotEmpty()) {
-                item(key = "category_caps") {
-                    CategoryCapsCard(
-                        statuses = state.categoryCapStatuses,
-                        isExpanded = categoryCapsExpanded,
-                        onToggleExpand = {
-                            toggleCardPref("category_caps", categoryCapsExpanded) { categoryCapsExpanded = it }
-                        }
-                    )
-                }
-            }
-
-            // Wants Budget Hero Card (Left This Month, Safe / Day, Safe / Week)
-            if (budgetPlan != null) {
-                item(key = "wants_hero") {
-                    WantsBudgetHeroCard(
-                        plan = budgetPlan,
-                        isPrivacyMode = false
-                    )
-                }
-
-                // Monthly Money Left Breakdown Waterfall
-                item(key = "money_left_card") {
-                    MoneyLeftBreakdownCard(
-                        plan = budgetPlan,
-                        isPrivacyMode = false,
-                        onConfigureEmergency = { showEmergencySheet = true },
-                        onOpenTransfer = { showTransferSheet = true },
-                        onOpenForecast = { showForecastSheet = true },
-                        onOpenCloseout = if (state.monthCloseoutSummary != null) {
-                            { showCloseoutSheet = true }
-                        } else {
-                            null
-                        },
-                        onLockMonthlyEf = {
-                            viewModel.lockMonthlyEfIntoSettled(budgetPlan.monthEmergencyPlanRemaining)
-                        }
-                    )
-                }
-
-                // Separate Extra & Windfall Income Card (tracked outside base monthly waterfall)
-                if (budgetPlan.extraAllocationsTotal > 0.0 || budgetPlan.otherCashTotal > 0.0) {
-                    item(key = "extra_windfall_card") {
-                        ExtraWindfallIncomeCard(
-                            plan = budgetPlan,
-                            isPrivacyMode = false,
-                            onAssignIncome = { itemId ->
-                                val target = state.monthIncome.find { it.id == itemId }
-                                    ?: state.allIncome.find { it.id == itemId }
-                                if (target != null) {
-                                    editingIncome = target
-                                }
-                            }
-                        )
-                    }
-                }
-
-                // Variable Bills Tracker (when variable bills exist)
-                if (budgetPlan.variableBills.isNotEmpty()) {
-                    item(key = "variable_bills") {
-                        VariableBillsCard(
-                            bills = budgetPlan.variableBills,
-                            isPrivacyMode = false,
-                            isExpanded = variableBillsExpanded,
-                            onToggleExpand = {
-                                toggleCardPref("variable_bills", variableBillsExpanded) { variableBillsExpanded = it }
-                            },
-                            onToggleSettled = { ruleId, nextSettled ->
-                                viewModel.toggleVariableBillSettled(ruleId, nextSettled)
-                            }
-                        )
-                    }
-                }
-
-                // Sinking Funds
-                item(key = "sinking_funds") {
-                    SinkingFundsCard(
-                        contributions = budgetPlan.sinkingFundContributions,
-                        allFunds = state.sinkingFunds,
-                        totalMonthly = budgetPlan.sinkingFundMonthly,
-                        monthSinkingSpent = budgetPlan.monthSinkingFundSpent,
-                        isPrivacyMode = false,
-                        isExpanded = sinkingFundsExpanded,
-                        onToggleExpand = {
-                            toggleCardPref("sinking_funds", sinkingFundsExpanded) { sinkingFundsExpanded = it }
-                        },
-                        onAddFund = {
-                            editingSinkingFund = null
-                            showSinkingForm = true
-                        },
-                        onEditFund = { fund ->
-                            editingSinkingFund = fund
-                            showSinkingForm = true
-                        },
-                        onTopUpFund = { fund -> topUpFund = fund },
-                        onToggleActive = { fund, nextActive ->
-                            viewModel.updateSinkingFundActive(fund, nextActive)
-                        }
-                    )
-                }
-
-                // Flexible Monthly ("Due This Month")
-                if (budgetPlan.flexiblePendingItems.isNotEmpty()) {
-                    item(key = "flexible_monthly") {
-                        FlexibleMonthlyCard(
-                            items = budgetPlan.flexiblePendingItems,
-                            isPrivacyMode = false,
-                            isExpanded = dueThisMonthExpanded,
-                            onToggleExpand = {
-                                toggleCardPref("flexible_monthly", dueThisMonthExpanded) { dueThisMonthExpanded = it }
-                            },
-                            onLogItem = { item -> loggingFlexibleItem = item }
-                        )
-                    }
-                }
-            }
-
-            // Credit Card Billing Cycles Summary Card
-            val creditCards = state.paymentMethods.filter { it.type.equals("credit", ignoreCase = true) }
-            if (creditCards.isNotEmpty()) {
-                item(key = "credit_card_cycles") {
-                    CreditCardBillingCyclesCard(
-                        statements = state.currentCardStatements,
-                        isPrivacyMode = false,
-                        onOpenStatements = { cardId ->
-                            selectedStatementCardId = cardId ?: creditCards.firstOrNull()?.id
-                            showStatementsSheet = true
-                        }
-                    )
-                }
-            }
-
-            // Primary Analytics Chart Card (Spending Trend / Categories / Averages)
-            item(key = "chart_card") {
-                ObsidianSurfaceCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    cornerRadius = 22.dp,
-                    contentPadding = PaddingValues(16.dp)
-                ) {
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = when (state.activeChartTab) {
-                                DashboardChartTab.TREND -> "Spending Trend"
-                                DashboardChartTab.CATEGORIES -> "Categories"
-                                DashboardChartTab.AVERAGES -> "Monthly Averages"
-                            },
-                            style = MaterialTheme.typography.titleLarge,
-                            color = ObsidianColors.TextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.align(Alignment.CenterVertically)
-                        )
-                        if (state.activeChartTab == DashboardChartTab.CATEGORIES) {
-                            Row(
-                                modifier = Modifier.align(Alignment.CenterVertically),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                val hiddenCount = state.excludedCategoryIds.size
-                                Surface(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .clickable(role = Role.Button) { showCategoryFilterSheet = true },
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = if (hiddenCount > 0) {
-                                        ObsidianColors.ElectricViolet.copy(alpha = 0.16f)
-                                    } else {
-                                        ObsidianColors.JadeElevated
-                                    },
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (hiddenCount > 0) {
-                                            ObsidianColors.ElectricViolet.copy(alpha = 0.5f)
-                                        } else {
-                                            ObsidianColors.HairlineHover
-                                        }
-                                    )
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.FilterList,
-                                            contentDescription = "Filter categories",
-                                            tint = if (hiddenCount > 0) ObsidianColors.ElectricViolet else ObsidianColors.TextSecondary,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                        Text(
-                                            text = if (hiddenCount > 0) "$hiddenCount hidden" else "Filter",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                            color = if (hiddenCount > 0) ObsidianColors.ElectricViolet else ObsidianColors.TextSecondary,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-                                if (hiddenCount > 0) {
-                                    Surface(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .clickable(role = Role.Button) { viewModel.clearExcludedCategories() },
-                                        shape = RoundedCornerShape(999.dp),
-                                        color = ObsidianColors.JadeElevated,
-                                        border = BorderStroke(1.dp, ObsidianColors.HairlineHover)
-                                    ) {
-                                        Text(
-                                            text = "Reset",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                            color = ObsidianColors.EmeraldPrimary,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    ObsidianSegmentedPill(
-                        options = listOf(
-                            DashboardChartTab.TREND to "Trend",
-                            DashboardChartTab.CATEGORIES to "Categories",
-                            DashboardChartTab.AVERAGES to "Averages"
-                        ),
-                        selected = state.activeChartTab,
-                        onSelect = { viewModel.setActiveChartTab(it) },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    when (state.activeChartTab) {
-                        DashboardChartTab.TREND -> TrendBarChart(
-                            trendData = summary?.trendData.orEmpty(),
-                            isPrivacyMode = false
-                        )
-                        DashboardChartTab.CATEGORIES -> CategoryDonutChart(
-                            categories = summary?.filteredCategorySpends.orEmpty(),
-                            isPrivacyMode = false
-                        )
-                        DashboardChartTab.AVERAGES -> CategoryAveragesList(
-                            averages = summary?.averages.orEmpty(),
-                            isPrivacyMode = false
-                        )
-                    }
-                }
-            }
-
-            // 2-Column Mini Insight Cards: Recurring Commitments + Spending Pace
-            item(key = "insights_row") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    val rec = state.recurringSummary
-                    ObsidianSurfaceCard(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable(role = Role.Button, onClick = onNavigateToRecurring),
-                        cornerRadius = 16.dp,
-                        contentPadding = PaddingValues(14.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Repeat,
-                                contentDescription = null,
-                                tint = ObsidianColors.ElectricViolet,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = if ((rec?.monthlyIncome ?: 0.0) > 0.0) {
-                                    "In ${FinanceMath.formatPhpCurrency(rec?.monthlyIncome ?: 0.0, compact = true)}"
-                                } else {
-                                    "Ess + Wants"
-                                },
-                                style = MonoStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
-                                color = ObsidianColors.ElectricViolet,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        Text(
-                            text = "Recurring",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = ObsidianColors.TextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = FinanceMath.formatPhpCurrency(
-                                amount = rec?.monthlyExpenses ?: 0.0,
-                                compact = true
-                            ),
-                            style = MonoStyle.copy(fontSize = 17.sp, fontWeight = FontWeight.Bold),
-                            color = ObsidianColors.TextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        val nextLabel = rec?.nextItem?.description?.takeIf { it.isNotBlank() }
-                            ?: rec?.nextItem?.categories?.name
-                            ?: "No upcoming"
-                        val nextDate = FinanceMath.formatDateDisplay(rec?.nextDueDate, "MMM dd")
-                        Text(
-                            text = if (nextDate.isNotBlank()) "$nextDate · $nextLabel" else nextLabel,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = ObsidianColors.TextSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    // Spending Pace Mini Card
-                    val pace = state.paceSummary
-                    val deltaColor = when (pace?.deltaTone) {
-                        PaceDeltaTone.UP -> ObsidianColors.Danger
-                        PaceDeltaTone.DOWN -> ObsidianColors.EmeraldPrimary
-                        else -> ObsidianColors.TextSecondary
-                    }
-                    ObsidianSurfaceCard(
-                        modifier = Modifier.weight(1f),
-                        cornerRadius = 16.dp,
-                        contentPadding = PaddingValues(14.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.TrendingUp,
-                                contentDescription = null,
-                                tint = ObsidianColors.EmeraldPrimary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(deltaColor.copy(alpha = 0.14f))
-                                    .padding(horizontal = 7.dp, vertical = 3.dp)
-                            ) {
-                                Text(
-                                    text = pace?.deltaText ?: "Steady",
-                                    style = MonoStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
-                                    color = deltaColor,
-                                    maxLines = 1
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        Text(
-                            text = "Spending Pace",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = ObsidianColors.TextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = FinanceMath.formatPhpCurrency(
-                                amount = pace?.latest ?: 0.0,
-                                compact = true
-                            ),
-                            style = MonoStyle.copy(fontSize = 17.sp, fontWeight = FontWeight.Bold),
-                            color = ObsidianColors.TextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        SpendingPaceSparkline(
-                            trendData = summary?.trendData.orEmpty(),
-                            modifier = Modifier.height(40.dp)
-                        )
-                    }
-                }
-            }
-
-            // Debts Shortcut Card (Two-Way: Owed to Me & I Owe)
-            item(key = "debts_shortcut") {
-                ObsidianSurfaceCard(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(role = Role.Button, onClick = onNavigateToDebts),
-                    cornerRadius = 16.dp,
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(
-                                            if (state.overdueDebtCount > 0) {
-                                                ObsidianColors.Danger.copy(alpha = 0.16f)
-                                            } else {
-                                                ObsidianColors.Warning.copy(alpha = 0.16f)
-                                            }
-                                        ),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Handshake,
-                                        contentDescription = null,
-                                        tint = if (state.overdueDebtCount > 0) ObsidianColors.Danger else ObsidianColors.Warning,
-                                        modifier = Modifier.size(19.dp)
-                                    )
-                                }
-                                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                    Text(
-                                        text = "Debts & IOUs",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = ObsidianColors.TextPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = when {
-                                            state.overdueDebtCount > 0 ->
-                                                "${state.openDebtCount} open · ${state.overdueDebtCount} overdue"
-                                            state.openDebtCount > 0 ->
-                                                "${state.openDebtCount} open"
-                                            else -> "All settled"
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (state.overdueDebtCount > 0) {
-                                            ObsidianColors.Danger
-                                        } else {
-                                            ObsidianColors.TextSecondary
-                                        },
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                            Icon(
-                                imageVector = Icons.Rounded.ChevronRight,
-                                contentDescription = "Open Debts",
-                                tint = ObsidianColors.TextSecondary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(ObsidianColors.JadeElevated)
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Text(
-                                    text = "Owed to Me",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = ObsidianColors.TextMuted,
-                                    maxLines = 1
-                                )
-                                Text(
-                                    text = FinanceMath.formatPhpCurrency(
-                                        amount = state.openOwedToMeTotal,
-                                        compact = state.openOwedToMeTotal >= 1_000_000.0
-                                    ),
-                                    style = MonoStyle.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold),
-                                    color = if (state.openOwedToMeTotal > 0.0) {
-                                        ObsidianColors.EmeraldBright
-                                    } else {
-                                        ObsidianColors.TextSecondary
-                                    },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(ObsidianColors.JadeElevated)
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Text(
-                                    text = "I Owe",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = ObsidianColors.TextMuted,
-                                    maxLines = 1
-                                )
-                                Text(
-                                    text = FinanceMath.formatPhpCurrency(
-                                        amount = state.openIOweTotal,
-                                        compact = state.openIOweTotal >= 1_000_000.0
-                                    ),
-                                    style = MonoStyle.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold),
-                                    color = if (state.openIOweTotal > 0.0) {
-                                        ObsidianColors.Warning
-                                    } else {
-                                        ObsidianColors.TextSecondary
-                                    },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                }
             }
 
             // Recent Transactions Card (up to 5 items)
@@ -959,8 +342,8 @@ fun DashboardScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Recent Transactions",
-                            style = MaterialTheme.typography.titleLarge,
+                            text = "Recent",
+                            style = MaterialTheme.typography.titleMedium,
                             color = ObsidianColors.TextPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -992,7 +375,7 @@ fun DashboardScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "No transactions recorded this month",
+                                text = "No transactions yet",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = ObsidianColors.TextMuted
                             )
@@ -1002,7 +385,6 @@ fun DashboardScreen(
                         state.recentTransactions.take(5).forEachIndexed { idx, item ->
                             RecentTxRow(
                                 item = item,
-                                isPrivacyMode = false
                             )
                             if (idx < state.recentTransactions.take(5).lastIndex) {
                                 HorizontalDivider(
@@ -1014,6 +396,533 @@ fun DashboardScreen(
                         }
                     }
                 }
+            }
+
+            // Everything else stays one tap away, collapsed by default.
+            if (budgetPlan != null) {
+                item(key = "section_budget") {
+                    DashboardSectionRow(
+                        title = DashboardSection.BUDGET.title,
+                        summary = DashboardSummaries.budget(budgetPlan),
+                        expanded = sections.isExpanded(DashboardSection.BUDGET),
+                        onClick = { sections.toggle(DashboardSection.BUDGET) }
+                    )
+                }
+            }
+            if (budgetPlan != null && sections.isExpanded(DashboardSection.BUDGET)) {
+                // Wants budget: left this month, safe per day and week
+                item(key = "wants_hero") {
+                    WantsBudgetHeroCard(
+                        plan = budgetPlan,
+                    )
+                }
+
+                // Monthly Money Left Breakdown Waterfall
+                item(key = "money_left_card") {
+                    MoneyLeftBreakdownCard(
+                        plan = budgetPlan,
+                        onConfigureEmergency = { showEmergencySheet = true },
+                        onOpenTransfer = { showTransferSheet = true },
+                        onOpenForecast = { showForecastSheet = true },
+                        onOpenCloseout = if (state.monthCloseoutSummary != null) {
+                            { showCloseoutSheet = true }
+                        } else {
+                            null
+                        },
+                        onLockMonthlyEf = {
+                            viewModel.lockMonthlyEfIntoSettled(budgetPlan.monthEmergencyPlanRemaining)
+                        }
+                    )
+                }
+
+                // Separate Extra & Windfall Income Card (tracked outside base monthly waterfall)
+                if (budgetPlan.extraAllocationsTotal > 0.0 || budgetPlan.otherCashTotal > 0.0) {
+                    item(key = "extra_windfall_card") {
+                        ExtraWindfallIncomeCard(
+                            plan = budgetPlan,
+                            onAssignIncome = { itemId ->
+                                val target = state.monthIncome.find { it.id == itemId }
+                                    ?: state.allIncome.find { it.id == itemId }
+                                if (target != null) {
+                                    editingIncome = target
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+
+            val creditCards = state.paymentMethods.filter { it.type.equals("credit", ignoreCase = true) }
+            val hasBills = creditCards.isNotEmpty() ||
+                budgetPlan?.variableBills?.isNotEmpty() == true ||
+                budgetPlan?.flexiblePendingItems?.isNotEmpty() == true
+            if (hasBills) {
+                item(key = "section_bills") {
+                    DashboardSectionRow(
+                        title = DashboardSection.BILLS.title,
+                        summary = DashboardSummaries.bills(budgetPlan),
+                        expanded = sections.isExpanded(DashboardSection.BILLS),
+                        onClick = { sections.toggle(DashboardSection.BILLS) }
+                    )
+                }
+            }
+            if (budgetPlan != null && sections.isExpanded(DashboardSection.BILLS)) {
+                // Variable Bills Tracker (when variable bills exist)
+                if (budgetPlan.variableBills.isNotEmpty()) {
+                    item(key = "variable_bills") {
+                        VariableBillsCard(
+                            bills = budgetPlan.variableBills,
+                            isExpanded = variableBillsExpanded,
+                            onToggleExpand = {
+                                toggleCardPref("variable_bills", variableBillsExpanded) { variableBillsExpanded = it }
+                            },
+                            onToggleSettled = { ruleId, nextSettled ->
+                                viewModel.toggleVariableBillSettled(ruleId, nextSettled)
+                            }
+                        )
+                    }
+                }
+
+                // Flexible Monthly ("Due This Month")
+                if (budgetPlan.flexiblePendingItems.isNotEmpty()) {
+                    item(key = "flexible_monthly") {
+                        FlexibleMonthlyCard(
+                            items = budgetPlan.flexiblePendingItems,
+                            isExpanded = dueThisMonthExpanded,
+                            onToggleExpand = {
+                                toggleCardPref("flexible_monthly", dueThisMonthExpanded) { dueThisMonthExpanded = it }
+                            },
+                            onLogItem = { item -> loggingFlexibleItem = item }
+                        )
+                    }
+                }
+            }
+            if (sections.isExpanded(DashboardSection.BILLS)) {
+                if (creditCards.isNotEmpty()) {
+                    item(key = "credit_card_cycles") {
+                        CreditCardBillingCyclesCard(
+                            statements = state.currentCardStatements,
+                            onOpenStatements = { cardId ->
+                                selectedStatementCardId = cardId ?: creditCards.firstOrNull()?.id
+                                showStatementsSheet = true
+                            }
+                        )
+                    }
+                }
+            }
+
+            if (budgetPlan != null) {
+                item(key = "section_funds") {
+                    DashboardSectionRow(
+                        title = DashboardSection.FUNDS.title,
+                        summary = DashboardSummaries.funds(budgetPlan),
+                        expanded = sections.isExpanded(DashboardSection.FUNDS),
+                        onClick = { sections.toggle(DashboardSection.FUNDS) }
+                    )
+                }
+            }
+            if (budgetPlan != null && sections.isExpanded(DashboardSection.FUNDS)) {
+                // Sinking Funds
+                item(key = "sinking_funds") {
+                    SinkingFundsCard(
+                        contributions = budgetPlan.sinkingFundContributions,
+                        allFunds = state.sinkingFunds,
+                        totalMonthly = budgetPlan.sinkingFundMonthly,
+                        monthSinkingSpent = budgetPlan.monthSinkingFundSpent,
+                        isExpanded = sinkingFundsExpanded,
+                        onToggleExpand = {
+                            toggleCardPref("sinking_funds", sinkingFundsExpanded) { sinkingFundsExpanded = it }
+                        },
+                        onAddFund = {
+                            editingSinkingFund = null
+                            showSinkingForm = true
+                        },
+                        onEditFund = { fund ->
+                            editingSinkingFund = fund
+                            showSinkingForm = true
+                        },
+                        onTopUpFund = { fund -> topUpFund = fund },
+                        onToggleActive = { fund, nextActive ->
+                            viewModel.updateSinkingFundActive(fund, nextActive)
+                        }
+                    )
+                }
+            }
+
+            item(key = "section_insights") {
+                DashboardSectionRow(
+                    title = DashboardSection.INSIGHTS.title,
+                    summary = DashboardSummaries.insights(periodExpenses, isAnnual),
+                    expanded = sections.isExpanded(DashboardSection.INSIGHTS),
+                    onClick = { sections.toggle(DashboardSection.INSIGHTS) }
+                )
+            }
+            val netCash = state.netCashPosition
+            if (sections.isExpanded(DashboardSection.INSIGHTS)) {
+                // Timeframe + category filter
+                item(key = "insights_controls") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ObsidianSegmentedPill(
+                            options = listOf(
+                                DashboardTimeframe.MONTHLY to "Monthly",
+                                DashboardTimeframe.ANNUAL to "Annual"
+                            ),
+                            selected = state.timeframe,
+                            onSelect = { viewModel.setTimeframe(it) },
+                            modifier = Modifier.weight(1f),
+                            containerColor = ObsidianColors.JadeElevated
+                        )
+
+                        CategoryExclusionTrigger(
+                            excludedCount = state.excludedCategoryIds.size,
+                            onClick = { showCategoryFilterSheet = true }
+                        )
+                    }
+                }
+
+                // Selected-period Income & Spent KPI Tiles (no duplicated cumulative figures)
+                item(key = "kpi_row") {
+                    val incomeSubtitle = if (!isAnnual && scheduledPeriodIncome > 0.0) {
+                        "${FinanceMath.formatPhpCurrency(postedPeriodIncome, compact = true)} posted · ${FinanceMath.formatPhpCurrency(scheduledPeriodIncome, compact = true)} sched."
+                    } else {
+                        null
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        KpiStatTile(
+                            label = if (isAnnual) "Annual Income" else "Monthly Income",
+                            value = FinanceMath.formatPhpCurrency(
+                                amount = displayedPeriodIncome,
+                                compact = displayedPeriodIncome >= 1_000_000.0
+                            ),
+                            valueColor = ObsidianColors.EmeraldPrimary,
+                            badge = incomeBadge,
+                            icon = Icons.Rounded.ArrowDownward,
+                            iconTint = ObsidianColors.EmeraldPrimary,
+                            subtitle = incomeSubtitle,
+                            modifier = Modifier.weight(1f)
+                        )
+                        KpiStatTile(
+                            label = if (isAnnual) "Annual Spent" else "Monthly Spent",
+                            value = FinanceMath.formatPhpCurrency(
+                                amount = periodExpenses,
+                                compact = periodExpenses >= 1_000_000.0
+                            ),
+                            valueColor = ObsidianColors.Danger,
+                            badge = expenseBadge,
+                            icon = Icons.Rounded.ArrowUpward,
+                            iconTint = ObsidianColors.Danger,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                // Month Comparison Pills (strictly numbers + few words, zero sentences)
+                if (!isAnnual && state.monthComparison.hasPreviousData && state.monthComparison.pills.isNotEmpty()) {
+                    item(key = "month_comparison") {
+                        MonthComparisonPillsRow(comparison = state.monthComparison)
+                    }
+                }
+
+                // Free Cash Net Position Card (collapsible)
+                if (netCash != null) {
+                    item(key = "free_cash") {
+                        FreeCashPositionCard(
+                            position = netCash,
+                            isExpanded = freeCashExpanded,
+                            onToggleExpand = {
+                                toggleCardPref("free_cash", freeCashExpanded) { freeCashExpanded = it }
+                            }
+                        )
+                    }
+                }
+
+                // Category Caps Card (collapsible)
+                if (state.categoryCapStatuses.isNotEmpty()) {
+                    item(key = "category_caps") {
+                        CategoryCapsCard(
+                            statuses = state.categoryCapStatuses,
+                            isExpanded = categoryCapsExpanded,
+                            onToggleExpand = {
+                                toggleCardPref("category_caps", categoryCapsExpanded) { categoryCapsExpanded = it }
+                            }
+                        )
+                    }
+                }
+
+                // Primary Analytics Chart Card (Spending Trend / Categories / Averages)
+                item(key = "chart_card") {
+                    ObsidianSurfaceCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        cornerRadius = 22.dp,
+                        contentPadding = PaddingValues(16.dp)
+                    ) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = when (state.activeChartTab) {
+                                    DashboardChartTab.TREND -> "Spending Trend"
+                                    DashboardChartTab.CATEGORIES -> "Categories"
+                                    DashboardChartTab.AVERAGES -> "Monthly Averages"
+                                },
+                                style = MaterialTheme.typography.titleLarge,
+                                color = ObsidianColors.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.align(Alignment.CenterVertically)
+                            )
+                            if (state.activeChartTab == DashboardChartTab.CATEGORIES) {
+                                Row(
+                                    modifier = Modifier.align(Alignment.CenterVertically),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    val hiddenCount = state.excludedCategoryIds.size
+                                    Surface(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .clickable(role = Role.Button) { showCategoryFilterSheet = true },
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = if (hiddenCount > 0) {
+                                            ObsidianColors.ElectricViolet.copy(alpha = 0.16f)
+                                        } else {
+                                            ObsidianColors.JadeElevated
+                                        },
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (hiddenCount > 0) {
+                                                ObsidianColors.ElectricViolet.copy(alpha = 0.5f)
+                                            } else {
+                                                ObsidianColors.HairlineHover
+                                            }
+                                        )
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.FilterList,
+                                                contentDescription = "Filter categories",
+                                                tint = if (hiddenCount > 0) ObsidianColors.ElectricViolet else ObsidianColors.TextSecondary,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Text(
+                                                text = if (hiddenCount > 0) "$hiddenCount hidden" else "Filter",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = if (hiddenCount > 0) ObsidianColors.ElectricViolet else ObsidianColors.TextSecondary,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                    if (hiddenCount > 0) {
+                                        Surface(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .clickable(role = Role.Button) { viewModel.clearExcludedCategories() },
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = ObsidianColors.JadeElevated,
+                                            border = BorderStroke(1.dp, ObsidianColors.HairlineHover)
+                                        ) {
+                                            Text(
+                                                text = "Reset",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = ObsidianColors.EmeraldPrimary,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        ObsidianSegmentedPill(
+                            options = listOf(
+                                DashboardChartTab.TREND to "Trend",
+                                DashboardChartTab.CATEGORIES to "Categories",
+                                DashboardChartTab.AVERAGES to "Averages"
+                            ),
+                            selected = state.activeChartTab,
+                            onSelect = { viewModel.setActiveChartTab(it) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        when (state.activeChartTab) {
+                            DashboardChartTab.TREND -> TrendBarChart(
+                                trendData = summary?.trendData.orEmpty(),
+                            )
+                            DashboardChartTab.CATEGORIES -> CategoryDonutChart(
+                                categories = summary?.filteredCategorySpends.orEmpty(),
+                            )
+                            DashboardChartTab.AVERAGES -> CategoryAveragesList(
+                                averages = summary?.averages.orEmpty(),
+                            )
+                        }
+                    }
+                }
+
+                // 2-Column Mini Insight Cards: Recurring Commitments + Spending Pace
+                item(key = "insights_row") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        val rec = state.recurringSummary
+                        ObsidianSurfaceCard(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable(role = Role.Button, onClick = onNavigateToRecurring),
+                            cornerRadius = 16.dp,
+                            contentPadding = PaddingValues(14.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Repeat,
+                                    contentDescription = null,
+                                    tint = ObsidianColors.ElectricViolet,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = if ((rec?.monthlyIncome ?: 0.0) > 0.0) {
+                                        "In ${FinanceMath.formatPhpCurrency(rec?.monthlyIncome ?: 0.0, compact = true)}"
+                                    } else {
+                                        "Ess + Wants"
+                                    },
+                                    style = MonoStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                                    color = ObsidianColors.ElectricViolet,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            Text(
+                                text = "Recurring",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = ObsidianColors.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = FinanceMath.formatPhpCurrency(
+                                    amount = rec?.monthlyExpenses ?: 0.0,
+                                    compact = true
+                                ),
+                                style = MonoStyle.copy(fontSize = 17.sp, fontWeight = FontWeight.Bold),
+                                color = ObsidianColors.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            val nextLabel = rec?.nextItem?.description?.takeIf { it.isNotBlank() }
+                                ?: rec?.nextItem?.categories?.name
+                                ?: "No upcoming"
+                            val nextDate = FinanceMath.formatDateDisplay(rec?.nextDueDate, "MMM dd")
+                            Text(
+                                text = if (nextDate.isNotBlank()) "$nextDate · $nextLabel" else nextLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ObsidianColors.TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        // Spending Pace Mini Card
+                        val pace = state.paceSummary
+                        val deltaColor = when (pace?.deltaTone) {
+                            PaceDeltaTone.UP -> ObsidianColors.Danger
+                            PaceDeltaTone.DOWN -> ObsidianColors.EmeraldPrimary
+                            else -> ObsidianColors.TextSecondary
+                        }
+                        ObsidianSurfaceCard(
+                            modifier = Modifier.weight(1f),
+                            cornerRadius = 16.dp,
+                            contentPadding = PaddingValues(14.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.TrendingUp,
+                                    contentDescription = null,
+                                    tint = ObsidianColors.EmeraldPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(deltaColor.copy(alpha = 0.14f))
+                                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                                ) {
+                                    Text(
+                                        text = pace?.deltaText ?: "Steady",
+                                        style = MonoStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                                        color = deltaColor,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            Text(
+                                text = "Spending Pace",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = ObsidianColors.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = FinanceMath.formatPhpCurrency(
+                                    amount = pace?.latest ?: 0.0,
+                                    compact = true
+                                ),
+                                style = MonoStyle.copy(fontSize = 17.sp, fontWeight = FontWeight.Bold),
+                                color = ObsidianColors.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            SpendingPaceSparkline(
+                                trendData = summary?.trendData.orEmpty(),
+                                modifier = Modifier.height(40.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            item(key = "debts_shortcut") {
+                DashboardSectionRow(
+                    title = "Debts",
+                    summary = DashboardSummaries.debts(state.openDebtCount, state.overdueDebtCount),
+                    expanded = null,
+                    onClick = onNavigateToDebts
+                )
             }
 
             item(key = "bottom_spacer") {
@@ -1414,228 +1323,12 @@ private fun SchemaMigrationBanner() {
     }
 }
 
-@Composable
-private fun CashOnHandCard(
-    cashOnHand: CashOnHandSummary,
-    isPrivacyMode: Boolean,
-    onQuickAdd: (type: String) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    var cashMode by remember { mutableStateOf("this_month") }
-    val isAllTime = cashMode == "all_time"
-    val activePeriod = if (isAllTime) cashOnHand.allTime else cashOnHand.thisMonth
-    val balance = activePeriod.balance
-
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = ObsidianColors.JadeElevated,
-        border = BorderStroke(1.dp, ObsidianColors.Hairline)
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.dp)
-                    .background(ObsidianColors.EmeraldPrimary.copy(alpha = 0.85f))
-            )
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(9.dp)
-                                .clip(CircleShape)
-                                .background(ObsidianColors.EmeraldPrimary)
-                        )
-                        Text(
-                            text = "Cash on Hand",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = ObsidianColors.TextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    if (activePeriod.hasUnpostedRecurring) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(ObsidianColors.ElectricViolet.copy(alpha = 0.16f))
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
-                        ) {
-                            Text(
-                                text = "Incl. recurring",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = ObsidianColors.ElectricViolet,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
-
-                ObsidianSegmentedPill(
-                    options = listOf(
-                        "this_month" to "This Month",
-                        "all_time" to "All Time"
-                    ),
-                    selected = cashMode,
-                    onSelect = { cashMode = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    containerColor = ObsidianColors.JadeSurface
-                )
-
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = if (isAllTime) "ALL-TIME BALANCE" else "THIS MONTH BALANCE",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            letterSpacing = 0.8.sp,
-                            fontWeight = FontWeight.Medium
-                        ),
-                        color = ObsidianColors.TextMuted,
-                        maxLines = 1
-                    )
-                    Text(
-                        text = FinanceMath.formatPhpCurrency(
-                            amount = balance,
-                            masked = isPrivacyMode
-                        ),
-                        style = MonoStyle.copy(
-                            fontSize = 31.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = (-0.8).sp
-                        ),
-                        color = when {
-                            isPrivacyMode -> ObsidianColors.TextSecondary
-                            balance < 0 -> ObsidianColors.Danger
-                            else -> ObsidianColors.TextPrimary
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(ObsidianColors.JadeSurface)
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = if (isAllTime) "All-Time Inflow" else "This Month Inflow",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = ObsidianColors.TextMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = FinanceMath.formatPhpCurrency(
-                                amount = activePeriod.inflow,
-                                compact = activePeriod.inflow >= 1_000_000.0,
-                                masked = isPrivacyMode
-                            ),
-                            style = MonoStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
-                            color = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.EmeraldPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = if (isAllTime) "All-Time Outflow" else "This Month Outflow",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = ObsidianColors.TextMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = FinanceMath.formatPhpCurrency(
-                                amount = activePeriod.outflow,
-                                compact = activePeriod.outflow >= 1_000_000.0,
-                                masked = isPrivacyMode
-                            ),
-                            style = MonoStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
-                            color = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.Danger,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = { onQuickAdd("expense") },
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, ObsidianColors.Danger.copy(alpha = 0.45f)),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = ObsidianColors.Danger.copy(alpha = 0.10f),
-                            contentColor = ObsidianColors.Danger
-                        ),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = 48.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Remove,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Expense",
-                            style = MaterialTheme.typography.labelLarge,
-                            maxLines = 1
-                        )
-                    }
-
-                    EmeraldPrimaryButton(
-                        text = "Income",
-                        icon = Icons.Rounded.Add,
-                        onClick = { onQuickAdd("income") },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-        }
-    }
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WantsBudgetHeroCard(
     plan: BudgetPlanSummary,
-    isPrivacyMode: Boolean
 ) {
-    val leftColor = if (isPrivacyMode) {
-        ObsidianColors.TextSecondary
-    } else if (plan.wantsLeftMonth < 0.0) {
+    val leftColor = if (plan.wantsLeftMonth < 0.0) {
         ObsidianColors.Danger
     } else {
         ObsidianColors.EmeraldPrimary
@@ -1711,7 +1404,7 @@ private fun WantsBudgetHeroCard(
             color = ObsidianColors.TextMuted
         )
         Text(
-            text = FinanceMath.formatPhpCurrency(plan.wantsLeftMonth, masked = isPrivacyMode),
+            text = FinanceMath.formatPhpCurrency(plan.wantsLeftMonth),
             style = MonoStyle.copy(fontSize = 28.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.6).sp),
             color = leftColor,
             maxLines = 1,
@@ -1731,7 +1424,7 @@ private fun WantsBudgetHeroCard(
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "${FinanceMath.formatPhpCurrency(plan.wantsCommittedAndSpent, compact = true, masked = isPrivacyMode)} used/committed of ${FinanceMath.formatPhpCurrency(plan.wantsAllowance, compact = true, masked = isPrivacyMode)} allowance",
+            text = "${FinanceMath.formatPhpCurrency(plan.wantsCommittedAndSpent, compact = true)} used/committed of ${FinanceMath.formatPhpCurrency(plan.wantsAllowance, compact = true)} allowance",
             style = MaterialTheme.typography.bodySmall,
             color = ObsidianColors.TextSecondary,
             maxLines = 2,
@@ -1744,9 +1437,9 @@ private fun WantsBudgetHeroCard(
 
         if (plan.isCurrentMonth) {
             val todayChipText = if (plan.isOverToday) {
-                "Over ${FinanceMath.formatPhpCurrency(abs(plan.todayWantsRemaining), compact = true, masked = isPrivacyMode)}"
+                "Over ${FinanceMath.formatPhpCurrency(abs(plan.todayWantsRemaining), compact = true)}"
             } else {
-                "${FinanceMath.formatPhpCurrency(plan.todayWantsRemaining, compact = true, masked = isPrivacyMode)} left"
+                "${FinanceMath.formatPhpCurrency(plan.todayWantsRemaining, compact = true)} left"
             }
             val todayChipColor = if (plan.isOverToday) ObsidianColors.Danger else ObsidianColors.EmeraldPrimary
             val todayProgress = when {
@@ -1754,7 +1447,7 @@ private fun WantsBudgetHeroCard(
                 plan.todaySafeBudget > 0.0 -> (plan.wantsSpentToday / plan.todaySafeBudget).toFloat().coerceIn(0f, 1f)
                 else -> 0f
             }
-            val todayCaption = "Spent ${FinanceMath.formatPhpCurrency(plan.wantsSpentToday, compact = true, masked = isPrivacyMode)} of ${FinanceMath.formatPhpCurrency(plan.todaySafeBudget, compact = true, masked = isPrivacyMode)} limit"
+            val todayCaption = "Spent ${FinanceMath.formatPhpCurrency(plan.wantsSpentToday, compact = true)} of ${FinanceMath.formatPhpCurrency(plan.todaySafeBudget, compact = true)} limit"
 
             val weekRangeLabel = remember(plan.weekStartYmd, plan.weekEndYmd) {
                 val start = FinanceMath.parseLocalDate(plan.weekStartYmd)
@@ -1778,7 +1471,7 @@ private fun WantsBudgetHeroCard(
                 plan.weekSafeBudget > 0.0 -> (plan.wantsSpentThisWeek / plan.weekSafeBudget).toFloat().coerceIn(0f, 1f)
                 else -> 0f
             }
-            val weekCaption = "Spent ${FinanceMath.formatPhpCurrency(plan.wantsSpentThisWeek, compact = true, masked = isPrivacyMode)} of ${FinanceMath.formatPhpCurrency(plan.weekSafeBudget, compact = true, masked = isPrivacyMode)} wk limit"
+            val weekCaption = "Spent ${FinanceMath.formatPhpCurrency(plan.wantsSpentThisWeek, compact = true)} of ${FinanceMath.formatPhpCurrency(plan.weekSafeBudget, compact = true)} wk limit"
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1792,7 +1485,6 @@ private fun WantsBudgetHeroCard(
                     progress = todayProgress,
                     isOver = plan.isOverToday,
                     caption = todayCaption,
-                    isPrivacyMode = isPrivacyMode,
                     modifier = Modifier.weight(1f)
                 )
                 WantsPacingTile(
@@ -1803,7 +1495,6 @@ private fun WantsBudgetHeroCard(
                     progress = weekProgress,
                     isOver = plan.isOverThisWeek,
                     caption = weekCaption,
-                    isPrivacyMode = isPrivacyMode,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -1811,10 +1502,9 @@ private fun WantsBudgetHeroCard(
             if (plan.remainingDaysAfterToday > 0) {
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
-                    text = "Tomorrow+ Pace: ${FinanceMath.formatPhpCurrency(plan.wantsPerDayAfterToday, masked = isPrivacyMode)}/day",
+                    text = "Tomorrow+ Pace: ${FinanceMath.formatPhpCurrency(plan.wantsPerDayAfterToday)}/day",
                     style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
                     color = when {
-                        isPrivacyMode -> ObsidianColors.TextSecondary
                         plan.wantsPerDayAfterToday < 0.0 -> ObsidianColors.Danger
                         else -> ObsidianColors.TextSecondary
                     },
@@ -1830,13 +1520,11 @@ private fun WantsBudgetHeroCard(
                 PacingMiniMetric(
                     label = "Safe / Day",
                     amount = plan.wantsPerDay,
-                    isPrivacyMode = isPrivacyMode,
                     modifier = Modifier.weight(1f)
                 )
                 PacingMiniMetric(
                     label = "Safe / Week",
                     amount = plan.wantsPerWeek,
-                    isPrivacyMode = isPrivacyMode,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -1854,7 +1542,6 @@ private fun WantsPacingTile(
     progress: Float,
     isOver: Boolean,
     caption: String,
-    isPrivacyMode: Boolean,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -1894,10 +1581,9 @@ private fun WantsPacingTile(
             }
         }
         Text(
-            text = FinanceMath.formatPhpCurrency(remainingAmount, masked = isPrivacyMode),
+            text = FinanceMath.formatPhpCurrency(remainingAmount),
             style = MonoStyle.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold),
             color = when {
-                isPrivacyMode -> ObsidianColors.TextSecondary
                 isOver || remainingAmount < 0.0 -> ObsidianColors.Danger
                 else -> ObsidianColors.TextPrimary
             },
@@ -1927,7 +1613,6 @@ private fun WantsPacingTile(
 private fun PacingMiniMetric(
     label: String,
     amount: Double,
-    isPrivacyMode: Boolean,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -1944,10 +1629,9 @@ private fun PacingMiniMetric(
             maxLines = 1
         )
         Text(
-            text = FinanceMath.formatPhpCurrency(amount, masked = isPrivacyMode),
+            text = FinanceMath.formatPhpCurrency(amount),
             style = MonoStyle.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold),
             color = when {
-                isPrivacyMode -> ObsidianColors.TextSecondary
                 amount < 0.0 -> ObsidianColors.Danger
                 else -> ObsidianColors.TextPrimary
             },
@@ -1961,7 +1645,6 @@ private fun PacingMiniMetric(
 @Composable
 private fun MoneyLeftBreakdownCard(
     plan: BudgetPlanSummary,
-    isPrivacyMode: Boolean,
     onConfigureEmergency: () -> Unit,
     onOpenTransfer: () -> Unit,
     onOpenForecast: () -> Unit,
@@ -1974,12 +1657,12 @@ private fun MoneyLeftBreakdownCard(
     } else {
         "${settings.emergencyValue.roundToInt()}%"
     }
-    val settledEfStr = FinanceMath.formatPhpCurrency(plan.settledEmergencyBalance, masked = isPrivacyMode)
-    val projectedEfStr = FinanceMath.formatPhpCurrency(plan.projectedEmergencyBalance, masked = isPrivacyMode)
+    val settledEfStr = FinanceMath.formatPhpCurrency(plan.settledEmergencyBalance)
+    val projectedEfStr = FinanceMath.formatPhpCurrency(plan.projectedEmergencyBalance)
     val emergencyGoalCaption = buildString {
         append("Settled EF: $settledEfStr")
         if (settings.emergencyTarget > 0.0) {
-            append(" / ${FinanceMath.formatPhpCurrency(settings.emergencyTarget, compact = true, masked = isPrivacyMode)}")
+            append(" / ${FinanceMath.formatPhpCurrency(settings.emergencyTarget, compact = true)}")
         }
         append(" · Projected: $projectedEfStr")
     }
@@ -1988,12 +1671,12 @@ private fun MoneyLeftBreakdownCard(
     val emergencyReserveSplitNote = if (autoSweepToEf > 0.0 || spilloverToEf > 0.0) {
         val baseModeLabel = if (settings.emergencyMode.equals("fixed", ignoreCase = true)) "Fixed" else "Base"
         buildList {
-            add("$baseModeLabel ${FinanceMath.formatPhpCurrency(plan.baseEmergencyAllocation, compact = true, masked = isPrivacyMode)}")
+            add("$baseModeLabel ${FinanceMath.formatPhpCurrency(plan.baseEmergencyAllocation, compact = true)}")
             if (spilloverToEf > 0.0) {
-                add("+ ${FinanceMath.formatPhpCurrency(spilloverToEf, compact = true, masked = isPrivacyMode)} Spillover")
+                add("+ ${FinanceMath.formatPhpCurrency(spilloverToEf, compact = true)} Spillover")
             }
             if (autoSweepToEf > 0.0) {
-                add("+ ${FinanceMath.formatPhpCurrency(autoSweepToEf, compact = true, masked = isPrivacyMode)} Auto-Sweep")
+                add("+ ${FinanceMath.formatPhpCurrency(autoSweepToEf, compact = true)} Auto-Sweep")
             }
         }.joinToString(" ")
     } else {
@@ -2129,112 +1812,107 @@ private fun MoneyLeftBreakdownCard(
         WaterfallLine(
             label = "Budget Income",
             subtitle = null,
-            amountText = FinanceMath.formatPhpCurrency(plan.plannedIncome, masked = isPrivacyMode),
-            amountColor = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.EmeraldPrimary,
+            amountText = FinanceMath.formatPhpCurrency(plan.plannedIncome),
+            amountColor = ObsidianColors.EmeraldPrimary,
             breakdown = plan.incomeBreakdown,
             isExpanded = expandedKey == "income",
             onToggleExpand = { expandedKey = if (expandedKey == "income") null else "income" },
-            isPrivacyMode = isPrivacyMode
         )
 
         WaterfallLine(
             label = "Minus Essential Commitments",
             subtitle = null,
-            amountText = "-${FinanceMath.formatPhpCurrency(plan.committedEssentials, masked = isPrivacyMode)}",
-            amountColor = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.TextPrimary,
+            amountText = "-${FinanceMath.formatPhpCurrency(plan.committedEssentials)}",
+            amountColor = ObsidianColors.TextPrimary,
             breakdown = plan.essentialBreakdown,
             isExpanded = expandedKey == "essentials",
             onToggleExpand = { expandedKey = if (expandedKey == "essentials") null else "essentials" },
-            isPrivacyMode = isPrivacyMode
         )
 
         WaterfallLine(
             label = "Minus Sinking Funds",
             subtitle = null,
-            amountText = "-${FinanceMath.formatPhpCurrency(plan.sinkingFundMonthly, masked = isPrivacyMode)}",
-            amountColor = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.ElectricViolet,
+            amountText = "-${FinanceMath.formatPhpCurrency(plan.sinkingFundMonthly)}",
+            amountColor = ObsidianColors.ElectricViolet,
             breakdown = plan.sinkingBreakdown,
             isExpanded = expandedKey == "sinking",
             onToggleExpand = { expandedKey = if (expandedKey == "sinking") null else "sinking" },
-            isPrivacyMode = isPrivacyMode
         )
 
-        val grocerySpentText = FinanceMath.formatPhpCurrency(plan.grocerySpent, masked = isPrivacyMode)
+        val grocerySpentText = FinanceMath.formatPhpCurrency(plan.grocerySpent)
         val groceryBaseExtraPrefix = buildList {
             if (plan.extraGroceryIncome > 0.0 || plan.monthGroceryTransferNet != 0.0) {
-                add("Base ${FinanceMath.formatPhpCurrency(plan.groceryBudget, compact = true, masked = isPrivacyMode)}")
+                add("Base ${FinanceMath.formatPhpCurrency(plan.groceryBudget, compact = true)}")
             }
             if (plan.extraGroceryIncome > 0.0) {
-                add("+${FinanceMath.formatPhpCurrency(plan.extraGroceryIncome, compact = true, masked = isPrivacyMode)} extra")
+                add("+${FinanceMath.formatPhpCurrency(plan.extraGroceryIncome, compact = true)} extra")
             }
             if (plan.monthGroceryTransferNet != 0.0) {
                 val sign = if (plan.monthGroceryTransferNet > 0.0) "+" else ""
-                add("$sign${FinanceMath.formatPhpCurrency(plan.monthGroceryTransferNet, compact = true, masked = isPrivacyMode)} xfer")
+                add("$sign${FinanceMath.formatPhpCurrency(plan.monthGroceryTransferNet, compact = true)} xfer")
             }
         }.joinToString(" ").let { if (it.isNotEmpty()) "$it · " else "" }
         val grocerySubtext = if (plan.groceryOverage > 0.0) {
-            val groceryOverText = FinanceMath.formatPhpCurrency(plan.groceryOverage, masked = isPrivacyMode)
+            val groceryOverText = FinanceMath.formatPhpCurrency(plan.groceryOverage)
             "$groceryBaseExtraPrefix$grocerySpentText spent · $groceryOverText over → Wants"
         } else {
-            val groceryLeftText = FinanceMath.formatPhpCurrency(plan.groceryRemaining, masked = isPrivacyMode)
+            val groceryLeftText = FinanceMath.formatPhpCurrency(plan.groceryRemaining)
             "$groceryBaseExtraPrefix$grocerySpentText spent · $groceryLeftText left"
         }
         WaterfallLine(
             label = "- Grocery Budget",
             subtitle = grocerySubtext,
-            subtitleColor = if (plan.groceryOverage > 0.0 && !isPrivacyMode) {
+            subtitleColor = if (plan.groceryOverage > 0.0) {
                 ObsidianColors.Danger
             } else {
                 ObsidianColors.TextSecondary
             },
-            amountText = "-${FinanceMath.formatPhpCurrency(plan.groceryBudget, masked = isPrivacyMode)}",
-            amountColor = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.TextPrimary,
+            amountText = "-${FinanceMath.formatPhpCurrency(plan.groceryBudget)}",
+            amountColor = ObsidianColors.TextPrimary,
             breakdown = plan.directGroceryItems,
             isExpanded = expandedKey == "grocery",
             onToggleExpand = if (plan.directGroceryItems.isNotEmpty()) {
                 { expandedKey = if (expandedKey == "grocery") null else "grocery" }
             } else null,
-            isPrivacyMode = isPrivacyMode
         )
 
         if (plan.utilitiesBudgetActive || plan.utilitiesBudget > 0.0) {
-            val utilSpentText = FinanceMath.formatPhpCurrency(plan.utilitiesSpent, masked = isPrivacyMode)
+            val utilSpentText = FinanceMath.formatPhpCurrency(plan.utilitiesSpent)
             val utilBaseExtraPrefix = buildList {
                 if (plan.extraUtilitiesIncome > 0.0 || plan.monthUtilitiesTransferNet != 0.0) {
-                    add("Base ${FinanceMath.formatPhpCurrency(plan.utilitiesBudget, compact = true, masked = isPrivacyMode)}")
+                    add("Base ${FinanceMath.formatPhpCurrency(plan.utilitiesBudget, compact = true)}")
                 }
                 if (plan.extraUtilitiesIncome > 0.0) {
-                    add("+${FinanceMath.formatPhpCurrency(plan.extraUtilitiesIncome, compact = true, masked = isPrivacyMode)} extra")
+                    add("+${FinanceMath.formatPhpCurrency(plan.extraUtilitiesIncome, compact = true)} extra")
                 }
                 if (plan.monthUtilitiesTransferNet != 0.0) {
                     val sign = if (plan.monthUtilitiesTransferNet > 0.0) "+" else ""
-                    add("$sign${FinanceMath.formatPhpCurrency(plan.monthUtilitiesTransferNet, compact = true, masked = isPrivacyMode)} xfer")
+                    add("$sign${FinanceMath.formatPhpCurrency(plan.monthUtilitiesTransferNet, compact = true)} xfer")
                 }
             }.joinToString(" ").let { if (it.isNotEmpty()) "$it · " else "" }
             val utilSubtext = if (plan.utilitiesOverage > 0.0) {
-                val utilOverText = FinanceMath.formatPhpCurrency(plan.utilitiesOverage, masked = isPrivacyMode)
+                val utilOverText = FinanceMath.formatPhpCurrency(plan.utilitiesOverage)
                 "$utilBaseExtraPrefix$utilSpentText spent · $utilOverText over → Wants"
             } else {
-                val utilLeftText = FinanceMath.formatPhpCurrency(plan.utilitiesRemaining, masked = isPrivacyMode)
+                val utilLeftText = FinanceMath.formatPhpCurrency(plan.utilitiesRemaining)
                 "$utilBaseExtraPrefix$utilSpentText spent · $utilLeftText left"
             }
             val utilBreakdown = plan.directUtilitiesItems + plan.utilitiesSpentItems
             WaterfallLine(
                 label = "- Utilities / Bills Budget",
                 subtitle = utilSubtext,
-                subtitleColor = if (plan.utilitiesOverage > 0.0 && !isPrivacyMode) {
+                subtitleColor = if (plan.utilitiesOverage > 0.0) {
                     ObsidianColors.Danger
                 } else {
                     ObsidianColors.TextSecondary
                 },
-                amountText = "-${FinanceMath.formatPhpCurrency(plan.utilitiesBudget, masked = isPrivacyMode)}",
-                amountColor = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.TextPrimary,
+                amountText = "-${FinanceMath.formatPhpCurrency(plan.utilitiesBudget)}",
+                amountColor = ObsidianColors.TextPrimary,
                 breakdown = utilBreakdown,
                 isExpanded = expandedKey == "utilities",
                 onToggleExpand = if (utilBreakdown.isNotEmpty()) {
                     { expandedKey = if (expandedKey == "utilities") null else "utilities" }
                 } else null,
-                isPrivacyMode = isPrivacyMode
             )
         }
 
@@ -2247,8 +1925,8 @@ private fun MoneyLeftBreakdownCard(
         WaterfallLine(
             label = "Equals Left to Allocate",
             subtitle = null,
-            amountText = FinanceMath.formatPhpCurrency(plan.moneyLeftToAllocate, masked = isPrivacyMode),
-            amountColor = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.TextPrimary,
+            amountText = FinanceMath.formatPhpCurrency(plan.moneyLeftToAllocate),
+            amountColor = ObsidianColors.TextPrimary,
             emphasized = true
         )
 
@@ -2315,9 +1993,9 @@ private fun MoneyLeftBreakdownCard(
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "-${FinanceMath.formatPhpCurrency(plan.emergencyAllocation, masked = isPrivacyMode)}",
+                        text = "-${FinanceMath.formatPhpCurrency(plan.emergencyAllocation)}",
                         style = MonoStyle.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
-                        color = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.EmeraldPrimary,
+                        color = ObsidianColors.EmeraldPrimary,
                         maxLines = 1
                     )
                 }
@@ -2326,7 +2004,7 @@ private fun MoneyLeftBreakdownCard(
                     Text(
                         text = emergencyReserveSplitNote,
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.EmeraldPrimary,
+                        color = ObsidianColors.EmeraldPrimary,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -2334,30 +2012,30 @@ private fun MoneyLeftBreakdownCard(
                 Text(
                     text = emergencyGoalCaption,
                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.SkyBlue,
+                    color = ObsidianColors.SkyBlue,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 if (hasEmergencyActivity || plan.monthEfLockedFromPlan > 0.0) {
                     val parts = buildList {
                         if (plan.monthEmergencyPlanRemaining > 0.0) {
-                            add("Planned remaining: ${FinanceMath.formatPhpCurrency(plan.monthEmergencyPlanRemaining, compact = true, masked = isPrivacyMode)}")
+                            add("Planned remaining: ${FinanceMath.formatPhpCurrency(plan.monthEmergencyPlanRemaining, compact = true)}")
                         }
                         if (plan.monthEfLockedFromPlan > 0.0) {
-                            add("${FinanceMath.formatPhpCurrency(plan.monthEfLockedFromPlan, compact = true, masked = isPrivacyMode)} locked")
+                            add("${FinanceMath.formatPhpCurrency(plan.monthEfLockedFromPlan, compact = true)} locked")
                         }
                         if (plan.monthDirectEmergencyIncome > 0.0) {
-                            add("+${FinanceMath.formatPhpCurrency(plan.monthDirectEmergencyIncome, compact = true, masked = isPrivacyMode)} direct")
+                            add("+${FinanceMath.formatPhpCurrency(plan.monthDirectEmergencyIncome, compact = true)} direct")
                         }
                         if (plan.monthEmergencyFundSpent > 0.0) {
-                            add("-${FinanceMath.formatPhpCurrency(plan.monthEmergencyFundSpent, compact = true, masked = isPrivacyMode)} used")
+                            add("-${FinanceMath.formatPhpCurrency(plan.monthEmergencyFundSpent, compact = true)} used")
                         }
                     }
                     if (parts.isNotEmpty()) {
                         Text(
                             text = parts.joinToString(" · "),
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (plan.monthEmergencyFundSpent > 0.0 && !isPrivacyMode) {
+                            color = if (plan.monthEmergencyFundSpent > 0.0) {
                                 ObsidianColors.Warning
                             } else {
                                 ObsidianColors.TextSecondary
@@ -2396,7 +2074,7 @@ private fun MoneyLeftBreakdownCard(
                                 modifier = Modifier.size(12.dp)
                             )
                             Text(
-                                text = "Lock into Settled EF (${FinanceMath.formatPhpCurrency(plan.monthEmergencyPlanRemaining, compact = true, masked = isPrivacyMode)})",
+                                text = "Lock into Settled EF (${FinanceMath.formatPhpCurrency(plan.monthEmergencyPlanRemaining, compact = true)})",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = ObsidianColors.EmeraldBright,
                                 maxLines = 1,
@@ -2434,22 +2112,21 @@ private fun MoneyLeftBreakdownCard(
                 }
             }
             if (expandedKey == "emergency" && canExpandEmergency) {
-                EmergencyFundBreakdownCard(plan = plan, isPrivacyMode = isPrivacyMode)
+                EmergencyFundBreakdownCard(plan = plan)
             }
         }
 
         if (plan.priorMonthAutoSweep.total > 0.0) {
             WaterfallLine(
                 label = "+ Prior-Month Auto-Sweep",
-                subtitle = "+${FinanceMath.formatPhpCurrency(plan.priorMonthAutoSweep.toWants, compact = true, masked = isPrivacyMode)} Wants · +${FinanceMath.formatPhpCurrency(plan.priorMonthAutoSweep.toEmergency, compact = true, masked = isPrivacyMode)} EF",
-                amountText = "+${FinanceMath.formatPhpCurrency(plan.priorMonthAutoSweep.total, masked = isPrivacyMode)}",
-                amountColor = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.EmeraldBright,
+                subtitle = "+${FinanceMath.formatPhpCurrency(plan.priorMonthAutoSweep.toWants, compact = true)} Wants · +${FinanceMath.formatPhpCurrency(plan.priorMonthAutoSweep.toEmergency, compact = true)} EF",
+                amountText = "+${FinanceMath.formatPhpCurrency(plan.priorMonthAutoSweep.total)}",
+                amountColor = ObsidianColors.EmeraldBright,
                 breakdown = plan.priorMonthAutoSweep.items.map {
                     BudgetBreakdownItem(label = it.label, amount = it.leftover, kind = "autosweep")
                 },
                 isExpanded = expandedKey == "autoSweep",
                 onToggleExpand = { expandedKey = if (expandedKey == "autoSweep") null else "autoSweep" },
-                isPrivacyMode = isPrivacyMode
             )
         }
 
@@ -2462,35 +2139,32 @@ private fun MoneyLeftBreakdownCard(
         WaterfallLine(
             label = "Equals Wants Allowance",
             subtitle = null,
-            amountText = FinanceMath.formatPhpCurrency(plan.wantsAllowance, masked = isPrivacyMode),
-            amountColor = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.TextPrimary,
+            amountText = FinanceMath.formatPhpCurrency(plan.wantsAllowance),
+            amountColor = ObsidianColors.TextPrimary,
             emphasized = true,
             breakdown = plan.wantsAllowanceBreakdown,
             isExpanded = expandedKey == "wantsAllowance",
             onToggleExpand = {
                 expandedKey = if (expandedKey == "wantsAllowance") null else "wantsAllowance"
             },
-            isPrivacyMode = isPrivacyMode
         )
 
         WaterfallLine(
             label = "Minus Wants & Subscriptions",
             subtitle = if (plan.wantsCategoryBreakdown.isNotEmpty()) {
-                "Tap to see ${plan.wantsCategoryBreakdown.size} ${if (plan.wantsCategoryBreakdown.size == 1) "category" else "categories"} in Wants"
+                "${plan.wantsCategoryBreakdown.size} ${if (plan.wantsCategoryBreakdown.size == 1) "category" else "categories"}"
             } else {
                 null
             },
-            amountText = "-${FinanceMath.formatPhpCurrency(plan.wantsCommittedAndSpent, masked = isPrivacyMode)}",
-            amountColor = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.Warning,
+            amountText = "-${FinanceMath.formatPhpCurrency(plan.wantsCommittedAndSpent)}",
+            amountColor = ObsidianColors.Warning,
             breakdown = plan.wantsSpentBreakdown,
             isExpanded = expandedKey == "wantsSpent",
             onToggleExpand = { expandedKey = if (expandedKey == "wantsSpent") null else "wantsSpent" },
-            isPrivacyMode = isPrivacyMode
         )
         if (expandedKey == "wantsSpent" && plan.wantsCategoryBreakdown.isNotEmpty()) {
             WantsCategorySummaryCard(
                 categories = plan.wantsCategoryBreakdown,
-                isPrivacyMode = isPrivacyMode
             )
         }
 
@@ -2503,9 +2177,8 @@ private fun MoneyLeftBreakdownCard(
         WaterfallLine(
             label = "Equals Wants Left",
             subtitle = null,
-            amountText = FinanceMath.formatPhpCurrency(plan.wantsLeftMonth, masked = isPrivacyMode),
+            amountText = FinanceMath.formatPhpCurrency(plan.wantsLeftMonth),
             amountColor = when {
-                isPrivacyMode -> ObsidianColors.TextSecondary
                 plan.wantsLeftMonth < 0.0 -> ObsidianColors.Danger
                 else -> ObsidianColors.EmeraldPrimary
             },
@@ -2517,7 +2190,6 @@ private fun MoneyLeftBreakdownCard(
 @Composable
 private fun EmergencyFundBreakdownCard(
     plan: BudgetPlanSummary,
-    isPrivacyMode: Boolean
 ) {
     val baseItem = plan.emergencyBreakdown.firstOrNull { it.kind == "base" }
     val otherItems = plan.emergencyBreakdown.filter { it.kind != "base" }
@@ -2550,9 +2222,9 @@ private fun EmergencyFundBreakdownCard(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = FinanceMath.formatPhpCurrency(baseItem.amount, masked = isPrivacyMode),
+                        text = FinanceMath.formatPhpCurrency(baseItem.amount),
                         style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
-                        color = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.EmeraldPrimary,
+                        color = ObsidianColors.EmeraldPrimary,
                         maxLines = 1
                     )
                 }
@@ -2566,12 +2238,8 @@ private fun EmergencyFundBreakdownCard(
                     verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Text(
-                        text = "BY INCOME SOURCE",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.6.sp
-                        ),
+                        text = "By income source",
+                        style = MaterialTheme.typography.labelSmall,
                         color = ObsidianColors.TextMuted
                     )
                     plan.emergencySourceBreakdown.forEach { src ->
@@ -2611,9 +2279,9 @@ private fun EmergencyFundBreakdownCard(
                             }
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = FinanceMath.formatPhpCurrency(src.efAmount, masked = isPrivacyMode),
+                                text = FinanceMath.formatPhpCurrency(src.efAmount),
                                 style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
-                                color = if (src.efAmount > 0.0 && !isPrivacyMode) {
+                                color = if (src.efAmount > 0.0) {
                                     ObsidianColors.EmeraldPrimary
                                 } else {
                                     ObsidianColors.TextSecondary
@@ -2642,13 +2310,9 @@ private fun EmergencyFundBreakdownCard(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = if (isPrivacyMode) {
-                                "••••••"
-                            } else {
-                                "+${FinanceMath.formatPhpCurrency(direct.amount)}"
-                            },
+                            text = "+${FinanceMath.formatPhpCurrency(direct.amount)}",
                             style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
-                            color = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.EmeraldPrimary,
+                            color = ObsidianColors.EmeraldPrimary,
                             maxLines = 1
                         )
                     }
@@ -2689,17 +2353,9 @@ private fun EmergencyFundBreakdownCard(
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = if (isPrivacyMode) {
-                            "••••••"
-                        } else {
-                            "+${FinanceMath.formatPhpCurrency(item.amount)}"
-                        },
+                        text = "+${FinanceMath.formatPhpCurrency(item.amount)}",
                         style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
-                        color = if (isPrivacyMode) {
-                            ObsidianColors.TextSecondary
-                        } else {
-                            ObsidianColors.EmeraldPrimary
-                        },
+                        color = ObsidianColors.EmeraldPrimary,
                         maxLines = 1
                     )
                 }
@@ -2721,9 +2377,9 @@ private fun EmergencyFundBreakdownCard(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = FinanceMath.formatPhpCurrency(plan.emergencyAllocation, masked = isPrivacyMode),
+                        text = FinanceMath.formatPhpCurrency(plan.emergencyAllocation),
                         style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
-                        color = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.EmeraldBright,
+                        color = ObsidianColors.EmeraldBright,
                         maxLines = 1
                     )
                 }
@@ -2752,9 +2408,9 @@ private fun EmergencyFundBreakdownCard(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "-${FinanceMath.formatPhpCurrency(efItem.amount, masked = isPrivacyMode)}",
+                            text = "-${FinanceMath.formatPhpCurrency(efItem.amount)}",
                             style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
-                            color = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.Danger,
+                            color = ObsidianColors.Danger,
                             maxLines = 1
                         )
                     }
@@ -2787,10 +2443,9 @@ private fun EmergencyFundBreakdownCard(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = if (isPrivacyMode) "••••••" else "$sign${FinanceMath.formatPhpCurrency(tx.amount)}",
+                            text = "$sign${FinanceMath.formatPhpCurrency(tx.amount)}",
                             style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
                             color = when {
-                                isPrivacyMode -> ObsidianColors.TextSecondary
                                 isInbound -> ObsidianColors.EmeraldPrimary
                                 else -> ObsidianColors.Danger
                             },
@@ -2816,9 +2471,9 @@ private fun EmergencyFundBreakdownCard(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = FinanceMath.formatPhpCurrency(plan.settledEmergencyBalance, masked = isPrivacyMode),
+                    text = FinanceMath.formatPhpCurrency(plan.settledEmergencyBalance),
                     style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
-                    color = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.SkyBlue,
+                    color = ObsidianColors.SkyBlue,
                     maxLines = 1
                 )
             }
@@ -2837,9 +2492,9 @@ private fun EmergencyFundBreakdownCard(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = FinanceMath.formatPhpCurrency(plan.monthEmergencyPlanRemaining, masked = isPrivacyMode),
+                    text = FinanceMath.formatPhpCurrency(plan.monthEmergencyPlanRemaining),
                     style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
-                    color = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.EmeraldPrimary,
+                    color = ObsidianColors.EmeraldPrimary,
                     maxLines = 1
                 )
             }
@@ -2858,9 +2513,9 @@ private fun EmergencyFundBreakdownCard(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = FinanceMath.formatPhpCurrency(plan.projectedEmergencyBalance, masked = isPrivacyMode),
+                    text = FinanceMath.formatPhpCurrency(plan.projectedEmergencyBalance),
                     style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
-                    color = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.EmeraldBright,
+                    color = ObsidianColors.EmeraldBright,
                     maxLines = 1
                 )
             }
@@ -2871,7 +2526,6 @@ private fun EmergencyFundBreakdownCard(
 @Composable
 private fun BudgetBreakdownList(
     items: List<BudgetBreakdownItem>,
-    isPrivacyMode: Boolean
 ) {
     Surface(
         modifier = Modifier
@@ -2925,9 +2579,9 @@ private fun BudgetBreakdownList(
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = FinanceMath.formatPhpCurrency(item.amount, masked = isPrivacyMode),
+                        text = FinanceMath.formatPhpCurrency(item.amount),
                         style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
-                        color = if (item.amount < 0.0 && !isPrivacyMode) {
+                        color = if (item.amount < 0.0) {
                             ObsidianColors.Danger
                         } else {
                             ObsidianColors.TextSecondary
@@ -2950,8 +2604,7 @@ private fun WaterfallLine(
     emphasized: Boolean = false,
     breakdown: List<BudgetBreakdownItem> = emptyList(),
     isExpanded: Boolean = false,
-    onToggleExpand: (() -> Unit)? = null,
-    isPrivacyMode: Boolean = false
+    onToggleExpand: (() -> Unit)? = null
 ) {
     val canExpand = breakdown.isNotEmpty() && onToggleExpand != null
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -3023,7 +2676,7 @@ private fun WaterfallLine(
             )
         }
         if (canExpand && isExpanded) {
-            BudgetBreakdownList(items = breakdown, isPrivacyMode = isPrivacyMode)
+            BudgetBreakdownList(items = breakdown)
         }
     }
 }
@@ -3031,7 +2684,6 @@ private fun WaterfallLine(
 @Composable
 private fun VariableBillsCard(
     bills: List<VariableBillStatus>,
-    isPrivacyMode: Boolean,
     isExpanded: Boolean = true,
     onToggleExpand: () -> Unit = {},
     onToggleSettled: (recurringId: String, nextSettled: Boolean) -> Unit
@@ -3114,9 +2766,9 @@ private fun VariableBillsCard(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${FinanceMath.formatPhpCurrency(vb.actual, masked = isPrivacyMode)} of ${FinanceMath.formatPhpCurrency(vb.cap, masked = isPrivacyMode)} cap",
+                            text = "${FinanceMath.formatPhpCurrency(vb.actual)} of ${FinanceMath.formatPhpCurrency(vb.cap)} cap",
                             style = MonoStyle.copy(fontSize = 12.sp),
-                            color = if (isOver && !isPrivacyMode) ObsidianColors.Danger else ObsidianColors.TextSecondary,
+                            color = if (isOver) ObsidianColors.Danger else ObsidianColors.TextSecondary,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -3165,13 +2817,13 @@ private fun VariableBillsCard(
 
                 if (isOver) {
                     Text(
-                        text = "Over cap by ${FinanceMath.formatPhpCurrency(vb.overage, masked = isPrivacyMode)} — deducted from Wants immediately",
+                        text = "Over cap by ${FinanceMath.formatPhpCurrency(vb.overage)} — deducted from Wants immediately",
                         style = MaterialTheme.typography.bodySmall,
                         color = ObsidianColors.Danger
                     )
                 } else if (vb.isSettled && vb.leftover > 0.0) {
                     Text(
-                        text = "Settled: +${FinanceMath.formatPhpCurrency(vb.spilloverToWants, compact = true, masked = isPrivacyMode)} Wants · +${FinanceMath.formatPhpCurrency(vb.spilloverToEmergency, compact = true, masked = isPrivacyMode)} Emergency (${vb.spilloverWantsPct.roundToInt()}/${100 - vb.spilloverWantsPct.roundToInt()})",
+                        text = "Settled: +${FinanceMath.formatPhpCurrency(vb.spilloverToWants, compact = true)} Wants · +${FinanceMath.formatPhpCurrency(vb.spilloverToEmergency, compact = true)} Emergency (${vb.spilloverWantsPct.roundToInt()}/${100 - vb.spilloverWantsPct.roundToInt()})",
                         style = MaterialTheme.typography.bodySmall,
                         color = ObsidianColors.EmeraldPrimary
                     )
@@ -3196,7 +2848,6 @@ private fun SinkingFundsCard(
     allFunds: List<SinkingFund>,
     totalMonthly: Double,
     monthSinkingSpent: Double,
-    isPrivacyMode: Boolean,
     isExpanded: Boolean = true,
     onToggleExpand: () -> Unit = {},
     onAddFund: () -> Unit,
@@ -3227,9 +2878,9 @@ private fun SinkingFundsCard(
                     color = ObsidianColors.TextPrimary
                 )
                 val subtitleText = buildString {
-                    append("Monthly set-aside: ${FinanceMath.formatPhpCurrency(totalMonthly, masked = isPrivacyMode)}")
+                    append("Monthly set-aside: ${FinanceMath.formatPhpCurrency(totalMonthly)}")
                     if (monthSinkingSpent > 0.0) {
-                        append(" · Spent ${FinanceMath.formatPhpCurrency(monthSinkingSpent, compact = true, masked = isPrivacyMode)}")
+                        append(" · Spent ${FinanceMath.formatPhpCurrency(monthSinkingSpent, compact = true)}")
                     }
                 }
                 Text(
@@ -3273,7 +2924,7 @@ private fun SinkingFundsCard(
         if (contributions.isEmpty()) {
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Save monthly for upcoming goals like annual insurance or car maintenance.",
+                text = "Save monthly toward a goal.",
                 style = MaterialTheme.typography.bodySmall,
                 color = ObsidianColors.TextMuted
             )
@@ -3382,7 +3033,7 @@ private fun SinkingFundsCard(
                         }
                         if (contrib.spentFromFund > 0.0) {
                             SinkingStatusBadge(
-                                text = "Spent ${FinanceMath.formatPhpCurrency(contrib.spentFromFund, compact = true, masked = isPrivacyMode)}",
+                                text = "Spent ${FinanceMath.formatPhpCurrency(contrib.spentFromFund, compact = true)}",
                                 color = ObsidianColors.Danger
                             )
                         }
@@ -3403,12 +3054,12 @@ private fun SinkingFundsCard(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "${FinanceMath.formatPhpCurrency(contrib.effectiveSaved, compact = true, masked = isPrivacyMode)} / ${FinanceMath.formatPhpCurrency(fund.targetAmount, compact = true, masked = isPrivacyMode)}",
+                            text = "${FinanceMath.formatPhpCurrency(contrib.effectiveSaved, compact = true)} / ${FinanceMath.formatPhpCurrency(fund.targetAmount, compact = true)}",
                             style = MonoStyle.copy(fontSize = 12.sp),
                             color = ObsidianColors.TextSecondary
                         )
                         Text(
-                            text = "${FinanceMath.formatPhpCurrency(contrib.monthlySetAside, masked = isPrivacyMode)}/mo",
+                            text = "${FinanceMath.formatPhpCurrency(contrib.monthlySetAside)}/mo",
                             style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                             color = if (contrib.isNotStartedYet || contrib.isPastTarget) ObsidianColors.TextMuted else ObsidianColors.ElectricViolet
                         )
@@ -3476,7 +3127,7 @@ private fun SinkingFundsCard(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "${FinanceMath.formatPhpCurrency(fund.savedAmount, compact = true, masked = isPrivacyMode)} / ${FinanceMath.formatPhpCurrency(fund.targetAmount, compact = true, masked = isPrivacyMode)}",
+                                        text = "${FinanceMath.formatPhpCurrency(fund.savedAmount, compact = true)} / ${FinanceMath.formatPhpCurrency(fund.targetAmount, compact = true)}",
                                         style = MonoStyle.copy(fontSize = 11.sp),
                                         color = ObsidianColors.TextMuted
                                     )
@@ -3555,7 +3206,6 @@ private fun SinkingStatusBadge(
 @Composable
 private fun FlexibleMonthlyCard(
     items: List<FlexiblePendingItem>,
-    isPrivacyMode: Boolean,
     isExpanded: Boolean = true,
     onToggleExpand: () -> Unit = {},
     onLogItem: (FlexiblePendingItem) -> Unit
@@ -3635,9 +3285,9 @@ private fun FlexibleMonthlyCard(
                     )
                     Text(
                         text = if (item.isSettledThisMonth) {
-                            "Logged ${FinanceMath.formatPhpCurrency(item.postedThisMonth, masked = isPrivacyMode)}"
+                            "Logged ${FinanceMath.formatPhpCurrency(item.postedThisMonth)}"
                         } else {
-                            "Expected ${FinanceMath.formatPhpCurrency(rule.amount, masked = isPrivacyMode)}"
+                            "Expected ${FinanceMath.formatPhpCurrency(rule.amount)}"
                         },
                         style = MonoStyle.copy(fontSize = 12.sp),
                         color = if (item.isSettledThisMonth) ObsidianColors.EmeraldPrimary else ObsidianColors.TextSecondary,
@@ -3742,11 +3392,10 @@ private fun CategoryExclusionTrigger(
 @Composable
 private fun RecentTxRow(
     item: RecentTxItem,
-    isPrivacyMode: Boolean
 ) {
     val isIncome = item.type.equals("income", ignoreCase = true)
     val amountColor = if (isIncome) ObsidianColors.EmeraldPrimary else ObsidianColors.Danger
-    val prefix = if (isPrivacyMode) "" else if (isIncome) "+" else "-"
+    val prefix = if (isIncome) "+" else "-"
     val dateLabel = FinanceMath.formatDateDisplay(item.dateStr, "MMM dd")
 
     Row(
@@ -3806,7 +3455,7 @@ private fun RecentTxRow(
         Spacer(modifier = Modifier.width(10.dp))
 
         Text(
-            text = "$prefix${FinanceMath.formatPhpCurrency(item.amount, masked = isPrivacyMode)}",
+            text = "$prefix${FinanceMath.formatPhpCurrency(item.amount)}",
             style = MonoStyle.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold),
             color = amountColor,
             maxLines = 1
@@ -3927,7 +3576,6 @@ private fun CategoryExclusionSheet(
 @Composable
 private fun WantsCategorySummaryCard(
     categories: List<WantsCategoryItem>,
-    isPrivacyMode: Boolean
 ) {
     Surface(
         modifier = Modifier
@@ -3962,7 +3610,7 @@ private fun WantsCategorySummaryCard(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = FinanceMath.formatPhpCurrency(cat.amount, masked = isPrivacyMode),
+                        text = FinanceMath.formatPhpCurrency(cat.amount),
                         style = MonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
                         color = ObsidianColors.TextSecondary,
                         maxLines = 1
@@ -3976,7 +3624,6 @@ private fun WantsCategorySummaryCard(
 @Composable
 private fun ExtraWindfallIncomeCard(
     plan: BudgetPlanSummary,
-    isPrivacyMode: Boolean,
     onAssignIncome: (String) -> Unit
 ) {
     ObsidianSurfaceCard(
@@ -3997,7 +3644,7 @@ private fun ExtraWindfallIncomeCard(
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = "Tracked separately — does not shift your base monthly percentages",
+                    text = "Tracked outside the monthly plan",
                     style = MaterialTheme.typography.bodySmall,
                     color = ObsidianColors.TextSecondary
                 )
@@ -4065,9 +3712,9 @@ private fun ExtraWindfallIncomeCard(
                         }
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "+${FinanceMath.formatPhpCurrency(item.amount, masked = isPrivacyMode)}",
+                            text = "+${FinanceMath.formatPhpCurrency(item.amount)}",
                             style = MonoStyle.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
-                            color = if (isPrivacyMode) ObsidianColors.TextSecondary else targetColor,
+                            color = targetColor,
                             maxLines = 1
                         )
                     }
@@ -4108,9 +3755,9 @@ private fun ExtraWindfallIncomeCard(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = FinanceMath.formatPhpCurrency(item.amount, masked = isPrivacyMode),
+                                text = FinanceMath.formatPhpCurrency(item.amount),
                                 style = MonoStyle.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
-                                color = if (isPrivacyMode) ObsidianColors.TextSecondary else ObsidianColors.TextPrimary,
+                                color = ObsidianColors.TextPrimary,
                                 maxLines = 1
                             )
                         }
@@ -4163,7 +3810,6 @@ private fun ExtraWindfallIncomeCard(
 @Composable
 private fun CreditCardBillingCyclesCard(
     statements: List<CreditCardStatement>,
-    isPrivacyMode: Boolean,
     onOpenStatements: (cardId: String?) -> Unit
 ) {
     ObsidianSurfaceCard(
@@ -4265,7 +3911,7 @@ private fun CreditCardBillingCyclesCard(
                             if (stmt.hasBillingCycle) {
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = FinanceMath.formatPhpCurrency(stmt.totalAmount, masked = isPrivacyMode),
+                                    text = FinanceMath.formatPhpCurrency(stmt.totalAmount),
                                     style = MonoStyle.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold),
                                     color = ObsidianColors.TextPrimary,
                                     maxLines = 1
@@ -4275,7 +3921,7 @@ private fun CreditCardBillingCyclesCard(
 
                         if (!stmt.hasBillingCycle) {
                             Text(
-                                text = "Set cut-off day in Settings → Payment Methods to track billing cycles.",
+                                text = "Set a cut-off day in Settings → Payment Methods.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = ObsidianColors.TextSecondary
                             )

@@ -505,7 +505,7 @@ fun IncomeFormSheet(
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = "This date is before Dec 2026. It will still be saved, but monthly views start at Dec 2026.",
+                            text = "Before Dec 2026 · hidden from monthly views",
                             style = MaterialTheme.typography.bodySmall,
                             color = ObsidianColors.Warning
                         )
