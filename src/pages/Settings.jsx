@@ -438,10 +438,6 @@ const BackupsExportTab = ({ user, categories, paymentMethods, wallets, templates
           <div className="set-ai-export-body">
             <div className="set-ai-export-copy">
               <h3>Export, Verify, Restore &amp; Import</h3>
-              <p>
-                Download CSV/JSON snapshots, verify backup files, restore safely with Merge or
-                Replace All, or import bank/GCash CSV statements with automatic duplicate detection.
-              </p>
             </div>
 
             <div className="set-backup-actions">
@@ -1163,7 +1159,7 @@ const Settings = () => {
           // Ignore storage errors
         }
         showToast(
-          'Notifications are blocked in your browser settings. Allow notifications for this site to enable alerts.',
+          'Notifications are blocked in browser settings.',
           'warning',
         );
       } else {
@@ -1252,12 +1248,12 @@ const Settings = () => {
   };
 
   const webNotifStatusText = !notificationsSupported
-    ? 'Not supported in this browser. Upcoming alerts still appear in the topbar bell.'
+    ? 'Not supported in this browser.'
     : notifPermission === 'denied'
-      ? 'Blocked by your browser settings. Re-enable notifications for this site to receive alerts.'
+      ? 'Blocked in browser settings.'
       : webBillNotifsEnabled && notifPermission === 'granted'
-        ? 'Active. You will get up to one browser notification per due bill or debt each day.'
-        : 'Off. Turn on to allow browser alerts when upcoming bills, credit card statements, or debts are due.';
+        ? 'On · one alert per due item each day'
+        : 'Off';
 
   return (
     <div className="settings-page">
@@ -1590,7 +1586,7 @@ const Settings = () => {
                     Auto-sort categories by usage &amp; description
                   </label>
                   <span className="set-pm-cycle-pill">
-                    Prioritizes frequently used categories and matches merchant keywords as you type
+                    Suggests categories as you type
                   </span>
                 </div>
                 <button
@@ -1752,7 +1748,7 @@ const Settings = () => {
               <div className="set-list">
                 {templates.length === 0 ? (
                   <p className="set-empty-note">
-                    No templates yet. Save frequent purchases below for 1-tap logging in Expenses.
+                    No templates yet.
                   </p>
                 ) : (
                   templates.map((tpl) => {

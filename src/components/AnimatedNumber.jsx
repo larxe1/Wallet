@@ -4,7 +4,6 @@ import { formatCurrency } from '../utils/format';
 
 export default function AnimatedNumber({
   value = 0,
-  masked = false,
   compact = false,
   prefix = '',
   suffix = '',
@@ -24,13 +23,13 @@ export default function AnimatedNumber({
   const [displayValue, setDisplayValue] = useState(numericValue);
 
   useEffect(() => {
-    if (shouldReduceMotion || masked) {
+    if (shouldReduceMotion) {
       motionValue.jump(numericValue);
       setDisplayValue(numericValue);
       return;
     }
     motionValue.set(numericValue);
-  }, [numericValue, masked, shouldReduceMotion, motionValue]);
+  }, [numericValue, shouldReduceMotion, motionValue]);
 
   useEffect(() => {
     const unsubscribe = springValue.on('change', (latest) => {
@@ -40,22 +39,10 @@ export default function AnimatedNumber({
     return unsubscribe;
   }, [springValue]);
 
-  if (masked) {
-    return (
-      <span
-        className={`animated-number is-masked ${className}`.trim()}
-        style={{ fontVariantNumeric: 'tabular-nums' }}
-        aria-label="Hidden amount"
-      >
-        ••••••
-      </span>
-    );
-  }
-
   const valToFormat = shouldReduceMotion ? numericValue : displayValue;
   const formatted = formatFn
     ? formatFn(valToFormat)
-    : formatCurrency(valToFormat, { compact, masked: false });
+    : formatCurrency(valToFormat, { compact });
 
   return (
     <span

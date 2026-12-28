@@ -420,7 +420,7 @@ const DebtFormModal = ({ isOpen, onClose, onSave, debt }) => {
               {isIOwe ? (
                 <div className="ww-receipt-card" role="note">
                   <span className="ww-receipt-hint">
-                    When you settle this debt, you can optionally log each repayment as an Expense (Essential or Wants).
+                    Repayments can be logged as expenses.
                   </span>
                 </div>
               ) : (

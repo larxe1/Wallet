@@ -381,8 +381,7 @@ const Recurring = () => {
           </div>
           <h2>No recurring rules yet</h2>
           <p>
-            Automate rent, salaries, variable utility caps, and flexible monthly items so Money
-            Tracker plans your cashflow accurately.
+            Add rent, salaries, and subscriptions.
           </p>
           <button type="button" className="rec-add-btn" onClick={() => setIsFormOpen(true)}>
             <Plus size={16} strokeWidth={2.4} aria-hidden="true" />

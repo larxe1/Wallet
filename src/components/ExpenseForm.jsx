@@ -250,14 +250,14 @@ const ExpenseForm = ({
   const routingHint = (() => {
     if (useEmergencyFund) {
       return utilitiesBudgetActive
-        ? "Deducts from your Emergency Fund (won't affect Wants, Grocery, or Utilities)"
+        ? "From Emergency Fund"
         : "Deducts from your Emergency Fund (won't affect Wants or Grocery)";
     }
     if (useSinkingFund) {
       if (selectedSinkingFund) {
         return utilitiesBudgetActive
-          ? `Deducts from Sinking Fund: ${selectedSinkingFund.name} (won't affect Wants, Grocery, or Utilities)`
-          : `Deducts from Sinking Fund: ${selectedSinkingFund.name} (won't affect Wants or Grocery)`;
+          ? `From ${selectedSinkingFund.name}`
+          : `From ${selectedSinkingFund.name}`;
       }
       return 'Select a Sinking Fund to deduct from';
     }

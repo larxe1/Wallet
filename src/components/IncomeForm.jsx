@@ -235,7 +235,7 @@ const IncomeForm = ({
       return;
     }
     if (budgetAllocation === 'sinking' && !sinkingFundId) {
-      setWalletError('Select a sinking fund for this deposit, or choose another destination.');
+      setWalletError('Pick a sinking fund.');
       return;
     }
 

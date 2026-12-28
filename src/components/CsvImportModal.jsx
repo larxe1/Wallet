@@ -438,7 +438,7 @@ const CsvImportModal = ({
                 <div>
                   <h2 id={titleId}>Import Bank / GCash CSV</h2>
                   <p className="csv-subtitle">
-                    Review statement rows, override column mapping, and skip duplicates automatically.
+                    Review rows and mapping. Duplicates are skipped.
                   </p>
                 </div>
               </div>

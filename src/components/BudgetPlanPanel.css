@@ -547,10 +547,8 @@
 }
 
 .bp-wf-popover-subtitle {
-  font-size: 0.64rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
+  font-size: 0.72rem;
+  font-weight: 600;
   color: var(--text-muted, #6E857D);
   margin-bottom: 4px;
 }

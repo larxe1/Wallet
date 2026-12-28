@@ -174,7 +174,7 @@ const BackupRestoreModal = ({ isOpen, onClose, userId, onRestoreComplete }) => {
                 <div>
                   <h2 id={titleId}>Restore JSON Backup</h2>
                   <p className="br-subtitle">
-                    Validate a snapshot and merge safely or replace all account records.
+                    Merge or replace from a backup file.
                   </p>
                 </div>
               </div>
@@ -310,7 +310,7 @@ const BackupRestoreModal = ({ isOpen, onClose, userId, onRestoreComplete }) => {
                           <div>
                             <strong>Replace All</strong>
                             <small>
-                              Deletes existing records for your account, then restores this backup.
+                              Deletes current records, then restores.
                             </small>
                           </div>
                         </button>

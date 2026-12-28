@@ -240,7 +240,7 @@ const DebtSettleModal = ({
         return;
       }
       if (budgetAllocation === 'sinking' && !sinkingFundId) {
-        setFormError('Select a sinking fund for this deposit, or choose another destination.');
+        setFormError('Pick a sinking fund.');
         return;
       }
       if (budgetAllocation === 'split') {
