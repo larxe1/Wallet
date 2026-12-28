@@ -1,6 +1,6 @@
 {
-  "version": "2.0.2",
-  "build": 18,
-  "releasedAt": "2026-12-25T12:30:00Z",
-  "releaseNotes": "Added a direct in-app Android APK self-updater with automatic update detection from the GitHub Releases CDN, streaming download with SHA-256 and signing-key verification, automatic resume after granting install permission, and Android 14/15 PackageInstaller support without requiring Obtainium. Also enforced CI version lockstep between version.json and android/app/build.gradle.kts and published APK size and SHA-256 metadata in release version.json."
+  "version": "2.1.0",
+  "build": 19,
+  "releasedAt": "2026-12-28T09:00:00Z",
+  "releaseNotes": "Minimal UI overhaul. The Dashboard now opens to just Cash on Hand, Expense and Income buttons, and recent transactions, with Budget, Bills, Funds, Insights, and Debts collapsed into single-line rows. The Android home widget shows only the most recent expense plus Expense, Income, and Debt buttons. Quick Log has an always-visible calculator keypad. Helper text is shorter across the app and leftover Privacy Mode masking code is removed."
 }

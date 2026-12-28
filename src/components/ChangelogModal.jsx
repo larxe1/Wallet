@@ -5,6 +5,16 @@ import './ChangelogModal.css';
 
 const CHANGELOG = [
   {
+    version: 'v2.1.0',
+    date: '2026-12-28',
+    changes: [
+      'Minimal Dashboard on Web and Android: opens to Cash on Hand, Expense and Income buttons, and recent transactions, with everything else collapsed into single-line rows',
+      'Android home widget now shows only your most recent expense plus Expense, Income, and Debt buttons',
+      'Android Quick Log has an always-visible calculator keypad with a live result',
+      'Shorter labels and helper text across the app, and leftover Privacy Mode masking code removed',
+    ],
+  },
+  {
     version: 'v2.0.2',
     date: '2026-12-25',
     changes: [
