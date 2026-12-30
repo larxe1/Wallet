@@ -327,7 +327,7 @@ const Layout = () => {
         const res = await addMultipleExpenses(batch);
         if (res?.error) {
           showToast(res.error, 'error');
-          return;
+          return false;
         }
         if (expenseData.description && expenseData.category_id) {
           recordKeywordUsage(expenseData.description, expenseData.category_id);
@@ -337,7 +337,7 @@ const Layout = () => {
         const res = await addExpense(expenseData);
         if (res?.error) {
           showToast(res.error, 'error');
-          return;
+          return false;
         }
         if (Array.isArray(_groupSplitDebts) && _groupSplitDebts.length > 0) {
           const debtRes = await createDebtsBatch(_groupSplitDebts);
@@ -361,8 +361,10 @@ const Layout = () => {
       if (!options?.keepOpen) {
         setIsQuickAddOpen(false);
       }
+      return true;
     } catch (err) {
       showToast(err?.message || 'Failed to save expense', 'error');
+      return false;
     }
   };
 

@@ -28,6 +28,7 @@ import { format, addMonths } from 'date-fns';
 import { useActivePeriod } from '../context/ActivePeriodContext';
 import { useExpenses } from '../hooks/useExpenses';
 import { useExpenseTemplates } from '../hooks/useExpenseTemplates';
+import { createSubmitGuard } from '../utils/submitGuard';
 import { useRecurring } from '../hooks/useRecurring';
 import { useDebts } from '../hooks/useDebts';
 import { useWallets } from '../hooks/useWallets';
@@ -223,7 +224,11 @@ const Expenses = () => {
     return `${String(selectedYear).padStart(4, '0')}-${String(selectedMonth + 1).padStart(2, '0')}-01`;
   }, [isCurrentMonth, selectedYear, selectedMonth]);
 
+  const [quickLogGuard] = useState(() => createSubmitGuard());
+  const [loggingTemplateId, setLoggingTemplateId] = useState(null);
+
   const handleQuickLogTemplate = async (tpl) => {
+    if (quickLogGuard.isInFlight) return;
     const walletId = getPrimaryWalletId(wallets);
     if (!walletId) {
       showToast('No active wallet found to log this template.', 'error');
@@ -235,6 +240,8 @@ const Expenses = () => {
       handlePrefillTemplate(tpl);
       return;
     }
+    if (!quickLogGuard.tryAcquire()) return;
+    setLoggingTemplateId(tpl.id);
     const payload = {
       amount: Number(tpl.amount),
       description: tpl.description || tpl.name,
@@ -244,25 +251,30 @@ const Expenses = () => {
       expense_date: quickLogDate,
       expense_class: tpl.expense_class === 'essential' ? 'essential' : 'non_essential',
     };
-    const res = await addExpense(payload);
-    if (res?.error) {
-      showToast(`Failed to log template: ${res.error}`, 'error');
-      return;
-    }
-    const createdId = res?.data?.id;
-    refreshAllExpenses();
-    showToast(`Logged ${tpl.name} (${formatCurrency(tpl.amount)})`, 'success', {
-      actionLabel: createdId ? 'Undo' : undefined,
-      onAction: createdId
-        ? async () => {
-            const delRes = await deleteExpense(createdId);
-            if (!delRes?.error) {
-              showToast('Template expense undone', 'info');
-              refreshAllExpenses();
+    try {
+      const res = await addExpense(payload);
+      if (res?.error) {
+        showToast(`Failed to log template: ${res.error}`, 'error');
+        return;
+      }
+      const createdId = res?.data?.id;
+      refreshAllExpenses();
+      showToast(`Logged ${tpl.name} (${formatCurrency(tpl.amount)})`, 'success', {
+        actionLabel: createdId ? 'Undo' : undefined,
+        onAction: createdId
+          ? async () => {
+              const delRes = await deleteExpense(createdId);
+              if (!delRes?.error) {
+                showToast('Template expense undone', 'info');
+                refreshAllExpenses();
+              }
             }
-          }
-        : undefined,
-    });
+          : undefined,
+      });
+    } finally {
+      quickLogGuard.release();
+      setLoggingTemplateId(null);
+    }
   };
 
   const handlePrefillTemplate = (tpl) => {
@@ -1014,9 +1026,12 @@ const Expenses = () => {
                   type="button"
                   className="exp-template-log-btn"
                   onClick={() => handleQuickLogTemplate(tpl)}
+                  disabled={Boolean(loggingTemplateId)}
                   title={`1-tap log ${tpl.name} (${formatCurrency(tpl.amount)}) on ${quickLogDate}`}
                 >
-                  <span className="exp-template-name">{tpl.name}</span>
+                  <span className="exp-template-name">
+                    {loggingTemplateId === tpl.id ? 'Logging...' : tpl.name}
+                  </span>
                   <span className="exp-template-amt tabular-nums">
                     {formatCurrency(tpl.amount)}
                   </span>
@@ -1025,6 +1040,7 @@ const Expenses = () => {
                   type="button"
                   className="exp-template-edit-btn"
                   onClick={() => handlePrefillTemplate(tpl)}
+                  disabled={Boolean(loggingTemplateId)}
                   aria-label={`Prefill form with ${tpl.name}`}
                   title="Edit before saving"
                 >
@@ -1448,7 +1464,7 @@ const Expenses = () => {
             const res = await updateExpense(editingExpense.id, cleanExpense);
             if (res?.error) {
               showToast(`Failed to update expense: ${res.error}`, 'error');
-              return;
+              return false;
             }
             if (
               cleanExpense.description &&
@@ -1480,7 +1496,7 @@ const Expenses = () => {
             const res = await addMultipleExpenses(expensesToCreate);
             if (res?.error) {
               showToast(`Failed to create installments: ${res.error}`, 'error');
-              return;
+              return false;
             }
             if (cleanExpense.description && cleanExpense.category_id) {
               recordKeywordUsage(cleanExpense.description, cleanExpense.category_id);
@@ -1490,7 +1506,7 @@ const Expenses = () => {
             const res = await addExpense(cleanExpense);
             if (res?.error) {
               showToast(`Failed to add expense: ${res.error}`, 'error');
-              return;
+              return false;
             }
             if (Array.isArray(_groupSplitDebts) && _groupSplitDebts.length > 0) {
               const debtRes = await createDebtsBatch(_groupSplitDebts);
@@ -1516,6 +1532,7 @@ const Expenses = () => {
           if (!options?.keepOpen) {
             handleCloseForm();
           }
+          return true;
         }}
         wallets={wallets}
         categories={categories}

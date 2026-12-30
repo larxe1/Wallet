@@ -40,6 +40,7 @@ import {
   LEDGER_START_YEAR,
   getPrimaryWalletId,
 } from '../utils/ledgerStart';
+import { createSubmitGuard } from '../utils/submitGuard';
 import CalendarView from '../components/CalendarView';
 import ExpenseForm from '../components/ExpenseForm';
 import IncomeForm from '../components/IncomeForm';
@@ -265,7 +266,11 @@ const Calendar = () => {
     setFlexDate(getDefaultFlexDate());
   };
 
+  const [flexSubmitGuard] = useState(() => createSubmitGuard());
+  const [savingFlexId, setSavingFlexId] = useState(null);
+
   const handleConfirmFlex = async (item) => {
+    if (flexSubmitGuard.isInFlight) return;
     const amt = Number(flexAmount);
     if (!amt || amt <= 0) return;
     const rule = item.rule;
@@ -275,52 +280,60 @@ const Calendar = () => {
       return;
     }
 
+    if (!flexSubmitGuard.tryAcquire()) return;
+    setSavingFlexId(rule.id);
+
     const isIncome = String(rule.type || 'expense').toLowerCase() === 'income';
     const targetDate = flexDate || getDefaultFlexDate();
 
-    if (isIncome) {
-      const res = await addIncome({
-        amount: amt,
-        description: rule.description || 'Flexible Income',
-        wallet_id: walletId,
-        income_date: targetDate,
-        recurring_id: rule.id,
-        budget_allocation: 'budget',
-      });
-      if (res?.error) {
-        showToast(res.error, 'error');
-        return;
+    try {
+      if (isIncome) {
+        const res = await addIncome({
+          amount: amt,
+          description: rule.description || 'Flexible Income',
+          wallet_id: walletId,
+          income_date: targetDate,
+          recurring_id: rule.id,
+          budget_allocation: 'budget',
+        });
+        if (res?.error) {
+          showToast(res.error, 'error');
+          return;
+        }
+        if (!rule.last_posted_date || targetDate >= rule.last_posted_date) {
+          await updateRecurring(rule.id, { last_posted_date: targetDate });
+        }
+        showToast('Income logged', 'success');
+        refreshSuppression();
+      } else {
+        const res = await addExpense({
+          amount: amt,
+          description: rule.description || rule.categories?.name || 'Flexible Expense',
+          wallet_id: walletId,
+          category_id: rule.category_id || categories[0]?.id || null,
+          payment_method_id: rule.payment_method_id || paymentMethods[0]?.id || null,
+          expense_date: targetDate,
+          is_recurring: true,
+          recurring_id: rule.id,
+          expense_class: resolveRecurringExpenseClass(rule),
+          variable_bill_id: rule.is_variable_bill ? rule.id : null,
+        });
+        if (res?.error) {
+          showToast(res.error, 'error');
+          return;
+        }
+        if (!rule.last_posted_date || targetDate >= rule.last_posted_date) {
+          await updateRecurring(rule.id, { last_posted_date: targetDate });
+        }
+        showToast('Expense logged', 'success');
+        refreshSuppression();
       }
-      if (!rule.last_posted_date || targetDate >= rule.last_posted_date) {
-        await updateRecurring(rule.id, { last_posted_date: targetDate });
-      }
-      showToast('Income logged', 'success');
-      refreshSuppression();
-    } else {
-      const res = await addExpense({
-        amount: amt,
-        description: rule.description || rule.categories?.name || 'Flexible Expense',
-        wallet_id: walletId,
-        category_id: rule.category_id || categories[0]?.id || null,
-        payment_method_id: rule.payment_method_id || paymentMethods[0]?.id || null,
-        expense_date: targetDate,
-        is_recurring: true,
-        recurring_id: rule.id,
-        expense_class: resolveRecurringExpenseClass(rule),
-        variable_bill_id: rule.is_variable_bill ? rule.id : null,
-      });
-      if (res?.error) {
-        showToast(res.error, 'error');
-        return;
-      }
-      if (!rule.last_posted_date || targetDate >= rule.last_posted_date) {
-        await updateRecurring(rule.id, { last_posted_date: targetDate });
-      }
-      showToast('Expense logged', 'success');
-      refreshSuppression();
+      setConfirmFlexId(null);
+      setFlexAmount('');
+    } finally {
+      flexSubmitGuard.release();
+      setSavingFlexId(null);
     }
-    setConfirmFlexId(null);
-    setFlexAmount('');
   };
 
   return (
@@ -440,6 +453,7 @@ const Calendar = () => {
                       <button
                         type="button"
                         className="cal-flex-action-btn"
+                        disabled={Boolean(savingFlexId)}
                         onClick={() =>
                           isConfirming
                             ? setConfirmFlexId(null)
@@ -470,14 +484,16 @@ const Calendar = () => {
                       <button
                         type="button"
                         className="cal-flex-save-btn"
+                        disabled={Boolean(savingFlexId)}
                         onClick={() => handleConfirmFlex(item)}
                       >
                         <Check size={14} aria-hidden="true" />
-                        <span>Confirm</span>
+                        <span>{savingFlexId === item.rule.id ? 'Saving...' : 'Confirm'}</span>
                       </button>
                       <button
                         type="button"
                         className="cal-flex-cancel-btn"
+                        disabled={Boolean(savingFlexId)}
                         onClick={() => setConfirmFlexId(null)}
                       >
                         Cancel
@@ -844,7 +860,7 @@ const Calendar = () => {
             const res = await updateExpense(editingExpense.id, cleanExpense);
             if (res?.error) {
               showToast(`Failed to update expense: ${res.error}`, 'error');
-              return;
+              return false;
             }
             showToast('Expense updated', 'success');
           } else if (is_installment && installment_months > 1) {
@@ -868,7 +884,7 @@ const Calendar = () => {
             const res = await addMultipleExpenses(expensesToCreate);
             if (res?.error) {
               showToast(`Failed to add installments: ${res.error}`, 'error');
-              return;
+              return false;
             }
             if (cleanExpense.description && cleanExpense.category_id) {
               recordKeywordUsage(cleanExpense.description, cleanExpense.category_id);
@@ -878,7 +894,7 @@ const Calendar = () => {
             const res = await addExpense(cleanExpense);
             if (res?.error) {
               showToast(`Failed to add expense: ${res.error}`, 'error');
-              return;
+              return false;
             }
             if (Array.isArray(_groupSplitDebts) && _groupSplitDebts.length > 0) {
               const debtRes = await createDebtsBatch(_groupSplitDebts);
@@ -905,6 +921,7 @@ const Calendar = () => {
             setShowExpenseForm(false);
             setEditingExpense(null);
           }
+          return true;
         }}
         wallets={wallets}
         categories={categories}

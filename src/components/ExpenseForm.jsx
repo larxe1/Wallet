@@ -38,6 +38,7 @@ import {
   resolveRecurringExpenseClass,
 } from '../utils/budgetMath';
 import { rankCategories } from '../utils/smartCategories';
+import { createSubmitGuard } from '../utils/submitGuard';
 import InlineCalculator from './InlineCalculator';
 import CategoryIcon from './CategoryIcon';
 import './ExpenseForm.css';
@@ -150,6 +151,10 @@ const ExpenseForm = ({
   const [templateName, setTemplateName] = useState('');
   const [savingTemplate, setSavingTemplate] = useState(false);
   const [templateMsg, setTemplateMsg] = useState(null);
+  const [submitGuard] = useState(() => createSubmitGuard());
+  const submitSeqRef = useRef(0);
+  const [submittingMode, setSubmittingMode] = useState(null);
+  const isSubmitting = submittingMode !== null;
 
   const smartConfigRef = useRef({ usageMap, keywordStats, autoSortEnabled });
   smartConfigRef.current = { usageMap, keywordStats, autoSortEnabled };
@@ -342,6 +347,9 @@ const ExpenseForm = ({
       setShowCalc(false);
       setWalletError('');
       setSplitError('');
+      submitSeqRef.current += 1;
+      submitGuard.release();
+      setSubmittingMode(null);
       return;
     }
 
@@ -493,12 +501,13 @@ const ExpenseForm = ({
           setReceiptLightboxOpen(false);
           return;
         }
+        if (isSubmitting) return;
         onClose();
       }
     };
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose, receiptLightboxOpen]);
+  }, [isOpen, onClose, receiptLightboxOpen, isSubmitting]);
 
   const handleApplyTemplate = (tpl) => {
     if (!tpl) return;
@@ -697,7 +706,9 @@ const ExpenseForm = ({
     );
   };
 
-  const submitExpense = (keepOpen = false) => {
+  const submitExpense = async (keepOpen = false) => {
+    if (submitGuard.isInFlight || receiptUploading) return;
+
     const numericAmount = Number(amount);
     if (!numericAmount || numericAmount <= 0) {
       setWalletError('Enter an amount greater than zero.');
@@ -732,8 +743,14 @@ const ExpenseForm = ({
       }
     }
 
+    if (!submitGuard.tryAcquire()) return;
+    const mySeq = submitSeqRef.current + 1;
+    submitSeqRef.current = mySeq;
+
     setWalletError('');
     setSplitError('');
+    const saveAndAnother = Boolean(keepOpen && !isEditing);
+    setSubmittingMode(saveAndAnother ? 'another' : 'save');
 
     try {
       if (paymentMethodId) {
@@ -766,31 +783,39 @@ const ExpenseForm = ({
       payload._groupSplitDebts = splitResult.debts;
     }
 
-    if (keepOpen && !isEditing) {
-      onSave(payload, { keepOpen: true });
-      setAmount('');
-      setDescription('');
-      setSplitEnabled(false);
-      setSplitMode('group');
-      setSplitTotalPeople(2);
-      setSplitIncludeMe(true);
-      setSplitGroupName('');
-      setSplitEqual(true);
-      setSplitParticipants([createSplitParticipant(participantSeqRef.current++)]);
-      setSplitDueDate('');
-      setSplitRefundManual(false);
-      setSplitError('');
-      setIsInstallment(false);
-      setInstallmentMonths(2);
-      setReceiptPath(null);
-      setReceiptUrl('');
-      setReceiptError('');
-      setShowCalc(false);
-      requestAnimationFrame(() => {
-        amountInputRef.current?.focus();
-      });
-    } else {
-      onSave(payload);
+    try {
+      const result = saveAndAnother
+        ? await onSave(payload, { keepOpen: true })
+        : await onSave(payload);
+
+      if (submitSeqRef.current === mySeq && saveAndAnother && result !== false && !result?.error) {
+        setAmount('');
+        setDescription('');
+        setSplitEnabled(false);
+        setSplitMode('group');
+        setSplitTotalPeople(2);
+        setSplitIncludeMe(true);
+        setSplitGroupName('');
+        setSplitEqual(true);
+        setSplitParticipants([createSplitParticipant(participantSeqRef.current++)]);
+        setSplitDueDate('');
+        setSplitRefundManual(false);
+        setSplitError('');
+        setIsInstallment(false);
+        setInstallmentMonths(2);
+        setReceiptPath(null);
+        setReceiptUrl('');
+        setReceiptError('');
+        setShowCalc(false);
+        requestAnimationFrame(() => {
+          amountInputRef.current?.focus();
+        });
+      }
+    } finally {
+      if (submitSeqRef.current === mySeq) {
+        submitGuard.release();
+        setSubmittingMode(null);
+      }
     }
   };
 
@@ -800,7 +825,7 @@ const ExpenseForm = ({
   };
 
   const handleOverlayClick = (e) => {
-    if (e.target === e.currentTarget) {
+    if (e.target === e.currentTarget && !isSubmitting) {
       onClose();
     }
   };
@@ -836,6 +861,7 @@ const ExpenseForm = ({
                 type="button"
                 className="ww-modal-close"
                 onClick={onClose}
+                disabled={isSubmitting}
                 aria-label="Close modal"
               >
                 <X size={18} strokeWidth={2.2} aria-hidden="true" />
@@ -1760,7 +1786,12 @@ const ExpenseForm = ({
               )}
 
               <div className="ww-modal-actions">
-                <button type="button" onClick={onClose} className="ww-btn-cancel">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="ww-btn-cancel"
+                  disabled={isSubmitting}
+                >
                   Cancel
                 </button>
                 {!isEditing && (
@@ -1768,13 +1799,21 @@ const ExpenseForm = ({
                     type="button"
                     onClick={() => submitExpense(true)}
                     className="ww-btn-save-another"
-                    disabled={receiptUploading}
+                    disabled={receiptUploading || isSubmitting}
                   >
-                    Save &amp; Add Another
+                    {submittingMode === 'another' ? 'Saving...' : 'Save & Add Another'}
                   </button>
                 )}
-                <button type="submit" className="ww-btn-save" disabled={receiptUploading}>
-                  {isEditing ? 'Save Changes' : 'Save Expense'}
+                <button
+                  type="submit"
+                  className="ww-btn-save"
+                  disabled={receiptUploading || isSubmitting}
+                >
+                  {submittingMode === 'save'
+                    ? 'Saving...'
+                    : isEditing
+                      ? 'Save Changes'
+                      : 'Save Expense'}
                 </button>
               </div>
             </form>

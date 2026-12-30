@@ -720,7 +720,7 @@ const Dashboard = () => {
         res = await addMultipleExpenses(batch);
         if (res?.error) {
           showToast(res.error, 'error');
-          return;
+          return false;
         }
         if (expenseData.description && expenseData.category_id) {
           recordKeywordUsage(expenseData.description, expenseData.category_id);
@@ -733,7 +733,7 @@ const Dashboard = () => {
         res = await addExpense(expenseData);
         if (res?.error) {
           showToast(res.error, 'error');
-          return;
+          return false;
         }
         if (Array.isArray(_groupSplitDebts) && _groupSplitDebts.length > 0) {
           const debtRes = await createDebtsBatch(_groupSplitDebts);
@@ -763,8 +763,10 @@ const Dashboard = () => {
         fetchDashboardData(selectedMonth, selectedYear, timeframe),
         fetchExpenses({ month: selectedMonth + 1, year: selectedYear }),
       ]);
+      return true;
     } catch (err) {
       showToast(err.message || 'Failed to save expense', 'error');
+      return false;
     }
   };
 

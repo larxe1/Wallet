@@ -62,7 +62,9 @@ import com.moneytracker.app.data.repository.MoneyRepository
 import com.moneytracker.app.domain.AiFinanceExport
 import com.moneytracker.app.domain.FinanceMath
 import com.moneytracker.app.domain.SmartCategoryEngine
+import com.moneytracker.app.domain.SubmitGuard
 import com.moneytracker.app.updater.AppUpdateManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -273,6 +275,7 @@ data class DashboardUiState(
     val autoSortCategories: Boolean = true,
     val pendingOfflineCount: Int = 0,
     val isLoading: Boolean = false,
+    val isSavingExpense: Boolean = false,
     val error: String? = null,
     val message: String? = null
 )
@@ -281,6 +284,7 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
 
     private val _uiState = MutableStateFlow(DashboardUiState())
     val uiState: StateFlow<DashboardUiState> = _uiState.asStateFlow()
+    private val expenseSaveGuard = SubmitGuard()
     val pendingOfflineCount: StateFlow<Int> = repository.pendingOfflineCountFlow
     val billReminderSettings: StateFlow<BillReminderSettings> = repository.billReminderSettingsFlow
 
@@ -878,6 +882,13 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
         }
     }
 
+    private fun finishExpenseSave() {
+        expenseSaveGuard.release()
+        if (_uiState.value.isSavingExpense) {
+            _uiState.update { it.copy(isSavingExpense = false) }
+        }
+    }
+
     fun logFlexibleRecurring(
         rule: RecurringTransaction,
         amount: Double = rule.amount,
@@ -885,20 +896,35 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
         paymentMethodId: String? = rule.paymentMethodId,
         onComplete: (Boolean) -> Unit = {}
     ) {
+        if (!expenseSaveGuard.tryAcquire()) return
+        _uiState.update { it.copy(isSavingExpense = true, error = null) }
         viewModelScope.launch {
-            runCatching {
+            try {
                 repository.logFlexibleRecurring(
                     rule = rule,
                     amount = amount,
                     dateStr = dateStr,
                     paymentMethodId = paymentMethodId
                 )
-            }.onSuccess {
-                _uiState.update { it.copy(message = "Logged ${rule.description ?: "recurring item"}") }
+                _uiState.update {
+                    it.copy(
+                        isSavingExpense = false,
+                        message = "Logged ${rule.description ?: "recurring item"}"
+                    )
+                }
                 onComplete(true)
-            }.onFailure { err ->
-                _uiState.update { it.copy(error = err.message ?: "Failed to log recurring item") }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        isSavingExpense = false,
+                        error = err.message ?: "Failed to log recurring item"
+                    )
+                }
                 onComplete(false)
+            } finally {
+                finishExpenseSave()
             }
         }
     }
@@ -955,9 +981,11 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
         sinkingFundId: String? = null,
         onComplete: (Boolean) -> Unit = {}
     ) {
+        if (!expenseSaveGuard.tryAcquire()) return
+        _uiState.update { it.copy(isSavingExpense = true, error = null) }
         viewModelScope.launch {
-            runCatching {
-                repository.addExpense(
+            try {
+                val result = repository.addExpense(
                     walletId = walletId,
                     categoryId = categoryId,
                     paymentMethodId = paymentMethodId,
@@ -970,13 +998,13 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
                     useEmergencyFund = useEmergencyFund,
                     sinkingFundId = sinkingFundId
                 )
-            }.onSuccess { result ->
                 runCatching { repository.recordCategoryKeywordUsage(description, categoryId) }
                 val updatedSmart = repository.getCachedSmartCategoryData()
                 _uiState.update {
                     it.copy(
                         keywordStats = updatedSmart.keywordStats,
                         usageSummaries = updatedSmart.usageSummaries,
+                        isSavingExpense = false,
                         message = when {
                             result.queuedOffline -> "Saved offline — will sync automatically"
                             installmentMonths > 1 -> "Added $installmentMonths-month installment plan"
@@ -985,9 +1013,18 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
                     )
                 }
                 onComplete(true)
-            }.onFailure { err ->
-                _uiState.update { it.copy(error = err.message ?: "Failed to add expense") }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        isSavingExpense = false,
+                        error = err.message ?: "Failed to add expense"
+                    )
+                }
                 onComplete(false)
+            } finally {
+                finishExpenseSave()
             }
         }
     }
@@ -1048,43 +1085,64 @@ class DashboardViewModel(private val repository: MoneyRepository) : ViewModel() 
         splitDrafts: List<GroupSplitDebtDraft>,
         onComplete: (ExpenseGroupSplitResult) -> Unit = {}
     ) {
+        if (!expenseSaveGuard.tryAcquire()) return
+        _uiState.update { it.copy(isSavingExpense = true, error = null) }
         viewModelScope.launch {
-            val result = repository.createExpenseWithGroupSplit(
-                walletId = walletId,
-                categoryId = categoryId,
-                paymentMethodId = paymentMethodId,
-                amount = amount,
-                description = description,
-                expenseDate = expenseDate,
-                installmentMonths = installmentMonths,
-                expenseClass = expenseClass,
-                variableBillId = variableBillId,
-                useEmergencyFund = useEmergencyFund,
-                sinkingFundId = sinkingFundId,
-                splitDrafts = splitDrafts
-            )
-            val updatedSmart = repository.getCachedSmartCategoryData()
-            _uiState.update {
-                it.copy(
-                    keywordStats = updatedSmart.keywordStats,
-                    usageSummaries = updatedSmart.usageSummaries,
-                    error = if (!result.expenseSaved || result.failedBorrowers.isNotEmpty()) {
-                        result.errorMessage
-                    } else {
-                        null
-                    },
-                    message = if (result.expenseSaved && result.failedBorrowers.isEmpty()) {
-                        if (result.debtsCreated > 0) {
-                            "Expense added & ${result.debtsCreated} IOU(s) created"
-                        } else {
-                            "Expense added"
-                        }
-                    } else {
-                        null
-                    }
+            try {
+                val result = repository.createExpenseWithGroupSplit(
+                    walletId = walletId,
+                    categoryId = categoryId,
+                    paymentMethodId = paymentMethodId,
+                    amount = amount,
+                    description = description,
+                    expenseDate = expenseDate,
+                    installmentMonths = installmentMonths,
+                    expenseClass = expenseClass,
+                    variableBillId = variableBillId,
+                    useEmergencyFund = useEmergencyFund,
+                    sinkingFundId = sinkingFundId,
+                    splitDrafts = splitDrafts
                 )
+                val updatedSmart = repository.getCachedSmartCategoryData()
+                _uiState.update {
+                    it.copy(
+                        keywordStats = updatedSmart.keywordStats,
+                        usageSummaries = updatedSmart.usageSummaries,
+                        isSavingExpense = false,
+                        error = if (!result.expenseSaved || result.failedBorrowers.isNotEmpty()) {
+                            result.errorMessage
+                        } else {
+                            null
+                        },
+                        message = if (result.expenseSaved && result.failedBorrowers.isEmpty()) {
+                            if (result.debtsCreated > 0) {
+                                "Expense added & ${result.debtsCreated} IOU(s) created"
+                            } else {
+                                "Expense added"
+                            }
+                        } else {
+                            null
+                        }
+                    )
+                }
+                onComplete(result)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                val failure = ExpenseGroupSplitResult(
+                    expenseSaved = false,
+                    errorMessage = err.message ?: "Failed to add expense"
+                )
+                _uiState.update {
+                    it.copy(
+                        isSavingExpense = false,
+                        error = failure.errorMessage
+                    )
+                }
+                onComplete(failure)
+            } finally {
+                finishExpenseSave()
             }
-            onComplete(result)
         }
     }
 
@@ -1380,6 +1438,7 @@ data class ExpensesUiState(
     val totalAmount: Double = 0.0,
     val averageAmount: Double = 0.0,
     val isLoading: Boolean = false,
+    val isSavingExpense: Boolean = false,
     val error: String? = null,
     val message: String? = null
 ) {
@@ -1393,6 +1452,7 @@ class ExpensesViewModel(private val repository: MoneyRepository) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ExpensesUiState())
     val uiState: StateFlow<ExpensesUiState> = _uiState.asStateFlow()
+    private val expenseSaveGuard = SubmitGuard()
     val pendingOfflineCount: StateFlow<Int> = repository.pendingOfflineCountFlow
 
     init {
@@ -1584,10 +1644,11 @@ class ExpensesViewModel(private val repository: MoneyRepository) : ViewModel() {
         receiptPath: String? = null,
         onComplete: (Boolean) -> Unit = {}
     ) {
+        if (!expenseSaveGuard.tryAcquire()) return
+        _uiState.update { it.copy(isLoading = true, isSavingExpense = true, error = null) }
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, error = null) }
-            runCatching {
-                repository.addExpense(
+            try {
+                val result = repository.addExpense(
                     walletId = walletId,
                     categoryId = categoryId,
                     paymentMethodId = paymentMethodId,
@@ -1601,7 +1662,6 @@ class ExpensesViewModel(private val repository: MoneyRepository) : ViewModel() {
                     sinkingFundId = sinkingFundId,
                     receiptPath = receiptPath
                 )
-            }.onSuccess { result ->
                 runCatching { repository.recordCategoryKeywordUsage(description, categoryId) }
                 val updatedSmart = repository.getCachedSmartCategoryData()
                 _uiState.update {
@@ -1609,6 +1669,7 @@ class ExpensesViewModel(private val repository: MoneyRepository) : ViewModel() {
                         keywordStats = updatedSmart.keywordStats,
                         usageSummaries = updatedSmart.usageSummaries,
                         isLoading = false,
+                        isSavingExpense = false,
                         message = when {
                             result.queuedOffline -> "Saved offline — will sync automatically"
                             installmentMonths > 1 -> "Added $installmentMonths monthly installments"
@@ -1617,10 +1678,27 @@ class ExpensesViewModel(private val repository: MoneyRepository) : ViewModel() {
                     )
                 }
                 onComplete(true)
-            }.onFailure { err ->
-                _uiState.update { it.copy(isLoading = false, error = err.message ?: "Failed to add expense") }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        isSavingExpense = false,
+                        error = err.message ?: "Failed to add expense"
+                    )
+                }
                 onComplete(false)
+            } finally {
+                finishExpenseSave()
             }
+        }
+    }
+
+    private fun finishExpenseSave() {
+        expenseSaveGuard.release()
+        if (_uiState.value.isSavingExpense) {
+            _uiState.update { it.copy(isLoading = false, isSavingExpense = false) }
         }
     }
 
@@ -1639,45 +1717,66 @@ class ExpensesViewModel(private val repository: MoneyRepository) : ViewModel() {
         splitDrafts: List<GroupSplitDebtDraft>,
         onComplete: (ExpenseGroupSplitResult) -> Unit = {}
     ) {
+        if (!expenseSaveGuard.tryAcquire()) return
+        _uiState.update { it.copy(isLoading = true, isSavingExpense = true, error = null) }
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, error = null) }
-            val result = repository.createExpenseWithGroupSplit(
-                walletId = walletId,
-                categoryId = categoryId,
-                paymentMethodId = paymentMethodId,
-                amount = amount,
-                description = description,
-                expenseDate = expenseDate,
-                installmentMonths = installmentMonths,
-                expenseClass = expenseClass,
-                variableBillId = variableBillId,
-                useEmergencyFund = useEmergencyFund,
-                sinkingFundId = sinkingFundId,
-                splitDrafts = splitDrafts
-            )
-            val updatedSmart = repository.getCachedSmartCategoryData()
-            _uiState.update {
-                it.copy(
-                    keywordStats = updatedSmart.keywordStats,
-                    usageSummaries = updatedSmart.usageSummaries,
-                    isLoading = false,
-                    error = if (!result.expenseSaved || result.failedBorrowers.isNotEmpty()) {
-                        result.errorMessage
-                    } else {
-                        null
-                    },
-                    message = if (result.expenseSaved && result.failedBorrowers.isEmpty()) {
-                        if (result.debtsCreated > 0) {
-                            "Expense added & ${result.debtsCreated} IOU(s) created"
-                        } else {
-                            "Expense added"
-                        }
-                    } else {
-                        null
-                    }
+            try {
+                val result = repository.createExpenseWithGroupSplit(
+                    walletId = walletId,
+                    categoryId = categoryId,
+                    paymentMethodId = paymentMethodId,
+                    amount = amount,
+                    description = description,
+                    expenseDate = expenseDate,
+                    installmentMonths = installmentMonths,
+                    expenseClass = expenseClass,
+                    variableBillId = variableBillId,
+                    useEmergencyFund = useEmergencyFund,
+                    sinkingFundId = sinkingFundId,
+                    splitDrafts = splitDrafts
                 )
+                val updatedSmart = repository.getCachedSmartCategoryData()
+                _uiState.update {
+                    it.copy(
+                        keywordStats = updatedSmart.keywordStats,
+                        usageSummaries = updatedSmart.usageSummaries,
+                        isLoading = false,
+                        isSavingExpense = false,
+                        error = if (!result.expenseSaved || result.failedBorrowers.isNotEmpty()) {
+                            result.errorMessage
+                        } else {
+                            null
+                        },
+                        message = if (result.expenseSaved && result.failedBorrowers.isEmpty()) {
+                            if (result.debtsCreated > 0) {
+                                "Expense added & ${result.debtsCreated} IOU(s) created"
+                            } else {
+                                "Expense added"
+                            }
+                        } else {
+                            null
+                        }
+                    )
+                }
+                onComplete(result)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                val failure = ExpenseGroupSplitResult(
+                    expenseSaved = false,
+                    errorMessage = err.message ?: "Failed to add expense"
+                )
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        isSavingExpense = false,
+                        error = failure.errorMessage
+                    )
+                }
+                onComplete(failure)
+            } finally {
+                finishExpenseSave()
             }
-            onComplete(result)
         }
     }
 
@@ -1697,11 +1796,12 @@ class ExpensesViewModel(private val repository: MoneyRepository) : ViewModel() {
         clearReceiptPath: Boolean = false,
         onComplete: (Boolean) -> Unit = {}
     ) {
+        if (!expenseSaveGuard.tryAcquire()) return
         val existing = _uiState.value.rawExpenses.firstOrNull { it.id == id }
             ?: _uiState.value.allExpenses.firstOrNull { it.id == id }
+        _uiState.update { it.copy(isLoading = true, isSavingExpense = true, error = null) }
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, error = null) }
-            runCatching {
+            try {
                 repository.updateExpense(
                     id = id,
                     walletId = walletId,
@@ -1719,20 +1819,30 @@ class ExpensesViewModel(private val repository: MoneyRepository) : ViewModel() {
                     receiptPath = receiptPath,
                     clearReceiptPath = clearReceiptPath
                 )
-            }.onSuccess {
                 val updatedSmart = repository.getCachedSmartCategoryData()
                 _uiState.update {
                     it.copy(
                         keywordStats = updatedSmart.keywordStats,
                         usageSummaries = updatedSmart.usageSummaries,
                         isLoading = false,
+                        isSavingExpense = false,
                         message = "Expense updated"
                     )
                 }
                 onComplete(true)
-            }.onFailure { err ->
-                _uiState.update { it.copy(isLoading = false, error = err.message ?: "Failed to update expense") }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        isSavingExpense = false,
+                        error = err.message ?: "Failed to update expense"
+                    )
+                }
                 onComplete(false)
+            } finally {
+                finishExpenseSave()
             }
         }
     }
@@ -2352,6 +2462,7 @@ data class CalendarUiState(
     val usageSummaries: List<CategoryUsageSummary> = emptyList(),
     val autoSortCategories: Boolean = true,
     val isLoading: Boolean = false,
+    val isSavingExpense: Boolean = false,
     val error: String? = null,
     val message: String? = null
 )
@@ -2360,6 +2471,7 @@ class CalendarViewModel(private val repository: MoneyRepository) : ViewModel() {
 
     private val _uiState = MutableStateFlow(CalendarUiState())
     val uiState: StateFlow<CalendarUiState> = _uiState.asStateFlow()
+    private val expenseSaveGuard = SubmitGuard()
 
     init {
         val (safeYear, safeMonth) = repository.activePeriod.value
@@ -2494,6 +2606,13 @@ class CalendarViewModel(private val repository: MoneyRepository) : ViewModel() {
         _uiState.update { recomputeCalendar(it.copy(selectedDate = dateStr)) }
     }
 
+    private fun finishExpenseSave() {
+        expenseSaveGuard.release()
+        if (_uiState.value.isSavingExpense) {
+            _uiState.update { it.copy(isSavingExpense = false) }
+        }
+    }
+
     fun logFlexibleRecurring(
         rule: RecurringTransaction,
         amount: Double = rule.amount,
@@ -2501,20 +2620,35 @@ class CalendarViewModel(private val repository: MoneyRepository) : ViewModel() {
         paymentMethodId: String? = rule.paymentMethodId,
         onComplete: (Boolean) -> Unit = {}
     ) {
+        if (!expenseSaveGuard.tryAcquire()) return
+        _uiState.update { it.copy(isSavingExpense = true, error = null) }
         viewModelScope.launch {
-            runCatching {
+            try {
                 repository.logFlexibleRecurring(
                     rule = rule,
                     amount = amount,
                     dateStr = dateStr,
                     paymentMethodId = paymentMethodId
                 )
-            }.onSuccess {
-                _uiState.update { it.copy(message = "Logged ${rule.description ?: "recurring item"}") }
+                _uiState.update {
+                    it.copy(
+                        isSavingExpense = false,
+                        message = "Logged ${rule.description ?: "recurring item"}"
+                    )
+                }
                 onComplete(true)
-            }.onFailure { err ->
-                _uiState.update { it.copy(error = err.message ?: "Failed to log recurring item") }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        isSavingExpense = false,
+                        error = err.message ?: "Failed to log recurring item"
+                    )
+                }
                 onComplete(false)
+            } finally {
+                finishExpenseSave()
             }
         }
     }
@@ -2571,9 +2705,11 @@ class CalendarViewModel(private val repository: MoneyRepository) : ViewModel() {
         sinkingFundId: String? = null,
         onComplete: (Boolean) -> Unit = {}
     ) {
+        if (!expenseSaveGuard.tryAcquire()) return
+        _uiState.update { it.copy(isSavingExpense = true, error = null) }
         viewModelScope.launch {
-            runCatching {
-                repository.addExpense(
+            try {
+                val result = repository.addExpense(
                     walletId = walletId,
                     categoryId = categoryId,
                     paymentMethodId = paymentMethodId,
@@ -2586,13 +2722,13 @@ class CalendarViewModel(private val repository: MoneyRepository) : ViewModel() {
                     useEmergencyFund = useEmergencyFund,
                     sinkingFundId = sinkingFundId
                 )
-            }.onSuccess { result ->
                 runCatching { repository.recordCategoryKeywordUsage(description, categoryId) }
                 val updatedSmart = repository.getCachedSmartCategoryData()
                 _uiState.update {
                     it.copy(
                         keywordStats = updatedSmart.keywordStats,
                         usageSummaries = updatedSmart.usageSummaries,
+                        isSavingExpense = false,
                         message = if (result.queuedOffline) {
                             "Saved offline — will sync automatically"
                         } else {
@@ -2601,9 +2737,18 @@ class CalendarViewModel(private val repository: MoneyRepository) : ViewModel() {
                     )
                 }
                 onComplete(true)
-            }.onFailure { err ->
-                _uiState.update { it.copy(error = err.message ?: "Failed to add expense") }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        isSavingExpense = false,
+                        error = err.message ?: "Failed to add expense"
+                    )
+                }
                 onComplete(false)
+            } finally {
+                finishExpenseSave()
             }
         }
     }
@@ -2666,43 +2811,64 @@ class CalendarViewModel(private val repository: MoneyRepository) : ViewModel() {
         splitDrafts: List<GroupSplitDebtDraft>,
         onComplete: (ExpenseGroupSplitResult) -> Unit = {}
     ) {
+        if (!expenseSaveGuard.tryAcquire()) return
+        _uiState.update { it.copy(isSavingExpense = true, error = null) }
         viewModelScope.launch {
-            val result = repository.createExpenseWithGroupSplit(
-                walletId = walletId,
-                categoryId = categoryId,
-                paymentMethodId = paymentMethodId,
-                amount = amount,
-                description = description,
-                expenseDate = expenseDate,
-                installmentMonths = installmentMonths,
-                expenseClass = expenseClass,
-                variableBillId = variableBillId,
-                useEmergencyFund = useEmergencyFund,
-                sinkingFundId = sinkingFundId,
-                splitDrafts = splitDrafts
-            )
-            val updatedSmart = repository.getCachedSmartCategoryData()
-            _uiState.update {
-                it.copy(
-                    keywordStats = updatedSmart.keywordStats,
-                    usageSummaries = updatedSmart.usageSummaries,
-                    error = if (!result.expenseSaved || result.failedBorrowers.isNotEmpty()) {
-                        result.errorMessage
-                    } else {
-                        null
-                    },
-                    message = if (result.expenseSaved && result.failedBorrowers.isEmpty()) {
-                        if (result.debtsCreated > 0) {
-                            "Expense added & ${result.debtsCreated} IOU(s) created"
-                        } else {
-                            "Expense added"
-                        }
-                    } else {
-                        null
-                    }
+            try {
+                val result = repository.createExpenseWithGroupSplit(
+                    walletId = walletId,
+                    categoryId = categoryId,
+                    paymentMethodId = paymentMethodId,
+                    amount = amount,
+                    description = description,
+                    expenseDate = expenseDate,
+                    installmentMonths = installmentMonths,
+                    expenseClass = expenseClass,
+                    variableBillId = variableBillId,
+                    useEmergencyFund = useEmergencyFund,
+                    sinkingFundId = sinkingFundId,
+                    splitDrafts = splitDrafts
                 )
+                val updatedSmart = repository.getCachedSmartCategoryData()
+                _uiState.update {
+                    it.copy(
+                        keywordStats = updatedSmart.keywordStats,
+                        usageSummaries = updatedSmart.usageSummaries,
+                        isSavingExpense = false,
+                        error = if (!result.expenseSaved || result.failedBorrowers.isNotEmpty()) {
+                            result.errorMessage
+                        } else {
+                            null
+                        },
+                        message = if (result.expenseSaved && result.failedBorrowers.isEmpty()) {
+                            if (result.debtsCreated > 0) {
+                                "Expense added & ${result.debtsCreated} IOU(s) created"
+                            } else {
+                                "Expense added"
+                            }
+                        } else {
+                            null
+                        }
+                    )
+                }
+                onComplete(result)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                val failure = ExpenseGroupSplitResult(
+                    expenseSaved = false,
+                    errorMessage = err.message ?: "Failed to add expense"
+                )
+                _uiState.update {
+                    it.copy(
+                        isSavingExpense = false,
+                        error = failure.errorMessage
+                    )
+                }
+                onComplete(failure)
+            } finally {
+                finishExpenseSave()
             }
-            onComplete(result)
         }
     }
 
@@ -4445,6 +4611,7 @@ class QuickLogViewModel(private val repository: MoneyRepository) : ViewModel() {
         QuickLogUiState(isAuthenticated = repository.sessionStore.getSession() != null)
     )
     val uiState: StateFlow<QuickLogUiState> = _uiState.asStateFlow()
+    private val saveGuard = SubmitGuard()
 
     private fun normalizeType(raw: String): String = when {
         raw.equals("income", ignoreCase = true) -> "income"
@@ -4687,6 +4854,13 @@ class QuickLogViewModel(private val repository: MoneyRepository) : ViewModel() {
         }
     }
 
+    private fun finishSave() {
+        saveGuard.release()
+        if (_uiState.value.isSaving) {
+            _uiState.update { it.copy(isSaving = false) }
+        }
+    }
+
     fun saveDebt(onSaved: () -> Unit = {}) {
         val state = _uiState.value
         val amount = state.evaluatedAmount ?: FinanceMath.evaluateCalcExpression(state.expression)
@@ -4699,10 +4873,11 @@ class QuickLogViewModel(private val repository: MoneyRepository) : ViewModel() {
             _uiState.update { it.copy(error = "Enter who owes you") }
             return
         }
+        if (!saveGuard.tryAcquire()) return
+        _uiState.update { it.copy(isSaving = true, queuedOffline = false, error = null) }
 
         viewModelScope.launch {
-            _uiState.update { it.copy(isSaving = true, queuedOffline = false, error = null) }
-            runCatching {
+            try {
                 repository.addDebt(
                     borrowerName = borrower,
                     amount = amount,
@@ -4716,7 +4891,6 @@ class QuickLogViewModel(private val repository: MoneyRepository) : ViewModel() {
                         FinanceMath.INCOME_ALLOC_EXCLUDE
                     }
                 )
-            }.onSuccess {
                 _uiState.update {
                     it.copy(
                         isSaving = false,
@@ -4726,8 +4900,12 @@ class QuickLogViewModel(private val repository: MoneyRepository) : ViewModel() {
                     )
                 }
                 onSaved()
-            }.onFailure { err ->
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
                 _uiState.update { it.copy(isSaving = false, error = err.message ?: "Failed to save IOU") }
+            } finally {
+                finishSave()
             }
         }
     }
@@ -4747,11 +4925,12 @@ class QuickLogViewModel(private val repository: MoneyRepository) : ViewModel() {
             _uiState.update { it.copy(error = "Account wallet is not loaded yet. Please try again.") }
             return
         }
+        if (!saveGuard.tryAcquire()) return
+        _uiState.update { it.copy(isSaving = true, queuedOffline = false, error = null) }
 
         viewModelScope.launch {
-            _uiState.update { it.copy(isSaving = true, queuedOffline = false, error = null) }
-            runCatching {
-                if (state.type == "income") {
+            try {
+                val wasQueuedOffline = if (state.type == "income") {
                     if (state.budgetAllocation == FinanceMath.INCOME_ALLOC_SINKING &&
                         state.sinkingFundId.isBlank()
                     ) {
@@ -4799,7 +4978,6 @@ class QuickLogViewModel(private val repository: MoneyRepository) : ViewModel() {
                     }
                     queued
                 }
-            }.onSuccess { wasQueuedOffline ->
                 _uiState.update {
                     it.copy(
                         isSaving = false,
@@ -4809,8 +4987,12 @@ class QuickLogViewModel(private val repository: MoneyRepository) : ViewModel() {
                     )
                 }
                 onSaved()
-            }.onFailure { err ->
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
                 _uiState.update { it.copy(isSaving = false, error = err.message ?: "Failed to save transaction") }
+            } finally {
+                finishSave()
             }
         }
     }

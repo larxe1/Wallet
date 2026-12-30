@@ -52,6 +52,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -139,6 +140,13 @@ fun ExpensesScreen(
     var editingExpense by remember { mutableStateOf<Expense?>(null) }
     var isDuplicating by remember { mutableStateOf(false) }
     var pendingDeleteExpense by remember { mutableStateOf<Expense?>(null) }
+    var loggingTemplateId by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(uiState.isSavingExpense) {
+        if (!uiState.isSavingExpense) {
+            loggingTemplateId = null
+        }
+    }
 
     var showCategoryFilterSheet by remember { mutableStateOf(false) }
     var showPaymentFilterSheet by remember { mutableStateOf(false) }
@@ -259,13 +267,18 @@ fun ExpensesScreen(
                                 }
                             }
                             items(uiState.templates, key = { "tpl-${it.id}" }) { tpl ->
+                                val chipBusy = uiState.isSavingExpense || loggingTemplateId != null
                                 TemplateQuickChip(
                                     template = tpl,
+                                    enabled = !chipBusy,
+                                    isLoading = loggingTemplateId == tpl.id,
                                     onQuickLog = {
+                                        if (uiState.isSavingExpense || loggingTemplateId != null) return@TemplateQuickChip
                                         val walletId = FinanceMath.primaryWallet(uiState.wallets)?.id
                                         if (walletId.isNullOrBlank()) {
                                             onSnackbar("Wallet not loaded yet. Please try again.")
                                         } else {
+                                            loggingTemplateId = tpl.id
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                             viewModel.addExpense(
                                                 walletId = walletId,
@@ -280,6 +293,7 @@ fun ExpensesScreen(
                                                 useEmergencyFund = false,
                                                 sinkingFundId = null
                                             ) { ok ->
+                                                loggingTemplateId = null
                                                 if (ok) onSnackbar("Logged \"${tpl.name}\"")
                                             }
                                         }
@@ -1224,6 +1238,7 @@ fun ExpensesScreen(
             keywordStats = uiState.keywordStats,
             usageSummaries = uiState.usageSummaries,
             autoSortCategories = uiState.autoSortCategories,
+            isSaving = uiState.isSavingExpense,
             templates = uiState.templates,
             onSaveTemplate = { name, amount, desc, catId, pmId, expClass ->
                 viewModel.createTemplate(name, amount, desc, catId, pmId, expClass)
@@ -1333,7 +1348,7 @@ fun ExpensesScreen(
                     }
                 }
             },
-            onSaveAnotherWithReceipt = { walletId, categoryId, paymentMethodId, amount, description, expenseDate, installmentMonths, expenseClass, variableBillId, useEmergencyFund, sinkingFundId, receiptPath ->
+            onSaveAnotherWithReceipt = { walletId, categoryId, paymentMethodId, amount, description, expenseDate, installmentMonths, expenseClass, variableBillId, useEmergencyFund, sinkingFundId, receiptPath, onResult ->
                 viewModel.addExpense(
                     walletId = walletId,
                     categoryId = categoryId,
@@ -1346,10 +1361,11 @@ fun ExpensesScreen(
                     variableBillId = variableBillId,
                     useEmergencyFund = useEmergencyFund,
                     sinkingFundId = sinkingFundId,
-                    receiptPath = receiptPath
+                    receiptPath = receiptPath,
+                    onComplete = onResult
                 )
             },
-            onSaveAnother = { walletId, categoryId, paymentMethodId, amount, description, expenseDate, installmentMonths, expenseClass, variableBillId, useEmergencyFund, sinkingFundId ->
+            onSaveAnother = { walletId, categoryId, paymentMethodId, amount, description, expenseDate, installmentMonths, expenseClass, variableBillId, useEmergencyFund, sinkingFundId, onResult ->
                 viewModel.addExpense(
                     walletId = walletId,
                     categoryId = categoryId,
@@ -1361,10 +1377,11 @@ fun ExpensesScreen(
                     expenseClass = expenseClass,
                     variableBillId = variableBillId,
                     useEmergencyFund = useEmergencyFund,
-                    sinkingFundId = sinkingFundId
+                    sinkingFundId = sinkingFundId,
+                    onComplete = onResult
                 )
             },
-            onSaveGroupSplit = { walletId, categoryId, paymentMethodId, amount, description, expenseDate, expenseClass, variableBillId, useEmergencyFund, sinkingFundId, splitDrafts, keepOpen ->
+            onSaveGroupSplit = { walletId, categoryId, paymentMethodId, amount, description, expenseDate, expenseClass, variableBillId, useEmergencyFund, sinkingFundId, splitDrafts, keepOpen, onResult ->
                 viewModel.createExpenseWithGroupSplit(
                     walletId = walletId,
                     categoryId = categoryId,
@@ -1378,6 +1395,7 @@ fun ExpensesScreen(
                     sinkingFundId = sinkingFundId,
                     splitDrafts = splitDrafts
                 ) { result ->
+                    onResult(result.expenseSaved)
                     if (result.expenseSaved && !keepOpen) {
                         isFormOpen = false
                         editingExpense = null
@@ -1692,17 +1710,27 @@ private fun ExpenseLedgerCard(
 @Composable
 private fun TemplateQuickChip(
     template: ExpenseTemplate,
+    enabled: Boolean = true,
+    isLoading: Boolean = false,
     onQuickLog: () -> Unit,
     onPrefill: () -> Unit
 ) {
     Surface(
         shape = RoundedCornerShape(999.dp),
-        color = ObsidianColors.JadeSurface,
-        border = BorderStroke(1.dp, ObsidianColors.EmeraldPrimary.copy(alpha = 0.45f)),
+        color = if (enabled || isLoading) ObsidianColors.JadeSurface else ObsidianColors.JadeMuted,
+        border = BorderStroke(
+            1.dp,
+            if (enabled || isLoading) {
+                ObsidianColors.EmeraldPrimary.copy(alpha = 0.45f)
+            } else {
+                ObsidianColors.Hairline
+            }
+        ),
         modifier = Modifier
             .heightIn(min = 42.dp)
             .clip(RoundedCornerShape(999.dp))
             .combinedClickable(
+                enabled = enabled,
                 onClick = onQuickLog,
                 onLongClick = onPrefill
             )
@@ -1712,27 +1740,34 @@ private fun TemplateQuickChip(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            if (isLoading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(13.dp),
+                    strokeWidth = 2.dp,
+                    color = ObsidianColors.EmeraldPrimary
+                )
+            }
             Text(
-                text = template.name,
+                text = if (isLoading) "Logging..." else template.name,
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = ObsidianColors.TextPrimary,
+                color = if (enabled || isLoading) ObsidianColors.TextPrimary else ObsidianColors.TextMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = FinanceMath.formatPhpCurrency(template.amount, compact = true),
                 style = MonoStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
-                color = ObsidianColors.EmeraldBright,
+                color = if (enabled || isLoading) ObsidianColors.EmeraldBright else ObsidianColors.TextMuted,
                 maxLines = 1
             )
             Icon(
                 imageVector = Icons.Rounded.Edit,
                 contentDescription = "Prefill ${template.name}",
-                tint = ObsidianColors.TextSecondary,
+                tint = if (enabled) ObsidianColors.TextSecondary else ObsidianColors.TextMuted,
                 modifier = Modifier
                     .size(22.dp)
                     .clip(RoundedCornerShape(999.dp))
-                    .clickable(onClick = onPrefill)
+                    .clickable(enabled = enabled, onClick = onPrefill)
                     .padding(3.dp)
             )
         }

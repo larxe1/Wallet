@@ -1151,6 +1151,7 @@ fun DashboardScreen(
             paymentMethods = state.paymentMethods,
             selectedYear = state.selectedYear,
             selectedMonth = state.selectedMonth,
+            isSaving = state.isSavingExpense,
             onDismiss = { loggingFlexibleItem = null },
             onConfirm = { amount, dateStr, paymentMethodId, onComplete ->
                 viewModel.logFlexibleRecurring(
@@ -1178,6 +1179,7 @@ fun DashboardScreen(
             usageSummaries = state.usageSummaries,
             autoSortCategories = state.autoSortCategories,
             defaultDate = null,
+            isSaving = state.isSavingExpense,
             onDismiss = { quickAddType = null },
             onSave = { walletId, categoryId, paymentMethodId, amount, description, expenseDate, installmentMonths, expenseClass, variableBillId, useEmergencyFund, sinkingFundId ->
                 viewModel.quickAddExpense(
@@ -1196,7 +1198,7 @@ fun DashboardScreen(
                     if (ok) quickAddType = null
                 }
             },
-            onSaveAnother = { walletId, categoryId, paymentMethodId, amount, description, expenseDate, installmentMonths, expenseClass, variableBillId, useEmergencyFund, sinkingFundId ->
+            onSaveAnother = { walletId, categoryId, paymentMethodId, amount, description, expenseDate, installmentMonths, expenseClass, variableBillId, useEmergencyFund, sinkingFundId, onResult ->
                 viewModel.quickAddExpense(
                     walletId = walletId,
                     categoryId = categoryId,
@@ -1208,10 +1210,11 @@ fun DashboardScreen(
                     expenseClass = expenseClass,
                     variableBillId = variableBillId,
                     useEmergencyFund = useEmergencyFund,
-                    sinkingFundId = sinkingFundId
+                    sinkingFundId = sinkingFundId,
+                    onComplete = onResult
                 )
             },
-            onSaveGroupSplit = { walletId, categoryId, paymentMethodId, amount, description, expenseDate, expenseClass, variableBillId, useEmergencyFund, sinkingFundId, splitDrafts, keepOpen ->
+            onSaveGroupSplit = { walletId, categoryId, paymentMethodId, amount, description, expenseDate, expenseClass, variableBillId, useEmergencyFund, sinkingFundId, splitDrafts, keepOpen, onResult ->
                 viewModel.createExpenseWithGroupSplit(
                     walletId = walletId,
                     categoryId = categoryId,
@@ -1225,6 +1228,7 @@ fun DashboardScreen(
                     sinkingFundId = sinkingFundId,
                     splitDrafts = splitDrafts
                 ) { result ->
+                    onResult(result.expenseSaved)
                     if (result.expenseSaved && !keepOpen) {
                         quickAddType = null
                     }

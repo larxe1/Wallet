@@ -381,6 +381,7 @@ fun CalendarScreen(
             item(key = "anytime_this_month") {
                 AnytimeThisMonthCard(
                     items = state.flexibleItems,
+                    isSaving = state.isSavingExpense,
                     onMarkLogged = { item ->
                         viewModel.logFlexibleRecurring(
                             rule = item.rule,
@@ -501,6 +502,7 @@ fun CalendarScreen(
             usageSummaries = state.usageSummaries,
             autoSortCategories = state.autoSortCategories,
             defaultDate = sheetDefaultDate ?: state.selectedDate,
+            isSaving = state.isSavingExpense,
             onDismiss = {
                 showExpenseSheet = false
                 sheetDefaultDate = null
@@ -525,7 +527,7 @@ fun CalendarScreen(
                     }
                 }
             },
-            onSaveAnother = { walletId, categoryId, paymentMethodId, amount, description, expenseDate, installmentMonths, expenseClass, variableBillId, useEmergencyFund, sinkingFundId ->
+            onSaveAnother = { walletId, categoryId, paymentMethodId, amount, description, expenseDate, installmentMonths, expenseClass, variableBillId, useEmergencyFund, sinkingFundId, onResult ->
                 viewModel.addExpense(
                     walletId = walletId,
                     categoryId = categoryId,
@@ -537,10 +539,11 @@ fun CalendarScreen(
                     expenseClass = expenseClass,
                     variableBillId = variableBillId,
                     useEmergencyFund = useEmergencyFund,
-                    sinkingFundId = sinkingFundId
+                    sinkingFundId = sinkingFundId,
+                    onComplete = onResult
                 )
             },
-            onSaveGroupSplit = { walletId, categoryId, paymentMethodId, amount, description, expenseDate, expenseClass, variableBillId, useEmergencyFund, sinkingFundId, splitDrafts, keepOpen ->
+            onSaveGroupSplit = { walletId, categoryId, paymentMethodId, amount, description, expenseDate, expenseClass, variableBillId, useEmergencyFund, sinkingFundId, splitDrafts, keepOpen, onResult ->
                 viewModel.createExpenseWithGroupSplit(
                     walletId = walletId,
                     categoryId = categoryId,
@@ -554,6 +557,7 @@ fun CalendarScreen(
                     sinkingFundId = sinkingFundId,
                     splitDrafts = splitDrafts
                 ) { result ->
+                    onResult(result.expenseSaved)
                     if (result.expenseSaved && !keepOpen) {
                         showExpenseSheet = false
                         sheetDefaultDate = null
@@ -796,6 +800,7 @@ private fun CalendarDotDayCell(
 @Composable
 private fun AnytimeThisMonthCard(
     items: List<FlexiblePendingItem>,
+    isSaving: Boolean = false,
     onMarkLogged: (FlexiblePendingItem) -> Unit
 ) {
     ObsidianSurfaceCard(
@@ -888,17 +893,26 @@ private fun AnytimeThisMonthCard(
                     } else {
                         OutlinedButton(
                             onClick = { onMarkLogged(flexItem) },
+                            enabled = !isSaving,
                             modifier = Modifier.defaultMinSize(minHeight = 40.dp),
                             shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, accent.copy(alpha = 0.5f)),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isSaving) ObsidianColors.Hairline else accent.copy(alpha = 0.5f)
+                            ),
                             colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = accent.copy(alpha = 0.14f),
-                                contentColor = accent
+                                containerColor = if (isSaving) ObsidianColors.JadeMuted else accent.copy(alpha = 0.14f),
+                                contentColor = accent,
+                                disabledContentColor = ObsidianColors.TextMuted
                             ),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                         ) {
                             Text(
-                                text = if (isIncome) "Mark Received" else "Mark Paid",
+                                text = when {
+                                    isSaving -> "Saving..."
+                                    isIncome -> "Mark Received"
+                                    else -> "Mark Paid"
+                                },
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                                 maxLines = 1
                             )

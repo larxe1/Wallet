@@ -909,8 +909,13 @@
   cursor: pointer;
 }
 
-.exp-template-log-btn:hover {
+.exp-template-log-btn:hover:not(:disabled) {
   background: rgba(40, 201, 145, 0.14);
+}
+
+.exp-template-log-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .exp-template-amt {
@@ -931,9 +936,14 @@
   cursor: pointer;
 }
 
-.exp-template-edit-btn:hover {
+.exp-template-edit-btn:hover:not(:disabled) {
   background: rgba(255, 255, 255, 0.08);
   color: var(--text-primary, #eef6f1);
+}
+
+.exp-template-edit-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 /* DS-2 Receipt Indicator */

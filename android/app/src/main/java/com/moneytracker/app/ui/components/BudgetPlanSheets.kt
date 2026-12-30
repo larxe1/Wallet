@@ -140,6 +140,7 @@ private fun obsidianFieldColors(): TextFieldColors = OutlinedTextFieldDefaults.c
 @Composable
 private fun SheetHeaderRow(
     title: String,
+    dismissEnabled: Boolean = true,
     onDismiss: () -> Unit
 ) {
     Row(
@@ -157,6 +158,7 @@ private fun SheetHeaderRow(
         )
         IconButton(
             onClick = onDismiss,
+            enabled = dismissEnabled,
             modifier = Modifier.size(48.dp)
         ) {
             Icon(
@@ -1268,6 +1270,7 @@ fun FlexibleRecurringLogSheet(
     paymentMethods: List<PaymentMethod>,
     selectedYear: Int,
     selectedMonth: Int,
+    isSaving: Boolean = false,
     onDismiss: () -> Unit,
     onConfirm: (amount: Double, dateStr: String, paymentMethodId: String?, onComplete: (Boolean) -> Unit) -> Unit
 ) {
@@ -1293,13 +1296,12 @@ fun FlexibleRecurringLogSheet(
     }
     var showDatePicker by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
-    var isSaving by remember { mutableStateOf(false) }
 
     val parsedDate = FinanceMath.parseLocalDate(dateStr)
     val isBeforeFloor = parsedDate != null && FinanceMath.isBeforeMonthFloor(parsedDate.year, parsedDate.monthValue)
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isSaving) onDismiss() },
         sheetState = sheetState,
         containerColor = ObsidianColors.JadeSurface,
         contentColor = ObsidianColors.TextPrimary
@@ -1316,6 +1318,7 @@ fun FlexibleRecurringLogSheet(
         ) {
             SheetHeaderRow(
                 title = if (isIncome) "Mark Received" else "Mark Paid",
+                dismissEnabled = !isSaving,
                 onDismiss = onDismiss
             )
 
@@ -1467,14 +1470,13 @@ fun FlexibleRecurringLogSheet(
                 text = if (isSaving) "Saving..." else if (isIncome) "Confirm Received" else "Confirm Paid",
                 enabled = !isSaving,
                 onClick = {
+                    if (isSaving) return@EmeraldPrimaryButton
                     val amt = amountText.toDoubleOrNull()
                     if (amt == null || amt <= 0.0) {
                         errorMessage = "Enter a valid amount greater than 0."
                         return@EmeraldPrimaryButton
                     }
-                    isSaving = true
                     onConfirm(amt, dateStr, if (isIncome) null else selectedPmId) { ok ->
-                        isSaving = false
                         if (ok) onDismiss()
                     }
                 },

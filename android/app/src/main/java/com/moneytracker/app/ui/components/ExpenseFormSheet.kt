@@ -109,6 +109,12 @@ private fun formatEditableDecimal(amount: Double): String {
     }
 }
 
+private fun expenseSaveButtonLabel(isSaving: Boolean, isEditing: Boolean): String = when {
+    isSaving -> "Saving..."
+    isEditing -> "Save Changes"
+    else -> "Save Expense"
+}
+
 private fun sanitizeAmountInput(raw: String): String {
     val cleaned = buildString {
         var dotSeen = false
@@ -144,6 +150,7 @@ fun ExpenseFormSheet(
     usageSummaries: List<CategoryUsageSummary> = emptyList(),
     autoSortCategories: Boolean = true,
     defaultDate: String? = null,
+    isSaving: Boolean = false,
     templates: List<ExpenseTemplate> = emptyList(),
     onSaveTemplate: ((
         name: String,
@@ -196,7 +203,8 @@ fun ExpenseFormSheet(
         expenseClass: String,
         variableBillId: String?,
         useEmergencyFund: Boolean,
-        sinkingFundId: String?
+        sinkingFundId: String?,
+        onResult: (Boolean) -> Unit
     ) -> Unit)? = null,
     onSaveAnotherWithReceipt: ((
         walletId: String,
@@ -210,7 +218,8 @@ fun ExpenseFormSheet(
         variableBillId: String?,
         useEmergencyFund: Boolean,
         sinkingFundId: String?,
-        receiptPath: String?
+        receiptPath: String?,
+        onResult: (Boolean) -> Unit
     ) -> Unit)? = null,
     onSaveGroupSplit: ((
         walletId: String,
@@ -224,7 +233,8 @@ fun ExpenseFormSheet(
         useEmergencyFund: Boolean,
         sinkingFundId: String?,
         splitDrafts: List<GroupSplitDebtDraft>,
-        keepOpen: Boolean
+        keepOpen: Boolean,
+        onResult: (Boolean) -> Unit
     ) -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -427,7 +437,7 @@ fun ExpenseFormSheet(
     }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isSaving) onDismiss() },
         sheetState = sheetState,
         containerColor = ObsidianColors.JadeElevated,
         contentColor = ObsidianColors.TextPrimary
@@ -455,6 +465,7 @@ fun ExpenseFormSheet(
                 )
                 IconButton(
                     onClick = onDismiss,
+                    enabled = !isSaving,
                     modifier = Modifier.size(48.dp)
                 ) {
                     Icon(
@@ -1879,144 +1890,146 @@ fun ExpenseFormSheet(
 
             Spacer(modifier = Modifier.height(20.dp))
 
-            fun submitExpense(keepOpen: Boolean) {
-                val parsedAmount = amountText.toDoubleOrNull()
-                when {
-                    parsedAmount == null || parsedAmount <= 0.0 -> {
-                        validationError = "Enter an amount greater than 0"
-                    }
-                    selectedWalletId.isBlank() -> {
-                        validationError = "Account wallet is not loaded yet. Please try again."
-                    }
-                    useSinkingFund && selectedSinkingFundId.isNullOrBlank() -> {
-                        validationError = "Select a sinking fund"
-                    }
-                    !isEditing && splitEnabled && onSaveGroupSplit != null -> {
-                        if (splitCalc == null || !splitCalc.isValid) {
-                            validationError = splitCalc?.error ?: "Complete group split details before saving"
-                        } else {
-                            val resolvedSinkingFundId = if (!useEmergencyFund && useSinkingFund) {
-                                selectedSinkingFundId
-                            } else {
-                                null
-                            }
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onSaveGroupSplit(
-                                selectedWalletId,
-                                selectedCategoryId,
-                                selectedPaymentMethodId,
-                                parsedAmount,
-                                description.trim(),
-                                dateStr,
-                                effectiveExpenseClass,
-                                if (useEmergencyFund || resolvedSinkingFundId != null) null else selectedVariableBillId,
-                                useEmergencyFund,
-                                resolvedSinkingFundId,
-                                splitCalc.drafts,
-                                keepOpen
-                            )
-                            if (keepOpen) {
-                                amountText = ""
-                                description = ""
-                                splitEnabled = false
-                                splitGroupName = ""
-                                splitParticipants = listOf("" to "", "" to "")
-                                splitDueDate = null
-                                splitRefundManualOverride = false
-                                categoryManuallyPicked = false
-                                validationError = null
-                            }
-                        }
-                    }
-                    else -> {
-                        val months = if (!isEditing && isInstallment) {
-                            installmentMonths.coerceIn(2, 60)
-                        } else {
-                            1
-                        }
-                        val resolvedSinkingFundId = if (!useEmergencyFund && useSinkingFund) {
-                            selectedSinkingFundId
-                        } else {
-                            null
-                        }
-                        val resolvedVarBillId = if (useEmergencyFund || resolvedSinkingFundId != null) null else selectedVariableBillId
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        if (keepOpen && onSaveAnotherWithReceipt != null) {
-                            onSaveAnotherWithReceipt(
-                                selectedWalletId,
-                                selectedCategoryId,
-                                selectedPaymentMethodId,
-                                parsedAmount,
-                                description.trim(),
-                                dateStr,
-                                months,
-                                effectiveExpenseClass,
-                                resolvedVarBillId,
-                                useEmergencyFund,
-                                resolvedSinkingFundId,
-                                receiptPath
-                            )
-                            amountText = ""
-                            description = ""
-                            isInstallment = false
-                            categoryManuallyPicked = false
-                            receiptPath = null
-                            clearReceiptPath = false
-                            validationError = null
-                        } else if (keepOpen && onSaveAnother != null) {
-                            onSaveAnother(
-                                selectedWalletId,
-                                selectedCategoryId,
-                                selectedPaymentMethodId,
-                                parsedAmount,
-                                description.trim(),
-                                dateStr,
-                                months,
-                                effectiveExpenseClass,
-                                resolvedVarBillId,
-                                useEmergencyFund,
-                                resolvedSinkingFundId
-                            )
-                            amountText = ""
-                            description = ""
-                            isInstallment = false
-                            categoryManuallyPicked = false
-                            receiptPath = null
-                            clearReceiptPath = false
-                            validationError = null
-                        } else if (onSaveWithReceipt != null) {
-                            onSaveWithReceipt(
-                                selectedWalletId,
-                                selectedCategoryId,
-                                selectedPaymentMethodId,
-                                parsedAmount,
-                                description.trim(),
-                                dateStr,
-                                months,
-                                effectiveExpenseClass,
-                                resolvedVarBillId,
-                                useEmergencyFund,
-                                resolvedSinkingFundId,
-                                receiptPath,
-                                clearReceiptPath
-                            )
-                        } else {
-                            onSave(
-                                selectedWalletId,
-                                selectedCategoryId,
-                                selectedPaymentMethodId,
-                                parsedAmount,
-                                description.trim(),
-                                dateStr,
-                                months,
-                                effectiveExpenseClass,
-                                resolvedVarBillId,
-                                useEmergencyFund,
-                                resolvedSinkingFundId
-                            )
-                        }
-                    }
+            fun resetAfterSaveAnother(resetSplit: Boolean) {
+                amountText = ""
+                description = ""
+                categoryManuallyPicked = false
+                validationError = null
+                if (resetSplit) {
+                    splitEnabled = false
+                    splitGroupName = ""
+                    splitParticipants = listOf("" to "", "" to "")
+                    splitDueDate = null
+                    splitRefundManualOverride = false
+                } else {
+                    isInstallment = false
+                    receiptPath = null
+                    clearReceiptPath = false
                 }
+            }
+
+            fun submitExpense(keepOpen: Boolean) {
+                if (isSaving) return
+                val parsedAmount = amountText.toDoubleOrNull()
+                if (parsedAmount == null || parsedAmount <= 0.0) {
+                    validationError = "Enter an amount greater than 0"
+                    return
+                }
+                if (selectedWalletId.isBlank()) {
+                    validationError = "Account wallet is not loaded yet. Please try again."
+                    return
+                }
+                if (useSinkingFund && selectedSinkingFundId.isNullOrBlank()) {
+                    validationError = "Select a sinking fund"
+                    return
+                }
+
+                val resolvedSinkingFundId = if (!useEmergencyFund && useSinkingFund) {
+                    selectedSinkingFundId
+                } else {
+                    null
+                }
+                val resolvedVarBillId = if (useEmergencyFund || resolvedSinkingFundId != null) null else selectedVariableBillId
+
+                if (!isEditing && splitEnabled && onSaveGroupSplit != null) {
+                    if (splitCalc == null || !splitCalc.isValid) {
+                        validationError = splitCalc?.error ?: "Complete group split details before saving"
+                        return
+                    }
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onSaveGroupSplit(
+                        selectedWalletId,
+                        selectedCategoryId,
+                        selectedPaymentMethodId,
+                        parsedAmount,
+                        description.trim(),
+                        dateStr,
+                        effectiveExpenseClass,
+                        resolvedVarBillId,
+                        useEmergencyFund,
+                        resolvedSinkingFundId,
+                        splitCalc.drafts,
+                        keepOpen
+                    ) { saved ->
+                        if (saved && keepOpen) resetAfterSaveAnother(resetSplit = true)
+                    }
+                    return
+                }
+
+                val months = if (!isEditing && isInstallment) installmentMonths.coerceIn(2, 60) else 1
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+
+                if (keepOpen && onSaveAnotherWithReceipt != null) {
+                    onSaveAnotherWithReceipt(
+                        selectedWalletId,
+                        selectedCategoryId,
+                        selectedPaymentMethodId,
+                        parsedAmount,
+                        description.trim(),
+                        dateStr,
+                        months,
+                        effectiveExpenseClass,
+                        resolvedVarBillId,
+                        useEmergencyFund,
+                        resolvedSinkingFundId,
+                        receiptPath
+                    ) { saved ->
+                        if (saved) resetAfterSaveAnother(resetSplit = false)
+                    }
+                    return
+                }
+
+                if (keepOpen && onSaveAnother != null) {
+                    onSaveAnother(
+                        selectedWalletId,
+                        selectedCategoryId,
+                        selectedPaymentMethodId,
+                        parsedAmount,
+                        description.trim(),
+                        dateStr,
+                        months,
+                        effectiveExpenseClass,
+                        resolvedVarBillId,
+                        useEmergencyFund,
+                        resolvedSinkingFundId
+                    ) { saved ->
+                        if (saved) resetAfterSaveAnother(resetSplit = false)
+                    }
+                    return
+                }
+
+                if (onSaveWithReceipt != null) {
+                    onSaveWithReceipt(
+                        selectedWalletId,
+                        selectedCategoryId,
+                        selectedPaymentMethodId,
+                        parsedAmount,
+                        description.trim(),
+                        dateStr,
+                        months,
+                        effectiveExpenseClass,
+                        resolvedVarBillId,
+                        useEmergencyFund,
+                        resolvedSinkingFundId,
+                        receiptPath,
+                        clearReceiptPath
+                    )
+                    return
+                }
+
+                onSave(
+                    selectedWalletId,
+                    selectedCategoryId,
+                    selectedPaymentMethodId,
+                    parsedAmount,
+                    description.trim(),
+                    dateStr,
+                    months,
+                    effectiveExpenseClass,
+                    resolvedVarBillId,
+                    useEmergencyFund,
+                    resolvedSinkingFundId
+                )
             }
 
             if (onSaveTemplate != null) {
@@ -2050,15 +2063,22 @@ fun ExpenseFormSheet(
             if (!isEditing && (onSaveAnother != null || onSaveAnotherWithReceipt != null || (splitEnabled && onSaveGroupSplit != null))) {
                 OutlinedButton(
                     onClick = { submitExpense(keepOpen = true) },
+                    enabled = !isSaving,
                     shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, ObsidianColors.EmeraldPrimary.copy(alpha = 0.5f)),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = ObsidianColors.EmeraldBright),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isSaving) ObsidianColors.Hairline else ObsidianColors.EmeraldPrimary.copy(alpha = 0.5f)
+                    ),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = ObsidianColors.EmeraldBright,
+                        disabledContentColor = ObsidianColors.TextMuted
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = 46.dp)
                 ) {
                     Text(
-                        text = "Save & Add Another",
+                        text = if (isSaving) "Saving..." else "Save & Add Another",
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -2073,10 +2093,12 @@ fun ExpenseFormSheet(
             ) {
                 OutlinedButton(
                     onClick = onDismiss,
+                    enabled = !isSaving,
                     shape = RoundedCornerShape(14.dp),
                     border = BorderStroke(1.dp, ObsidianColors.Hairline),
                     colors = ButtonDefaults.outlinedButtonColors(
-                        contentColor = ObsidianColors.TextSecondary
+                        contentColor = ObsidianColors.TextSecondary,
+                        disabledContentColor = ObsidianColors.TextMuted
                     ),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     modifier = Modifier
@@ -2091,7 +2113,8 @@ fun ExpenseFormSheet(
                 }
 
                 EmeraldPrimaryButton(
-                    text = if (isEditing) "Save Changes" else "Save Expense",
+                    text = expenseSaveButtonLabel(isSaving = isSaving, isEditing = isEditing),
+                    enabled = !isSaving,
                     onClick = { submitExpense(keepOpen = false) },
                     modifier = Modifier.weight(1.4f)
                 )

@@ -37,6 +37,7 @@ import {
   todayLocalYmd,
 } from '../utils/budgetMath';
 import CategoryIcon from './CategoryIcon';
+import { createSubmitGuard } from '../utils/submitGuard';
 import BucketTransferModal, { BUCKET_LABELS } from './BucketTransferModal';
 import MonthCloseoutModal from './MonthCloseoutModal';
 import BudgetForecastModal from './BudgetForecastModal';
@@ -162,6 +163,8 @@ export default function BudgetPlanPanel({
   const [confirmFlexId, setConfirmFlexId] = useState(null);
   const [flexAmount, setFlexAmount] = useState('');
   const [flexDate, setFlexDate] = useState(todayLocalYmd());
+  const [flexSubmitGuard] = useState(() => createSubmitGuard());
+  const [savingFlexId, setSavingFlexId] = useState(null);
 
   const [hoveredPopoverKey, setHoveredPopoverKey] = useState(null);
   const [pinnedPopoverKey, setPinnedPopoverKey] = useState(null);
@@ -567,13 +570,21 @@ export default function BudgetPlanPanel({
   };
 
   const handleConfirmFlex = async (item) => {
+    if (flexSubmitGuard.isInFlight) return;
     const amt = Number(flexAmount);
     if (!amt || amt <= 0) return;
+    if (!flexSubmitGuard.tryAcquire()) return;
+    setSavingFlexId(item.rule.id);
     const targetDate = flexDate || defaultDateForViewedMonth(plan.year, plan.month);
-    const res = await onLogFlexibleRecurring?.(item.rule, amt, targetDate);
-    if (!res?.error) {
-      setConfirmFlexId(null);
-      setFlexAmount('');
+    try {
+      const res = await onLogFlexibleRecurring?.(item.rule, amt, targetDate);
+      if (!res?.error) {
+        setConfirmFlexId(null);
+        setFlexAmount('');
+      }
+    } finally {
+      flexSubmitGuard.release();
+      setSavingFlexId(null);
     }
   };
 
@@ -2391,6 +2402,7 @@ export default function BudgetPlanPanel({
                             <button
                               type="button"
                               className="bp-btn-primary"
+                              disabled={Boolean(savingFlexId)}
                               onClick={() =>
                                 isConfirming
                                   ? setConfirmFlexId(null)
@@ -2422,15 +2434,16 @@ export default function BudgetPlanPanel({
                               type="button"
                               className="bp-btn-primary"
                               onClick={() => handleConfirmFlex(item)}
-                              disabled={saving}
+                              disabled={saving || Boolean(savingFlexId)}
                             >
                               <Check size={14} aria-hidden="true" />
-                              <span>Confirm</span>
+                              <span>{savingFlexId === item.rule.id ? 'Saving...' : 'Confirm'}</span>
                             </button>
                             <button
                               type="button"
                               className="bp-btn-secondary"
                               onClick={() => setConfirmFlexId(null)}
+                              disabled={Boolean(savingFlexId)}
                             >
                               Cancel
                             </button>

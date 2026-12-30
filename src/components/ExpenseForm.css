@@ -388,13 +388,18 @@
   transition: background-color 0.16s ease, border-color 0.16s ease, transform 0.1s ease;
 }
 
-.ww-btn-save-another:hover {
+.ww-btn-save-another:hover:not(:disabled) {
   background: rgba(40, 201, 145, 0.18);
   border-color: rgba(40, 201, 145, 0.65);
 }
 
-.ww-btn-save-another:active {
+.ww-btn-save-another:active:not(:disabled) {
   transform: scale(0.98);
+}
+
+.ww-btn-save-another:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .ww-btn-save-another:focus-visible {
@@ -619,10 +624,15 @@
   transition: background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease;
 }
 
-.ww-btn-cancel:hover {
+.ww-btn-cancel:hover:not(:disabled) {
   background: var(--bg-surface-muted, #1D2E2A);
   color: var(--text-primary, #EEF6F1);
   border-color: var(--border-glass, rgba(255, 255, 255, 0.16));
+}
+
+.ww-btn-cancel:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .ww-btn-cancel:focus-visible {
@@ -644,12 +654,17 @@
   transition: filter 0.16s ease, transform 0.1s ease;
 }
 
-.ww-btn-save:hover {
+.ww-btn-save:hover:not(:disabled) {
   filter: brightness(1.06);
 }
 
-.ww-btn-save:active {
+.ww-btn-save:active:not(:disabled) {
   transform: scale(0.98);
+}
+
+.ww-btn-save:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .ww-btn-save:focus-visible {
