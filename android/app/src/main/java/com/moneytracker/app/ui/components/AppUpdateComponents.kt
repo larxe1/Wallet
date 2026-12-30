@@ -288,10 +288,10 @@ fun AppUpdateBanner(
             is AppUpdatePhase.Downloading -> "Fetching ${formatVersionTag(phase.release)}."
             is AppUpdatePhase.ReadyToInstall -> "Downloaded and verified. Tap Install to finish."
             is AppUpdatePhase.AwaitingUnknownSourcesPermission ->
-                "Enable Install unknown apps for Money Tracker to complete the update."
+                "Allow installs from Money Tracker to update."
             is AppUpdatePhase.Installing -> "Applying ${formatVersionTag(phase.release)}."
             is AppUpdatePhase.UserConfirmationRequired ->
-                "Android requires your confirmation to install this update."
+                "Confirm the install to update."
             is AppUpdatePhase.Failed -> phase.message
             else -> ""
         }
@@ -534,10 +534,10 @@ fun AppUpdateSettingsCard(
         is AppUpdatePhase.Downloading -> "Downloading ${formatVersionTag(phase.release)}."
         is AppUpdatePhase.ReadyToInstall -> "Package ${formatVersionTag(phase.release)} is verified and ready to install."
         is AppUpdatePhase.AwaitingUnknownSourcesPermission ->
-            "Allow Money Tracker to install unknown apps, then return here to complete installation."
+            "Allow installs from Money Tracker, then come back."
         is AppUpdatePhase.Installing -> "Installing ${formatVersionTag(phase.release)}..."
         is AppUpdatePhase.UserConfirmationRequired ->
-            "Android requires your confirmation to finish installing ${formatVersionTag(phase.release)}."
+            "Confirm to install ${formatVersionTag(phase.release)}."
         is AppUpdatePhase.Failed -> phase.message
     }
 

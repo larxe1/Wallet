@@ -8,7 +8,6 @@ import {
   ArrowDownLeft,
   ArrowDownRight,
   ArrowUpRight,
-  Receipt,
   Repeat,
   TrendingUp,
   AlertCircle,
@@ -16,7 +15,6 @@ import {
   Plus,
   CalendarClock,
   CreditCard,
-  HandCoins,
   Minus,
 } from 'lucide-react';
 import { useDashboard } from '../hooks/useDashboard';
@@ -49,7 +47,8 @@ import {
   LEDGER_START_YEAR,
   getPrimaryWalletId,
 } from '../utils/ledgerStart';
-import BalanceCard from '../components/BalanceCard';
+import DashHero from '../components/DashHero';
+import DashSection from '../components/DashSection';
 import BudgetPlanPanel from '../components/BudgetPlanPanel';
 import CreditCardStatementsModal, {
   formatStatementCoverage,
@@ -984,31 +983,17 @@ const Dashboard = () => {
   // Initial Skeleton State
   if (loading && !dashboardData) {
     return (
-      <div className="dash-page" aria-busy="true" aria-label="Loading dashboard">
-        <div className="dash-shell-grid">
-          <div className="dash-left-col">
-            <div className="dash-header-row">
-              <div className="skeleton" style={{ width: 190, height: 34 }} />
-              <div className="skeleton" style={{ width: 320, height: 38, borderRadius: 999 }} />
-            </div>
-            <div className="skeleton" style={{ width: '100%', height: 332, borderRadius: 22 }} />
-            <div className="dash-bottom-split">
-              <div className="skeleton" style={{ width: '100%', height: 236, borderRadius: 22 }} />
-              <div className="dash-kpi-stack">
-                <div className="skeleton" style={{ width: '100%', height: 111, borderRadius: 20 }} />
-                <div className="skeleton" style={{ width: '100%', height: 111, borderRadius: 20 }} />
-              </div>
-            </div>
-          </div>
-          <div className="dash-right-col">
-            <div className="skeleton" style={{ width: '100%', height: 270, borderRadius: 22 }} />
-            <div className="skeleton" style={{ width: '100%', height: 290, borderRadius: 22 }} />
-            <div className="dash-mini-grid">
-              <div className="skeleton" style={{ width: '100%', height: 132, borderRadius: 18 }} />
-              <div className="skeleton" style={{ width: '100%', height: 132, borderRadius: 18 }} />
-            </div>
-          </div>
+      <div className="dash-page dash-minimal" aria-busy="true" aria-label="Loading dashboard">
+        <div className="dash-header-row">
+          <div className="skeleton" style={{ width: 150, height: 34 }} />
+          <div className="skeleton" style={{ width: 180, height: 38, borderRadius: 999 }} />
         </div>
+        <div className="dash-top-grid">
+          <div className="skeleton" style={{ width: '100%', height: 190, borderRadius: 22 }} />
+          <div className="skeleton" style={{ width: '100%', height: 260, borderRadius: 22 }} />
+        </div>
+        <div className="skeleton" style={{ width: '100%', height: 52, borderRadius: 16 }} />
+        <div className="skeleton" style={{ width: '100%', height: 52, borderRadius: 16 }} />
       </div>
     );
   }
@@ -1038,58 +1023,416 @@ const Dashboard = () => {
           ? format(new Date(selectedYear, selectedMonth, 1), 'MMMM yyyy')
           : `${selectedYear} total`;
 
+  const budgetSectionSummary = !budgetPlan
+    ? ''
+    : budgetPlan.wantsLeftMonth < 0
+      ? `Over ${formatCurrency(Math.abs(budgetPlan.wantsLeftMonth), { compact: true })}`
+      : `${formatCurrency(budgetPlan.wantsLeftMonth, { compact: true })} left`;
+  const insightsSectionSummary = `${timeframe === 'annual' ? 'Annual · ' : ''}${formatCurrency(
+    aggregated.totalExpenses,
+    { compact: true },
+  )} spent`;
+  const debtsSectionSummary = debtsSummary.hasOverdue
+    ? `${debtsSummary.overdueCount} overdue`
+    : debtsSummary.openCount > 0
+      ? `${debtsSummary.openCount} open`
+      : '';
+
   return (
-    <div className="dash-page">
-      <div className="dash-shell-grid">
-        {/* LEFT COLUMN: My Dashboard */}
-        <div className="dash-left-col">
-          {/* Top Header Row */}
-          <header className="dash-header-row">
-            <div className="dash-title-group">
-              <h1 className="dash-page-title">My Dashboard</h1>
-              {loading && (
-                <span className="dash-sync-dot" title="Syncing latest data" aria-label="Updating" />
+    <div className="dash-page dash-minimal">
+      <header className="dash-header-row">
+        <div className="dash-title-group">
+          <h1 className="dash-page-title">Dashboard</h1>
+          {loading && (
+            <span className="dash-sync-dot" title="Syncing latest data" aria-label="Updating" />
+          )}
+        </div>
+
+        <div className="dash-header-controls">
+          <MonthSelector
+            month={selectedMonth}
+            year={selectedYear}
+            minMonth={LEDGER_START_MONTH}
+            minYear={LEDGER_START_YEAR}
+            hideMonth={timeframe === 'annual'}
+            onChange={(m, y) => {
+              setPeriod(m, y);
+            }}
+          />
+
+          {!isCurrentMonth && (
+            <button
+              type="button"
+              className="dash-today-pill"
+              onClick={resetToToday}
+              title="Jump to current month"
+            >
+              Today
+            </button>
+          )}
+        </div>
+      </header>
+
+      {/* Opens to the essentials: balance, quick log, recent activity */}
+      <div className="dash-top-grid">
+        <DashHero
+          cashOnHand={cashOnHand}
+          plan={timeframe === 'monthly' ? budgetPlan : null}
+          onQuickAdd={handleQuickAdd}
+        />
+
+        <section
+          className="dash-transactions-panel"
+          aria-label="Recent transactions"
+        >
+          <div className="dash-tx-header">
+            <h2 className="dash-tx-title">Recent</h2>
+            <Link to="/expenses" className="dash-section-link">
+              <span>View all</span>
+              <ChevronRight size={14} />
+            </Link>
+          </div>
+
+          {recentTransactions.length === 0 ? (
+            <div className="dash-tx-empty">
+              <p>No transactions yet.</p>
+              <button
+                type="button"
+                className="dash-tx-add-btn"
+                onClick={() => handleQuickAdd('expense')}
+              >
+                <Plus size={14} />
+                <span>Add Expense</span>
+              </button>
+            </div>
+          ) : (
+            <ul className="dash-tx-list">
+              {recentTransactions.map((tx) => {
+                const isIncome = tx.type === 'income';
+                const txTarget = `${isIncome ? '/income' : '/expenses'}?month=${selectedMonth}&year=${selectedYear}&q=${encodeURIComponent(tx.description)}`;
+
+                return (
+                  <li key={tx.id}>
+                    <Link
+                      to={txTarget}
+                      className="dash-tx-row dash-tx-row-link"
+                      title={`View "${tx.description}" in ${isIncome ? 'Income' : 'Expenses'}`}
+                    >
+                      <div
+                        className={`dash-tx-avatar ${isIncome ? 'is-income' : 'is-expense'}`}
+                        aria-hidden="true"
+                      >
+                        {isIncome ? (
+                          <ArrowDownLeft size={16} />
+                        ) : (
+                          <CategoryIcon
+                            categoryName={tx.categoryName}
+                            storedIcon={tx.categoryIcon}
+                            size={16}
+                          />
+                        )}
+                      </div>
+
+                      <div className="dash-tx-meta">
+                        <span className="dash-tx-desc" title={tx.description}>
+                          {tx.description}
+                        </span>
+                        <span className="dash-tx-sub">
+                          {formatDate(tx.dateStr, 'MMM d')}
+                        </span>
+                      </div>
+
+                      <span
+                        className={`dash-tx-amount ${isIncome ? 'is-income' : 'is-expense'}`}
+                      >
+                        {`${isIncome ? '+' : '-'}${formatCurrency(tx.amount)}`}
+                      </span>
+                    </Link>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      </div>
+
+      {/* Everything else stays one click away, collapsed by default */}
+      <DashSection
+        id="budget"
+        title="Budget"
+        summary={budgetSectionSummary}
+        alert={Boolean(budgetPlan && budgetPlan.wantsLeftMonth < 0)}
+      >
+        <div className="dash-budget-wrap">
+          <BudgetPlanPanel
+            plan={budgetPlan}
+            budgetSettings={budgetSettings}
+            sinkingFunds={sinkingFunds}
+            recurring={recurring}
+            categories={categories}
+            monthExpenses={expenses}
+            allIncome={dashboardData?.allIncome || income}
+            allExpenses={dashboardData?.allExpenses || expenses}
+            bucketTransfers={bucketTransfers}
+            cashOnHandBalance={
+              cashOnHand?.allTime?.balance ?? cashOnHand?.thisMonth?.balance ?? 0
+            }
+            unpaidCreditCardStatementsTotal={unpaidCreditCardStatementsTotal}
+            openOwedToMeTotal={debtsSummary.openOwedToMe}
+            openIOweTotal={debtsSummary.openIOwe}
+            schemaMigrationRequired={schemaMigrationRequired}
+            saving={budgetSaving}
+            onSaveBudgetSettings={handleSaveBudgetSettings}
+            onAddSinkingFund={handleAddSinkingFund}
+            onUpdateSinkingFund={handleUpdateSinkingFund}
+            onDeleteSinkingFund={handleDeleteSinkingFund}
+            onAddBucketTransfer={handleAddBucketTransfer}
+            onDeleteBucketTransfer={handleDeleteBucketTransfer}
+            onToggleVariableBillSettled={handleToggleVariableBillSettled}
+            onLogFlexibleRecurring={handleLogFlexibleRecurring}
+            onAssignIncome={handleAssignIncome}
+            onOpenCloseout={() => setCloseoutOpen(true)}
+          />
+        </div>
+      </DashSection>
+
+      {creditCardBillingSummary.hasCreditCards && (
+        <DashSection id="cards" title="Cards">
+          <section className="dash-cc-card" aria-label="Credit Card Billing Cycles">
+            <div className="dash-cc-header">
+              <div className="dash-cc-title-group">
+                <span className="dash-cc-icon" aria-hidden="true">
+                  <CreditCard size={16} />
+                </span>
+                <div>
+                  <h2 className="dash-cc-title">Billing cycles</h2>
+                </div>
+              </div>
+
+              {creditCardBillingSummary.configuredCards.length > 0 ? (
+                <button
+                  type="button"
+                  className="dash-cc-view-btn"
+                  onClick={() => {
+                    setSelectedCardIdForModal(
+                      creditCardBillingSummary.configuredCards[0]?.card?.id || null,
+                    );
+                    setStatementsModalOpen(true);
+                  }}
+                >
+                  <span>View Statements</span>
+                  <ChevronRight size={14} aria-hidden="true" />
+                </button>
+              ) : (
+                <Link to="/settings" className="dash-cc-view-btn">
+                  <span>Configure in Settings</span>
+                  <ChevronRight size={14} aria-hidden="true" />
+                </Link>
               )}
             </div>
 
-            <div className="dash-header-controls">
-              <MonthSelector
-                month={selectedMonth}
-                year={selectedYear}
-                minMonth={LEDGER_START_MONTH}
-                minYear={LEDGER_START_YEAR}
-                hideMonth={timeframe === 'annual'}
-                onChange={(m, y) => {
-                  setPeriod(m, y);
-                }}
-              />
+            {creditCardBillingSummary.configuredCards.length === 0 ? (
+              <div className="dash-cc-prompt">
+                <p>
+                  Set a cut-off day in Settings to track billing cycles.
+                </p>
+              </div>
+            ) : (
+              <div className="dash-cc-grid">
+                {creditCardBillingSummary.configuredCards.map(({ card, statement, badge }) => {
+                  if (!statement) return null;
+                  return (
+                    <div key={card.id} className={`dash-cc-item is-${badge.tone}`}>
+                      <div className="dash-cc-item-top">
+                        <div className="dash-cc-item-title">
+                          <strong>{card.label}</strong>
+                          <span className={`dash-cc-status is-${badge.tone}`}>{badge.label}</span>
+                        </div>
+                        <span className="dash-cc-amount tabular-nums">
+                          {formatCurrency(statement.totalAmount)}
+                        </span>
+                      </div>
 
-              {!isCurrentMonth && (
-                <button
-                  type="button"
-                  className="dash-today-pill"
-                  onClick={resetToToday}
-                  title="Jump to current month"
-                >
-                  Today
-                </button>
+                      <div className="dash-cc-item-meta">
+                        <div>
+                          <span className="dash-cc-meta-label">Coverage</span>
+                          <span className="dash-cc-meta-val">
+                            {formatStatementCoverage(statement.coverageStartYmd, statement.cutoffYmd)}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="dash-cc-meta-label">Cut-Off</span>
+                          <span className="dash-cc-meta-val">
+                            {statement.cutoffYmd ? formatDate(statement.cutoffYmd, 'MMM d, yyyy') : '—'}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="dash-cc-meta-label">Due Date</span>
+                          <span className="dash-cc-meta-val dash-cc-due-wrap">
+                            <span>
+                              {statement.dueDateYmd
+                                ? formatDate(statement.dueDateYmd, 'MMM d, yyyy')
+                                : 'Not set'}
+                            </span>
+                            {statement.dueDateYmd && statement.isDueEstimated && (
+                              <span className="dash-cc-est-pill">(est.)</span>
+                            )}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="dash-cc-item-foot">
+                        <span className="dash-cc-tx-count">
+                          {statement.transactionCount}{' '}
+                          {statement.transactionCount === 1 ? 'charge' : 'charges'} in cycle
+                        </span>
+                        <button
+                          type="button"
+                          className="dash-cc-item-btn"
+                          onClick={() => {
+                            setSelectedCardIdForModal(card.id);
+                            setStatementsModalOpen(true);
+                          }}
+                        >
+                          View Statements
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {creditCardBillingSummary.configuredCards.length > 0 &&
+              creditCardBillingSummary.unconfiguredCount > 0 && (
+                <p className="dash-cc-footnote">
+                  {creditCardBillingSummary.unconfiguredCount} credit{' '}
+                  {creditCardBillingSummary.unconfiguredCount === 1 ? 'card has' : 'cards have'} no
+                  cut-off day set. <Link to="/settings">Configure in Settings</Link>
+                </p>
               )}
+          </section>
+        </DashSection>
+      )}
 
-              <div className="dash-timeframe-switch" role="group" aria-label="Timeframe">
-                {['monthly', 'annual'].map((mode) => {
-                  const isActive = timeframe === mode;
+      <DashSection id="insights" title="Insights" summary={insightsSectionSummary}>
+        <div className="dash-header-controls dash-insights-controls">
+          <div className="dash-timeframe-switch" role="group" aria-label="Timeframe">
+            {['monthly', 'annual'].map((mode) => {
+              const isActive = timeframe === mode;
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  className={`dash-timeframe-btn ${isActive ? 'active' : ''}`}
+                  aria-pressed={isActive}
+                  onClick={() => setTimeframe(mode)}
+                >
+                  {isActive && (
+                    <motion.span
+                      layoutId="dash-timeframe-pill"
+                      className="dash-timeframe-pill"
+                      transition={
+                        shouldReduceMotion
+                          ? { duration: 0.01 }
+                          : { type: 'spring', stiffness: 420, damping: 32 }
+                      }
+                    />
+                  )}
+                  <span className="dash-timeframe-label">
+                    {mode === 'monthly' ? 'Monthly' : 'Annual'}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="dash-cat-filter-anchor" ref={catPopoverRef}>
+            <button
+              type="button"
+              className={`dash-cat-trigger ${isCatFilterOpen || excludedCategoryIds.size > 0 ? 'has-active' : ''}`}
+              onClick={() => setIsCatFilterOpen((prev) => !prev)}
+              aria-expanded={isCatFilterOpen}
+              aria-haspopup="dialog"
+              aria-label="Filter categories"
+            >
+              <SlidersHorizontal size={14} />
+              <span>Categories</span>
+              {excludedCategoryIds.size > 0 && (
+                <span className="dash-cat-badge">{excludedCategoryIds.size}</span>
+              )}
+            </button>
+
+            <AnimatePresence>
+              {isCatFilterOpen && (
+                <motion.div
+                  className="dash-cat-popover"
+                  role="dialog"
+                  aria-label="Category filters"
+                  initial={{ opacity: 0, y: -6, scale: 0.97 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: -6, scale: 0.97 }}
+                  transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+                >
+                  <CategoryFilter
+                    categories={categories}
+                    excludedIds={excludedCategoryIds}
+                    onChange={setExcludedCategoryIds}
+                  />
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+        </div>
+
+        {/* SM-4: Compact Month-over-Month Comparison Pills (numbers + label only) */}
+        {timeframe === 'monthly' &&
+          comparisonCallouts.hasPreviousData &&
+          comparisonCallouts.pills.length > 0 && (
+            <div className="dash-compare-row" aria-label="Month comparison">
+              {comparisonCallouts.pills.slice(0, 3).map((pill) => (
+                <span
+                  key={`${pill.kind}-${pill.label}`}
+                  className={`dash-compare-pill tabular-nums is-${pill.direction}`}
+                >
+                  {pill.direction === 'up' ? (
+                    <ArrowUpRight size={13} aria-hidden="true" />
+                  ) : pill.direction === 'down' ? (
+                    <ArrowDownRight size={13} aria-hidden="true" />
+                  ) : (
+                    <Minus size={13} aria-hidden="true" />
+                  )}
+                  <span>{pill.shortText}</span>
+                </span>
+              ))}
+            </div>
+          )}
+
+        {/* Primary Chart Card (NO double-nested glass cards) */}
+        <section className="dash-chart-card" aria-label="Spending trend and overview">
+          <div className="dash-chart-header">
+            <div className="dash-chart-title-block">
+              <h2 className="dash-chart-title">{chartCardTitle}</h2>
+              <span className="dash-chart-caption">{chartPeriodCaption}</span>
+            </div>
+
+            <div className="dash-chart-header-right">
+              <div className="dash-chart-tabs" role="tablist" aria-label="Chart view">
+                {CHART_VIEWS.map((tab) => {
+                  const isActive = activeChartView === tab.id;
                   return (
                     <button
-                      key={mode}
+                      key={tab.id}
                       type="button"
-                      className={`dash-timeframe-btn ${isActive ? 'active' : ''}`}
-                      aria-pressed={isActive}
-                      onClick={() => setTimeframe(mode)}
+                      role="tab"
+                      aria-selected={isActive}
+                      className={`dash-chart-tab ${isActive ? 'active' : ''}`}
+                      onClick={() => setActiveChartView(tab.id)}
                     >
                       {isActive && (
                         <motion.span
-                          layoutId="dash-timeframe-pill"
-                          className="dash-timeframe-pill"
+                          layoutId="dash-chart-view"
+                          className="dash-chart-tab-bg"
                           transition={
                             shouldReduceMotion
                               ? { duration: 0.01 }
@@ -1097,682 +1440,304 @@ const Dashboard = () => {
                           }
                         />
                       )}
-                      <span className="dash-timeframe-label">
-                        {mode === 'monthly' ? 'Monthly' : 'Annual'}
-                      </span>
+                      <span className="dash-chart-tab-label">{tab.label}</span>
                     </button>
                   );
                 })}
               </div>
 
-              <div className="dash-cat-filter-anchor" ref={catPopoverRef}>
-                <button
-                  type="button"
-                  className={`dash-cat-trigger ${isCatFilterOpen || excludedCategoryIds.size > 0 ? 'has-active' : ''}`}
-                  onClick={() => setIsCatFilterOpen((prev) => !prev)}
-                  aria-expanded={isCatFilterOpen}
-                  aria-haspopup="dialog"
-                  aria-label="Filter categories"
-                >
-                  <SlidersHorizontal size={14} />
-                  <span>Categories</span>
-                  {excludedCategoryIds.size > 0 && (
-                    <span className="dash-cat-badge">{excludedCategoryIds.size}</span>
-                  )}
-                </button>
-
-                <AnimatePresence>
-                  {isCatFilterOpen && (
-                    <motion.div
-                      className="dash-cat-popover"
-                      role="dialog"
-                      aria-label="Category filters"
-                      initial={{ opacity: 0, y: -6, scale: 0.97 }}
-                      animate={{ opacity: 1, y: 0, scale: 1 }}
-                      exit={{ opacity: 0, y: -6, scale: 0.97 }}
-                      transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-                    >
-                      <CategoryFilter
-                        categories={categories}
-                        excludedIds={excludedCategoryIds}
-                        onChange={setExcludedCategoryIds}
-                      />
-                    </motion.div>
-                  )}
-                </AnimatePresence>
-              </div>
-            </div>
-          </header>
-
-          {/* SM-4: Compact Month-over-Month Comparison Pills (numbers + label only) */}
-          {timeframe === 'monthly' &&
-            comparisonCallouts.hasPreviousData &&
-            comparisonCallouts.pills.length > 0 && (
-              <div className="dash-compare-row" aria-label="Month comparison">
-                {comparisonCallouts.pills.slice(0, 3).map((pill) => (
-                  <span
-                    key={`${pill.kind}-${pill.label}`}
-                    className={`dash-compare-pill tabular-nums is-${pill.direction}`}
-                  >
-                    {pill.direction === 'up' ? (
-                      <ArrowUpRight size={13} aria-hidden="true" />
-                    ) : pill.direction === 'down' ? (
-                      <ArrowDownRight size={13} aria-hidden="true" />
-                    ) : (
-                      <Minus size={13} aria-hidden="true" />
-                    )}
-                    <span>{pill.shortText}</span>
-                  </span>
-                ))}
-              </div>
-            )}
-
-          {/* Primary Chart Card (NO double-nested glass cards) */}
-          <section className="dash-chart-card" aria-label="Spending trend and overview">
-            <div className="dash-chart-header">
-              <div className="dash-chart-title-block">
-                <h2 className="dash-chart-title">{chartCardTitle}</h2>
-                <span className="dash-chart-caption">{chartPeriodCaption}</span>
-              </div>
-
-              <div className="dash-chart-header-right">
-                <div className="dash-chart-tabs" role="tablist" aria-label="Chart view">
-                  {CHART_VIEWS.map((tab) => {
-                    const isActive = activeChartView === tab.id;
-                    return (
-                      <button
-                        key={tab.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={isActive}
-                        className={`dash-chart-tab ${isActive ? 'active' : ''}`}
-                        onClick={() => setActiveChartView(tab.id)}
-                      >
-                        {isActive && (
-                          <motion.span
-                            layoutId="dash-chart-view"
-                            className="dash-chart-tab-bg"
-                            transition={
-                              shouldReduceMotion
-                                ? { duration: 0.01 }
-                                : { type: 'spring', stiffness: 420, damping: 32 }
-                            }
-                          />
-                        )}
-                        <span className="dash-chart-tab-label">{tab.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <Link to="/expenses" className="dash-section-link">
-                  <span>View All</span>
-                  <ChevronRight size={14} />
-                </Link>
-              </div>
-            </div>
-
-            <div className="dash-chart-body">
-              {activeChartView === 'trend' && (
-                <TrendChart
-                  data={aggregated.trendData}
-                />
-              )}
-
-              {activeChartView === 'categories' && (
-                <SpendingChart
-                  data={filteredCategoryExpenses}
-                  hasActiveFilter={excludedCategoryIds.size > 0}
-                  onResetFilter={() => setExcludedCategoryIds(new Set())}
-                />
-              )}
-
-              {activeChartView === 'averages' && (
-                <div className="dash-averages-wrap">
-                  {aggregated.averages.length === 0 ? (
-                    <div className="dash-averages-empty">
-                      No historical spending data for{' '}
-                      {timeframe === 'monthly' ? 'prior 3 months' : `${selectedYear}`}.
-                    </div>
-                  ) : (
-                    <table className="dash-averages-table">
-                      <thead>
-                        <tr>
-                          <th>Category</th>
-                          <th className="dash-avg-track-col">Share</th>
-                          <th className="dash-avg-val-col">Monthly Avg</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {aggregated.averages.map((avg, idx) => {
-                          const pct = Math.max(
-                            6,
-                            Math.round(((Number(avg.amount) || 0) / maxAverageAmount) * 100)
-                          );
-                          return (
-                            <tr key={avg.category_id || avg.category_name}>
-                              <td className="dash-avg-name">{avg.category_name}</td>
-                              <td className="dash-avg-track-col">
-                                <div className="dash-avg-track" aria-hidden="true">
-                                  <motion.div
-                                    className="dash-avg-fill"
-                                    initial={
-                                      shouldReduceMotion
-                                        ? { width: `${pct}%` }
-                                        : { width: '0%' }
-                                    }
-                                    animate={{ width: `${pct}%` }}
-                                    transition={
-                                      shouldReduceMotion
-                                        ? { duration: 0.01 }
-                                        : {
-                                            duration: 0.45,
-                                            delay: idx * 0.04,
-                                            ease: [0.16, 1, 0.3, 1],
-                                          }
-                                    }
-                                  />
-                                </div>
-                              </td>
-                              <td className="dash-avg-val-col">
-                                {formatCurrency(avg.amount)}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  )}
-                </div>
-              )}
-            </div>
-          </section>
-
-          {/* Bottom Split Row: Category Donut (1.15fr) + Stacked KPI Cards (0.85fr) */}
-          <div className="dash-bottom-split">
-            <CategoryPieChart
-              data={filteredCategoryExpenses}
-              allCategories={aggregated.rawCategoryExpenses}
-              excludedCategoryIds={excludedCategoryIds}
-              onToggleExcludeCategory={handleToggleExcludeCategory}
-              onResetFilter={handleResetCategoryFilter}
-              title="Category Breakdown"
-              hasActiveFilter={excludedCategoryIds.size > 0}
-            />
-
-            <div className="dash-kpi-stack">
-              {/* Period Income KPI Card */}
-              <div className="dash-kpi-card">
-                <div className="dash-kpi-top">
-                  <div className="dash-kpi-label-group">
-                    <span className="dash-kpi-icon income" aria-hidden="true">
-                      <ArrowDownLeft size={15} />
-                    </span>
-                    <span className="dash-kpi-title">
-                      {timeframe === 'annual' ? 'Annual Income' : 'Monthly Income'}
-                    </span>
-                  </div>
-                  <span className="dash-kpi-badge emerald">{incomeBadgeText}</span>
-                </div>
-                <div className="dash-kpi-value">
-                  <AnimatedNumber value={displayedPeriodIncome} />
-                </div>
-                <p
-                  className="dash-kpi-subtitle"
-                  title={
-                    timeframe === 'annual'
-                      ? `${selectedYear} posted inflow`
-                      : scheduledPeriodIncome > 0
-                        ? `${formatCurrency(postedPeriodIncome)} posted · ${formatCurrency(scheduledPeriodIncome)} scheduled`
-                        : format(new Date(selectedYear, selectedMonth, 1), 'MMMM yyyy')
-                  }
-                >
-                  {timeframe === 'annual'
-                    ? `${selectedYear} posted inflow`
-                    : scheduledPeriodIncome > 0
-                      ? `${formatCurrency(postedPeriodIncome)} posted · ${formatCurrency(scheduledPeriodIncome)} scheduled`
-                      : format(new Date(selectedYear, selectedMonth, 1), 'MMMM yyyy')}
-                </p>
-              </div>
-
-              {/* Period Spent KPI Card */}
-              <div className="dash-kpi-card">
-                <div className="dash-kpi-top">
-                  <div className="dash-kpi-label-group">
-                    <span className="dash-kpi-icon expense" aria-hidden="true">
-                      <ArrowUpRight size={15} />
-                    </span>
-                    <span className="dash-kpi-title">
-                      {timeframe === 'annual' ? 'Annual Spent' : 'Monthly Spent'}
-                    </span>
-                  </div>
-                  <span className="dash-kpi-badge violet">{expenseBadgeText}</span>
-                </div>
-                <div className="dash-kpi-value">
-                  <AnimatedNumber value={periodExpenses} />
-                </div>
-                <p className="dash-kpi-subtitle">
-                  {timeframe === 'annual'
-                    ? `${selectedYear} posted outflow`
-                    : format(new Date(selectedYear, selectedMonth, 1), 'MMMM yyyy')}
-                </p>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* RIGHT COLUMN: Balance Card + Overlapping Glass Transactions + Mini Widgets */}
-        <aside className="dash-right-col" aria-label="Balance and activity">
-          <BalanceCard
-            walletName="Cash on Hand"
-            walletColor={primaryWalletColor}
-            cashOnHand={dashboardData?.cashOnHand}
-            monthLabel={monthLabel}
-            totalIncome={aggregated.totalIncome}
-            totalExpenses={aggregated.totalExpenses}
-            onQuickAdd={handleQuickAdd}
-          />
-
-          {/* Overlapping Frosted Glass Transactions Panel */}
-          <section
-            className="dash-transactions-panel"
-            aria-label="Recent transactions"
-          >
-            <div className="dash-tx-header">
-              <h2 className="dash-tx-title">Transactions</h2>
               <Link to="/expenses" className="dash-section-link">
                 <span>View All</span>
                 <ChevronRight size={14} />
               </Link>
             </div>
-
-            {recentTransactions.length === 0 ? (
-              <div className="dash-tx-empty">
-                <p>No transactions recorded for this period.</p>
-                <button
-                  type="button"
-                  className="dash-tx-add-btn"
-                  onClick={() => handleQuickAdd('expense')}
-                >
-                  <Plus size={14} />
-                  <span>Add Expense</span>
-                </button>
-              </div>
-            ) : (
-              <ul className="dash-tx-list">
-                {recentTransactions.map((tx) => {
-                  const isIncome = tx.type === 'income';
-                  const txTarget = `${isIncome ? '/income' : '/expenses'}?month=${selectedMonth}&year=${selectedYear}&q=${encodeURIComponent(tx.description)}`;
-
-                  return (
-                    <li key={tx.id}>
-                      <Link
-                        to={txTarget}
-                        className="dash-tx-row dash-tx-row-link"
-                        title={`View "${tx.description}" in ${isIncome ? 'Income' : 'Expenses'}`}
-                      >
-                        <div
-                          className={`dash-tx-avatar ${isIncome ? 'is-income' : 'is-expense'}`}
-                          aria-hidden="true"
-                        >
-                          {isIncome ? (
-                            <ArrowDownLeft size={16} />
-                          ) : (
-                            <CategoryIcon
-                              categoryName={tx.categoryName}
-                              storedIcon={tx.categoryIcon}
-                              size={16}
-                            />
-                          )}
-                        </div>
-
-                        <div className="dash-tx-meta">
-                          <span className="dash-tx-desc" title={tx.description}>
-                            {tx.description}
-                          </span>
-                          <span className="dash-tx-sub">
-                            {formatDate(tx.dateStr, 'MMM d')}
-                          </span>
-                        </div>
-
-                        <span
-                          className={`dash-tx-amount ${isIncome ? 'is-income' : 'is-expense'}`}
-                        >
-                          {`${isIncome ? '+' : '-'}${formatCurrency(tx.amount)}`}
-                        </span>
-                      </Link>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </section>
-
-          {/* Bottom Right 2-Column Mini Widgets */}
-          <div className="dash-mini-grid">
-            {/* Recurring Widget */}
-            <Link to="/recurring" className="dash-mini-card dash-mini-link">
-              <div className="dash-mini-top">
-                <span className="dash-mini-title">
-                  <Repeat size={14} className="dash-mini-icon emerald" aria-hidden="true" />
-                  <span>Recurring</span>
-                </span>
-                <span className="dash-mini-count">
-                  {`${formatCurrency(recurringSummary.totalMonthlyExpense, { compact: true })}/mo`}
-                </span>
-              </div>
-
-              <div className="dash-rec-split">
-                <span>
-                  Ess.{' '}
-                  {formatCurrency(recurringSummary.essentialMonthly, {
-                    compact: true,
-                  })}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  Wants{' '}
-                  {formatCurrency(recurringSummary.wantsMonthly, {
-                    compact: true,
-                  })}
-                </span>
-              </div>
-
-              {recurringSummary.nextItem ? (
-                <div className="dash-mini-body">
-                  <div className="dash-rec-next-desc" title={recurringSummary.nextItem.description}>
-                    {recurringSummary.nextItem.description || 'Scheduled item'}
-                  </div>
-                  <div className="dash-rec-next-meta">
-                    <span className="dash-rec-due">
-                      <CalendarClock size={12} aria-hidden="true" />
-                      <span>{formatDueBadge(recurringSummary.nextItem.nextDate)}</span>
-                    </span>
-                    <span
-                      className={`dash-rec-amount ${
-                        recurringSummary.nextItem.type === 'income' ? 'is-income' : ''
-                      }`}
-                    >
-                      {formatCurrency(recurringSummary.nextItem.amount)}
-                    </span>
-                  </div>
-                </div>
-              ) : (
-                <div className="dash-mini-empty">No upcoming schedules</div>
-              )}
-            </Link>
-
-            {/* Spending Pace Animated SVG Bezier Sparkline Widget */}
-            <div className="dash-mini-card">
-              <div className="dash-mini-top">
-                <span className="dash-mini-title">
-                  <TrendingUp size={14} className="dash-mini-icon violet" aria-hidden="true" />
-                  <span>Spending Pace</span>
-                </span>
-                <span className={`dash-pace-badge ${paceSummary.deltaTone}`}>
-                  {paceSummary.deltaText}
-                </span>
-              </div>
-
-              <div className="dash-pace-chart-wrap" aria-hidden="true">
-                <svg
-                  className="dash-pace-svg"
-                  viewBox="0 0 220 66"
-                  preserveAspectRatio="none"
-                >
-                  <defs>
-                    <linearGradient id="paceAreaGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="rgba(40, 201, 145, 0.34)" />
-                      <stop offset="100%" stopColor="rgba(40, 201, 145, 0)" />
-                    </linearGradient>
-                    <linearGradient id="paceLineGrad" x1="0" y1="0" x2="1" y2="0">
-                      <stop offset="0%" stopColor="#8E7CF8" />
-                      <stop offset="100%" stopColor="#35D49A" />
-                    </linearGradient>
-                  </defs>
-                  <path d={paceSummary.areaPath} fill="url(#paceAreaGrad)" />
-                  <motion.path
-                    key={`${timeframe}-${selectedMonth}-${selectedYear}`}
-                    d={paceSummary.linePath}
-                    fill="none"
-                    stroke="url(#paceLineGrad)"
-                    strokeWidth="2.5"
-                    strokeLinecap="round"
-                    initial={
-                      shouldReduceMotion
-                        ? { pathLength: 1, opacity: 1 }
-                        : { pathLength: 0, opacity: 0.35 }
-                    }
-                    animate={{ pathLength: 1, opacity: 1 }}
-                    transition={
-                      shouldReduceMotion
-                        ? { duration: 0.01 }
-                        : { duration: 0.85, ease: [0.16, 1, 0.3, 1] }
-                    }
-                  />
-                  <circle
-                    cx={paceSummary.endX}
-                    cy={paceSummary.endY}
-                    r="4"
-                    fill="#35D49A"
-                    stroke="#09110F"
-                    strokeWidth="1.5"
-                  />
-                </svg>
-              </div>
-
-              <div className="dash-pace-foot">
-                <span className="dash-pace-caption">Latest period</span>
-                <span className="dash-pace-val">
-                  <AnimatedNumber
-                    value={paceSummary.latest}
-                    compact={paceSummary.latest >= 100000}
-                  />
-                </span>
-              </div>
-            </div>
           </div>
 
-          {/* UI-2: Compact Debts Shortcut Card */}
-          <Link to="/debts" className="dash-mini-card dash-mini-link dash-debts-card">
+          <div className="dash-chart-body">
+            {activeChartView === 'trend' && (
+              <TrendChart
+                data={aggregated.trendData}
+              />
+            )}
+
+            {activeChartView === 'categories' && (
+              <SpendingChart
+                data={filteredCategoryExpenses}
+                hasActiveFilter={excludedCategoryIds.size > 0}
+                onResetFilter={() => setExcludedCategoryIds(new Set())}
+              />
+            )}
+
+            {activeChartView === 'averages' && (
+              <div className="dash-averages-wrap">
+                {aggregated.averages.length === 0 ? (
+                  <div className="dash-averages-empty">
+                    No historical spending data for{' '}
+                    {timeframe === 'monthly' ? 'prior 3 months' : `${selectedYear}`}.
+                  </div>
+                ) : (
+                  <table className="dash-averages-table">
+                    <thead>
+                      <tr>
+                        <th>Category</th>
+                        <th className="dash-avg-track-col">Share</th>
+                        <th className="dash-avg-val-col">Monthly Avg</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {aggregated.averages.map((avg, idx) => {
+                        const pct = Math.max(
+                          6,
+                          Math.round(((Number(avg.amount) || 0) / maxAverageAmount) * 100)
+                        );
+                        return (
+                          <tr key={avg.category_id || avg.category_name}>
+                            <td className="dash-avg-name">{avg.category_name}</td>
+                            <td className="dash-avg-track-col">
+                              <div className="dash-avg-track" aria-hidden="true">
+                                <motion.div
+                                  className="dash-avg-fill"
+                                  initial={
+                                    shouldReduceMotion
+                                      ? { width: `${pct}%` }
+                                      : { width: '0%' }
+                                  }
+                                  animate={{ width: `${pct}%` }}
+                                  transition={
+                                    shouldReduceMotion
+                                      ? { duration: 0.01 }
+                                      : {
+                                          duration: 0.45,
+                                          delay: idx * 0.04,
+                                          ease: [0.16, 1, 0.3, 1],
+                                        }
+                                  }
+                                />
+                              </div>
+                            </td>
+                            <td className="dash-avg-val-col">
+                              {formatCurrency(avg.amount)}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Bottom Split Row: Category Donut (1.15fr) + Stacked KPI Cards (0.85fr) */}
+        <div className="dash-bottom-split">
+          <CategoryPieChart
+            data={filteredCategoryExpenses}
+            allCategories={aggregated.rawCategoryExpenses}
+            excludedCategoryIds={excludedCategoryIds}
+            onToggleExcludeCategory={handleToggleExcludeCategory}
+            onResetFilter={handleResetCategoryFilter}
+            title="Category Breakdown"
+            hasActiveFilter={excludedCategoryIds.size > 0}
+          />
+
+          <div className="dash-kpi-stack">
+            {/* Period Income KPI Card */}
+            <div className="dash-kpi-card">
+              <div className="dash-kpi-top">
+                <div className="dash-kpi-label-group">
+                  <span className="dash-kpi-icon income" aria-hidden="true">
+                    <ArrowDownLeft size={15} />
+                  </span>
+                  <span className="dash-kpi-title">
+                    {timeframe === 'annual' ? 'Annual Income' : 'Monthly Income'}
+                  </span>
+                </div>
+                <span className="dash-kpi-badge emerald">{incomeBadgeText}</span>
+              </div>
+              <div className="dash-kpi-value">
+                <AnimatedNumber value={displayedPeriodIncome} />
+              </div>
+              <p
+                className="dash-kpi-subtitle"
+                title={
+                  timeframe === 'annual'
+                    ? `${selectedYear} posted inflow`
+                    : scheduledPeriodIncome > 0
+                      ? `${formatCurrency(postedPeriodIncome)} posted · ${formatCurrency(scheduledPeriodIncome)} scheduled`
+                      : format(new Date(selectedYear, selectedMonth, 1), 'MMMM yyyy')
+                }
+              >
+                {timeframe === 'annual'
+                  ? `${selectedYear} posted inflow`
+                  : scheduledPeriodIncome > 0
+                    ? `${formatCurrency(postedPeriodIncome)} posted · ${formatCurrency(scheduledPeriodIncome)} scheduled`
+                    : format(new Date(selectedYear, selectedMonth, 1), 'MMMM yyyy')}
+              </p>
+            </div>
+
+            {/* Period Spent KPI Card */}
+            <div className="dash-kpi-card">
+              <div className="dash-kpi-top">
+                <div className="dash-kpi-label-group">
+                  <span className="dash-kpi-icon expense" aria-hidden="true">
+                    <ArrowUpRight size={15} />
+                  </span>
+                  <span className="dash-kpi-title">
+                    {timeframe === 'annual' ? 'Annual Spent' : 'Monthly Spent'}
+                  </span>
+                </div>
+                <span className="dash-kpi-badge violet">{expenseBadgeText}</span>
+              </div>
+              <div className="dash-kpi-value">
+                <AnimatedNumber value={periodExpenses} />
+              </div>
+              <p className="dash-kpi-subtitle">
+                {timeframe === 'annual'
+                  ? `${selectedYear} posted outflow`
+                  : format(new Date(selectedYear, selectedMonth, 1), 'MMMM yyyy')}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Bottom Right 2-Column Mini Widgets */}
+        <div className="dash-mini-grid">
+          {/* Recurring Widget */}
+          <Link to="/recurring" className="dash-mini-card dash-mini-link">
             <div className="dash-mini-top">
               <span className="dash-mini-title">
-                <HandCoins size={14} className="dash-mini-icon emerald" aria-hidden="true" />
-                <span>Debts</span>
+                <Repeat size={14} className="dash-mini-icon emerald" aria-hidden="true" />
+                <span>Recurring</span>
               </span>
-              <span
-                className={`dash-debts-badge tabular-nums ${
-                  debtsSummary.hasOverdue ? 'is-overdue' : ''
-                }`}
-              >
-                {debtsSummary.hasOverdue
-                  ? `${debtsSummary.overdueCount} overdue`
-                  : debtsSummary.openCount > 0
-                    ? `${debtsSummary.openCount} open`
-                    : 'Settled'}
+              <span className="dash-mini-count">
+                {`${formatCurrency(recurringSummary.totalMonthlyExpense, { compact: true })}/mo`}
               </span>
             </div>
 
-            <div className="dash-debts-grid tabular-nums">
-              <div className="dash-debts-col">
-                <span className="dash-debts-label">Owed to Me</span>
-                <span className="dash-debts-val is-income">
-                  {formatCurrency(debtsSummary.openOwedToMe)}
-                </span>
-              </div>
-              <div className="dash-debts-col">
-                <span className="dash-debts-label">I Owe</span>
-                <span
-                  className={`dash-debts-val ${
-                    debtsSummary.openIOwe > 0
-                      ? debtsSummary.hasOverdue
-                        ? 'is-danger'
-                        : 'is-violet'
-                      : ''
-                  }`}
-                >
-                  {formatCurrency(debtsSummary.openIOwe)}
-                </span>
-              </div>
-            </div>
-          </Link>
-        </aside>
-      </div>
-
-      {/* Credit Card Billing Cycles Summary */}
-      {creditCardBillingSummary.hasCreditCards && (
-        <section className="dash-cc-card" aria-label="Credit Card Billing Cycles">
-          <div className="dash-cc-header">
-            <div className="dash-cc-title-group">
-              <span className="dash-cc-icon" aria-hidden="true">
-                <CreditCard size={16} />
+            <div className="dash-rec-split">
+              <span>
+                Ess.{' '}
+                {formatCurrency(recurringSummary.essentialMonthly, {
+                  compact: true,
+                })}
               </span>
-              <div>
-                <h2 className="dash-cc-title">Credit Card Billing Cycles</h2>
-                <p className="dash-cc-sub">
-                  Statement cut-off windows, due dates, and cycle spend
-                </p>
-              </div>
+              <span aria-hidden="true">·</span>
+              <span>
+                Wants{' '}
+                {formatCurrency(recurringSummary.wantsMonthly, {
+                  compact: true,
+                })}
+              </span>
             </div>
 
-            {creditCardBillingSummary.configuredCards.length > 0 ? (
-              <button
-                type="button"
-                className="dash-cc-view-btn"
-                onClick={() => {
-                  setSelectedCardIdForModal(
-                    creditCardBillingSummary.configuredCards[0]?.card?.id || null,
-                  );
-                  setStatementsModalOpen(true);
-                }}
-              >
-                <span>View Statements</span>
-                <ChevronRight size={14} aria-hidden="true" />
-              </button>
+            {recurringSummary.nextItem ? (
+              <div className="dash-mini-body">
+                <div className="dash-rec-next-desc" title={recurringSummary.nextItem.description}>
+                  {recurringSummary.nextItem.description || 'Scheduled item'}
+                </div>
+                <div className="dash-rec-next-meta">
+                  <span className="dash-rec-due">
+                    <CalendarClock size={12} aria-hidden="true" />
+                    <span>{formatDueBadge(recurringSummary.nextItem.nextDate)}</span>
+                  </span>
+                  <span
+                    className={`dash-rec-amount ${
+                      recurringSummary.nextItem.type === 'income' ? 'is-income' : ''
+                    }`}
+                  >
+                    {formatCurrency(recurringSummary.nextItem.amount)}
+                  </span>
+                </div>
+              </div>
             ) : (
-              <Link to="/settings" className="dash-cc-view-btn">
-                <span>Configure in Settings</span>
-                <ChevronRight size={14} aria-hidden="true" />
-              </Link>
+              <div className="dash-mini-empty">No upcoming schedules</div>
             )}
+          </Link>
+
+          {/* Spending Pace Animated SVG Bezier Sparkline Widget */}
+          <div className="dash-mini-card">
+            <div className="dash-mini-top">
+              <span className="dash-mini-title">
+                <TrendingUp size={14} className="dash-mini-icon violet" aria-hidden="true" />
+                <span>Spending Pace</span>
+              </span>
+              <span className={`dash-pace-badge ${paceSummary.deltaTone}`}>
+                {paceSummary.deltaText}
+              </span>
+            </div>
+
+            <div className="dash-pace-chart-wrap" aria-hidden="true">
+              <svg
+                className="dash-pace-svg"
+                viewBox="0 0 220 66"
+                preserveAspectRatio="none"
+              >
+                <defs>
+                  <linearGradient id="paceAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="rgba(40, 201, 145, 0.34)" />
+                    <stop offset="100%" stopColor="rgba(40, 201, 145, 0)" />
+                  </linearGradient>
+                  <linearGradient id="paceLineGrad" x1="0" y1="0" x2="1" y2="0">
+                    <stop offset="0%" stopColor="#8E7CF8" />
+                    <stop offset="100%" stopColor="#35D49A" />
+                  </linearGradient>
+                </defs>
+                <path d={paceSummary.areaPath} fill="url(#paceAreaGrad)" />
+                <motion.path
+                  key={`${timeframe}-${selectedMonth}-${selectedYear}`}
+                  d={paceSummary.linePath}
+                  fill="none"
+                  stroke="url(#paceLineGrad)"
+                  strokeWidth="2.5"
+                  strokeLinecap="round"
+                  initial={
+                    shouldReduceMotion
+                      ? { pathLength: 1, opacity: 1 }
+                      : { pathLength: 0, opacity: 0.35 }
+                  }
+                  animate={{ pathLength: 1, opacity: 1 }}
+                  transition={
+                    shouldReduceMotion
+                      ? { duration: 0.01 }
+                      : { duration: 0.85, ease: [0.16, 1, 0.3, 1] }
+                  }
+                />
+                <circle
+                  cx={paceSummary.endX}
+                  cy={paceSummary.endY}
+                  r="4"
+                  fill="#35D49A"
+                  stroke="#09110F"
+                  strokeWidth="1.5"
+                />
+              </svg>
+            </div>
+
+            <div className="dash-pace-foot">
+              <span className="dash-pace-caption">Latest period</span>
+              <span className="dash-pace-val">
+                <AnimatedNumber
+                  value={paceSummary.latest}
+                  compact={paceSummary.latest >= 100000}
+                />
+              </span>
+            </div>
           </div>
+        </div>
+      </DashSection>
 
-          {creditCardBillingSummary.configuredCards.length === 0 ? (
-            <div className="dash-cc-prompt">
-              <p>
-                Set a statement cut-off day on your credit card(s) in Settings to track billing
-                windows and due dates automatically.
-              </p>
-            </div>
-          ) : (
-            <div className="dash-cc-grid">
-              {creditCardBillingSummary.configuredCards.map(({ card, statement, badge }) => {
-                if (!statement) return null;
-                return (
-                  <div key={card.id} className={`dash-cc-item is-${badge.tone}`}>
-                    <div className="dash-cc-item-top">
-                      <div className="dash-cc-item-title">
-                        <strong>{card.label}</strong>
-                        <span className={`dash-cc-status is-${badge.tone}`}>{badge.label}</span>
-                      </div>
-                      <span className="dash-cc-amount tabular-nums">
-                        {formatCurrency(statement.totalAmount)}
-                      </span>
-                    </div>
-
-                    <div className="dash-cc-item-meta">
-                      <div>
-                        <span className="dash-cc-meta-label">Coverage</span>
-                        <span className="dash-cc-meta-val">
-                          {formatStatementCoverage(statement.coverageStartYmd, statement.cutoffYmd)}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="dash-cc-meta-label">Cut-Off</span>
-                        <span className="dash-cc-meta-val">
-                          {statement.cutoffYmd ? formatDate(statement.cutoffYmd, 'MMM d, yyyy') : '—'}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="dash-cc-meta-label">Due Date</span>
-                        <span className="dash-cc-meta-val dash-cc-due-wrap">
-                          <span>
-                            {statement.dueDateYmd
-                              ? formatDate(statement.dueDateYmd, 'MMM d, yyyy')
-                              : 'Not set'}
-                          </span>
-                          {statement.dueDateYmd && statement.isDueEstimated && (
-                            <span className="dash-cc-est-pill">(est.)</span>
-                          )}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="dash-cc-item-foot">
-                      <span className="dash-cc-tx-count">
-                        {statement.transactionCount}{' '}
-                        {statement.transactionCount === 1 ? 'charge' : 'charges'} in cycle
-                      </span>
-                      <button
-                        type="button"
-                        className="dash-cc-item-btn"
-                        onClick={() => {
-                          setSelectedCardIdForModal(card.id);
-                          setStatementsModalOpen(true);
-                        }}
-                      >
-                        View Statements
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {creditCardBillingSummary.configuredCards.length > 0 &&
-            creditCardBillingSummary.unconfiguredCount > 0 && (
-              <p className="dash-cc-footnote">
-                {creditCardBillingSummary.unconfiguredCount} credit{' '}
-                {creditCardBillingSummary.unconfiguredCount === 1 ? 'card has' : 'cards have'} no
-                cut-off day set. <Link to="/settings">Configure in Settings</Link>
-              </p>
-            )}
-        </section>
-      )}
-
-      {/* Zero-Based Budget Plan & Money Left Waterfall */}
-      <div className="dash-budget-wrap">
-        <BudgetPlanPanel
-          plan={budgetPlan}
-          budgetSettings={budgetSettings}
-          sinkingFunds={sinkingFunds}
-          recurring={recurring}
-          categories={categories}
-          monthExpenses={expenses}
-          allIncome={dashboardData?.allIncome || income}
-          allExpenses={dashboardData?.allExpenses || expenses}
-          bucketTransfers={bucketTransfers}
-          cashOnHandBalance={
-            cashOnHand?.allTime?.balance ?? cashOnHand?.thisMonth?.balance ?? 0
-          }
-          unpaidCreditCardStatementsTotal={unpaidCreditCardStatementsTotal}
-          openOwedToMeTotal={debtsSummary.openOwedToMe}
-          openIOweTotal={debtsSummary.openIOwe}
-          schemaMigrationRequired={schemaMigrationRequired}
-          saving={budgetSaving}
-          onSaveBudgetSettings={handleSaveBudgetSettings}
-          onAddSinkingFund={handleAddSinkingFund}
-          onUpdateSinkingFund={handleUpdateSinkingFund}
-          onDeleteSinkingFund={handleDeleteSinkingFund}
-          onAddBucketTransfer={handleAddBucketTransfer}
-          onDeleteBucketTransfer={handleDeleteBucketTransfer}
-          onToggleVariableBillSettled={handleToggleVariableBillSettled}
-          onLogFlexibleRecurring={handleLogFlexibleRecurring}
-          onAssignIncome={handleAssignIncome}
-          onOpenCloseout={() => setCloseoutOpen(true)}
-        />
-      </div>
+      <Link to="/debts" className="dash-section-row dash-section-nav">
+        <span className="dash-section-title">Debts</span>
+        {debtsSectionSummary && (
+          <span
+            className={`dash-section-summary tabular-nums ${debtsSummary.hasOverdue ? 'is-alert' : ''}`}
+          >
+            {debtsSectionSummary}
+          </span>
+        )}
+        <ChevronRight size={18} className="dash-section-chevron" aria-hidden="true" />
+      </Link>
 
       <CreditCardStatementsModal
         isOpen={statementsModalOpen}

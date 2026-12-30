@@ -251,9 +251,6 @@ export default function MonthCloseoutModal({
             </span>
             <div>
               <h2 id={titleId}>Close Month · {monthTitle}</h2>
-              <p className="ww-mc-subtitle">
-                Settle bills, lock Emergency Fund savings, sweep leftovers, and review your month
-              </p>
             </div>
           </div>
           <button
@@ -433,8 +430,7 @@ export default function MonthCloseoutModal({
               <div>
                 <h3>3. Sweep Unspent Bucket Leftovers</h3>
                 <p>
-                  Move positive leftover balances from Grocery, Utilities, or Wants into Emergency
-                  Fund or a Sinking Fund.
+                  Move leftover Grocery, Utilities, or Wants into a fund.
                 </p>
               </div>
               {leftoverRows.length > 1 && (
@@ -451,9 +447,7 @@ export default function MonthCloseoutModal({
 
             {wantsSweepMode !== 'manual' && (
               <p className="ww-mc-autosweep-note">
-                Any remaining Wants leftover not manually swept here will auto-sweep next month
-                under your current setting (<strong>{wantsSweepModeLabel}</strong>). Manual sweeps
-                recorded here will not be double-counted.
+                Unswept Wants auto-sweep next month · <strong>{wantsSweepModeLabel}</strong>
               </p>
             )}
 

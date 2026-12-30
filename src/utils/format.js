@@ -1,10 +1,6 @@
 import { format } from 'date-fns';
 
-export function formatCurrency(amount, { compact = false, masked = false } = {}) {
-  if (masked) {
-    return '••••••';
-  }
-
+export function formatCurrency(amount, { compact = false } = {}) {
   return new Intl.NumberFormat('en-PH', {
     style: 'currency',
     currency: 'PHP',

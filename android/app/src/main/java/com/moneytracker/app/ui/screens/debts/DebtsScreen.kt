@@ -310,7 +310,7 @@ fun DebtsScreen(
                             "active" -> "No active IOUs"
                             else -> "No debts recorded"
                         },
-                        subtitle = "Track money people owe you and choose whether paybacks count as income.",
+                        subtitle = "Track who owes you and what you owe.",
                         actionLabel = "Record IOU",
                         onAction = {
                             editingDebt = null

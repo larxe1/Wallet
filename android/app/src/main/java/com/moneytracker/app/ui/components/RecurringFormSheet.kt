@@ -109,7 +109,7 @@ private fun buildSchedulePreview(
 
     val baseText = when (frequencyType) {
         "flexible_monthly" ->
-            "No fixed day — appears in your Monthly Checklist & Calendar strip for 1-tap logging."
+            "No fixed day · shows in Monthly Checklist"
         "interval" -> {
             val days = (intervalDaysText.toIntOrNull() ?: 30).coerceAtLeast(1)
             val unit = if (days == 1) "day" else "days"
@@ -136,10 +136,10 @@ private fun buildSchedulePreview(
         }
         else -> {
             val base = when {
-                endOfMonth -> "Last day of every month (adjusts to 28/29 in Feb and 30 in shorter months)."
-                day == 29 -> "Posts on the 29th — adjusts to Feb 28 in non-leap years."
+                endOfMonth -> "Last day of every month"
+                day == 29 -> "29th, or Feb 28 in non-leap years"
                 day == 30 -> "Posts on the 30th — adjusts to Feb 28/29 in February."
-                day == 31 -> "Posts on the 31st — adjusts to the last day in shorter months."
+                day == 31 -> "31st, or the last day of shorter months"
                 else -> "Posts on the $ordinal of every month."
             }
             val parsedStart = FinanceMath.parseLocalDate(startDate)

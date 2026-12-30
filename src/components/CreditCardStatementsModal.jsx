@@ -317,9 +317,6 @@ export default function CreditCardStatementsModal({
             </span>
             <div>
               <h2 id={titleId}>Credit Card Statements</h2>
-              <p className="ww-cc-subtitle">
-                Billing cycles, due dates, and itemized charges across cut-off windows
-              </p>
             </div>
           </div>
           <button
@@ -376,8 +373,7 @@ export default function CreditCardStatementsModal({
         ) : activeCard.statement_cutoff_day == null ? (
           <div className="ww-cc-empty">
             <p>
-              <strong>{activeCard.label}</strong> does not have a statement cut-off day yet.
-              Configure its cut-off day to compute billing cycles and due dates.
+              <strong>{activeCard.label}</strong> has no cut-off day yet.
             </p>
             <Link to="/settings" className="ww-cc-settings-link" onClick={onClose}>
               <Settings size={14} />

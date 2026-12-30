@@ -189,7 +189,7 @@ const CategoryForm = ({ isOpen, onClose, onSave, category, initialCategory }) =>
                   placeholder="Optional — e.g. 5000"
                 />
                 <p className="ww-cat-hint">
-                  Leave empty to remove cap. Shows progress bars when spending approaches or exceeds this limit.
+                  Leave empty for no cap.
                 </p>
               </div>
 

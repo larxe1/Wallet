@@ -106,7 +106,7 @@ fun LoginScreen(viewModel: AuthViewModel) {
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Personal wallet — stays signed in automatically on this device",
+                    text = "Stays signed in on this device",
                     style = MaterialTheme.typography.bodySmall,
                     color = ObsidianColors.TextSecondary,
                     textAlign = TextAlign.Center

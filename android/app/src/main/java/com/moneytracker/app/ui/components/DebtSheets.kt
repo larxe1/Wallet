@@ -528,7 +528,7 @@ fun DebtFormSheet(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "You can optionally log repayments as Expenses when recording a payment.",
+                        text = "Repayments can be logged as expenses.",
                         style = MaterialTheme.typography.bodySmall,
                         color = ObsidianColors.TextSecondary,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
@@ -1043,7 +1043,7 @@ fun DebtPaymentSheet(
                     }
                     if (categories.isEmpty() && paymentMethods.isEmpty()) {
                         Text(
-                            text = "Logs an expense entry using default category and payment method.",
+                            text = "Uses default category and payment method",
                             style = MaterialTheme.typography.bodySmall,
                             color = ObsidianColors.TextSecondary
                         )

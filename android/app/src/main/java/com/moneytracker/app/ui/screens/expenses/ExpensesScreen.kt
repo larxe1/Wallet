@@ -779,7 +779,7 @@ fun ExpensesScreen(
                         icon = Icons.Rounded.Receipt,
                         title = "No expenses found",
                         subtitle = if (uiState.hasActiveFilters) {
-                            "No entries match your active search or filter criteria."
+                            "No matching entries."
                         } else {
                             "No expenses recorded for this month yet."
                         },

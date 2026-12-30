@@ -343,7 +343,7 @@ export default function BucketTransferModal({
             <div>
               <h2 id={titleId}>Bucket Transfer</h2>
               <p className="ww-bt-subtitle">
-                Move funds between Emergency, Grocery, Utilities, Wants, and Sinking Funds
+                Move money between buckets
               </p>
             </div>
           </div>

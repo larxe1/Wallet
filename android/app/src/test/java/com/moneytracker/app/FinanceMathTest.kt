@@ -54,10 +54,7 @@ import java.time.YearMonth
 class FinanceMathTest {
 
     @Test
-    fun formatPhpCurrency_standardCompactAndMasked() {
-        assertEquals("••••••", FinanceMath.formatPhpCurrency(12345.67, masked = true))
-        assertEquals("••••••", FinanceMath.formatPhpCurrency(12345.67, compact = true, masked = true))
-
+    fun formatPhpCurrency_standardAndCompact() {
         assertEquals("₱0.00", FinanceMath.formatPhpCurrency(0.0))
         assertEquals("₱1,234.56", FinanceMath.formatPhpCurrency(1234.56))
         assertEquals("-₱500.50", FinanceMath.formatPhpCurrency(-500.5))

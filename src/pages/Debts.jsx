@@ -430,10 +430,10 @@ const Debts = () => {
           </h2>
           <p>
             {debts.length === 0
-              ? 'Track money owed to you or money you owe others, with optional income or expense logging.'
+              ? 'Track who owes you and what you owe.'
               : filterTab === 'active'
-                ? 'Nothing open under this filter. Switch status or direction tab to view past entries.'
-                : 'Completed repayments will appear here once settled in full.'}
+                ? 'Nothing open under this filter.'
+                : 'Nothing settled yet.'}
           </p>
           {debts.length === 0 && (
             <button

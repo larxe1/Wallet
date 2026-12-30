@@ -1,5 +1,6 @@
 package com.moneytracker.app
 
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
@@ -22,11 +23,13 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -37,10 +40,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.rounded.Calculate
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.ButtonDefaults
@@ -79,7 +82,9 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
@@ -96,9 +101,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 import com.moneytracker.app.domain.FinanceMath
+import com.moneytracker.app.ui.components.CalcKeyInput
 import com.moneytracker.app.ui.components.CategoryIcon
 import com.moneytracker.app.ui.components.EmeraldPrimaryButton
 import com.moneytracker.app.ui.components.ObsidianSegmentedPill
+import com.moneytracker.app.ui.components.QuickCalcKeypad
 import com.moneytracker.app.ui.components.QuickDatePills
 import com.moneytracker.app.ui.theme.MonoStyle
 import com.moneytracker.app.ui.theme.MoneyTrackerTheme
@@ -175,7 +182,14 @@ private fun QuickLogOverlaySheet(
     val dismissThresholdPx = remember(density) { with(density) { 96.dp.toPx() } }
     val amountFocusRequester = remember { FocusRequester() }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
-    var showCalculator by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val isImeVisible = WindowInsets.isImeVisible
+    val quickLogPrefs = remember(context) {
+        context.getSharedPreferences(QUICK_LOG_PREFS, Context.MODE_PRIVATE)
+    }
+    var useKeypad by remember { mutableStateOf(quickLogPrefs.getBoolean(PREF_USE_KEYPAD, true)) }
+    var calcJustEvaluated by remember { mutableStateOf(false) }
     var showDatePicker by remember { mutableStateOf(false) }
     var showDueDatePicker by remember { mutableStateOf(false) }
     var exprFieldValue by remember {
@@ -200,8 +214,8 @@ private fun QuickLogOverlaySheet(
         }
     }
 
-    LaunchedEffect(state.isAuthenticated) {
-        if (state.isAuthenticated) {
+    LaunchedEffect(state.isAuthenticated, useKeypad) {
+        if (state.isAuthenticated && !useKeypad) {
             delay(120)
             runCatching { amountFocusRequester.requestFocus() }
         }
@@ -215,8 +229,8 @@ private fun QuickLogOverlaySheet(
                 if (latest.queuedOffline) {
                     Toast.makeText(
                         context,
-                        "Saved offline — will sync automatically when connected",
-                        Toast.LENGTH_LONG
+                        "Saved offline",
+                        Toast.LENGTH_SHORT
                     ).show()
                 } else {
                     val savedLabel = when (latest.type) {
@@ -233,7 +247,10 @@ private fun QuickLogOverlaySheet(
                         viewModel.setBorrowerName("")
                         viewModel.setDueDate("")
                     }
-                    runCatching { amountFocusRequester.requestFocus() }
+                    calcJustEvaluated = false
+                    if (!useKeypad) {
+                        runCatching { amountFocusRequester.requestFocus() }
+                    }
                 } else {
                     onDismiss()
                 }
@@ -313,49 +330,27 @@ private fun QuickLogOverlaySheet(
                             .clip(RoundedCornerShape(999.dp))
                             .background(ObsidianColors.HairlineHover)
                     )
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
 
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    // Title + Close
+                if (!state.isAuthenticated) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = when {
-                                isDebt -> "Quick Debt (IOU)"
-                                isIncome -> "Quick Income"
-                                else -> "Quick Expense"
-                            },
+                            text = "Money Tracker",
                             style = MaterialTheme.typography.titleLarge,
                             color = ObsidianColors.TextPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        IconButton(
-                            onClick = onDismiss,
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Close",
-                                tint = ObsidianColors.TextSecondary
-                            )
-                        }
+                        QuickLogCloseButton(onClick = onDismiss)
                     }
-                }
-
-                if (!state.isAuthenticated) {
                     Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = "Sign in to Money Tracker to log transactions from the widget.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = ObsidianColors.TextSecondary
-                    )
-                    Spacer(modifier = Modifier.height(18.dp))
                     EmeraldPrimaryButton(
-                        text = "Open App",
+                        text = "Sign in",
                         onClick = onOpenMainApp,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -363,21 +358,28 @@ private fun QuickLogOverlaySheet(
                     return@Column
                 }
 
-                // Expense / Income / Debt Toggle
-                ObsidianSegmentedPill(
-                    options = listOf(
-                        "expense" to "Expense",
-                        "income" to "Income",
-                        "debt" to "Debt"
-                    ),
-                    selected = state.type,
-                    onSelect = { viewModel.setType(it) },
-                    modifier = Modifier.fillMaxWidth()
-                )
+                // Expense / Income / Debt toggle doubles as the sheet title.
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ObsidianSegmentedPill(
+                        options = listOf(
+                            "expense" to "Expense",
+                            "income" to "Income",
+                            "debt" to "Debt"
+                        ),
+                        selected = state.type,
+                        onSelect = { viewModel.setType(it) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    QuickLogCloseButton(onClick = onDismiss)
+                }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
-                // Large ₱ Amount Display + Calculator Keypad Toggle
+                // Amount: built-in keypad by default, system keyboard on demand.
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
@@ -387,7 +389,7 @@ private fun QuickLogOverlaySheet(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                            .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -402,62 +404,90 @@ private fun QuickLogOverlaySheet(
                                 color = accentColor
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            OutlinedTextField(
-                                value = syncedExprFieldValue,
-                                onValueChange = { nextValue ->
-                                    exprFieldValue = nextValue
-                                    if (nextValue.text != state.expression) {
-                                        viewModel.setExpression(nextValue.text)
+                            if (useKeypad) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 56.dp)
+                                        .horizontalScroll(rememberScrollState(), reverseScrolling = true),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    Text(
+                                        text = state.expression.ifEmpty { "0" },
+                                        style = MonoStyle.copy(
+                                            fontSize = 28.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        ),
+                                        color = if (state.expression.isEmpty()) {
+                                            ObsidianColors.TextMuted
+                                        } else {
+                                            ObsidianColors.TextPrimary
+                                        },
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            } else {
+                                OutlinedTextField(
+                                    value = syncedExprFieldValue,
+                                    onValueChange = { nextValue ->
+                                        exprFieldValue = nextValue
+                                        calcJustEvaluated = false
+                                        if (nextValue.text != state.expression) {
+                                            viewModel.setExpression(nextValue.text)
+                                        }
+                                    },
+                                    placeholder = {
+                                        Text(
+                                            text = "0",
+                                            style = MonoStyle.copy(fontSize = 28.sp, fontWeight = FontWeight.ExtraBold),
+                                            color = ObsidianColors.TextMuted
+                                        )
+                                    },
+                                    singleLine = true,
+                                    textStyle = MonoStyle.copy(
+                                        fontSize = 28.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = ObsidianColors.TextPrimary
+                                    ),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedContainerColor = Color.Transparent,
+                                        unfocusedContainerColor = Color.Transparent,
+                                        focusedBorderColor = Color.Transparent,
+                                        unfocusedBorderColor = Color.Transparent,
+                                        cursorColor = ObsidianColors.EmeraldPrimary
+                                    ),
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Decimal,
+                                        imeAction = ImeAction.Next
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .focusRequester(amountFocusRequester)
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    val next = !useKeypad
+                                    useKeypad = next
+                                    calcJustEvaluated = false
+                                    quickLogPrefs.edit().putBoolean(PREF_USE_KEYPAD, next).apply()
+                                    if (next) {
+                                        focusManager.clearFocus()
+                                        keyboardController?.hide()
                                     }
                                 },
-                                placeholder = {
-                                    Text(
-                                        text = "0.00",
-                                        style = MonoStyle.copy(fontSize = 26.sp, fontWeight = FontWeight.Bold),
-                                        color = ObsidianColors.TextMuted
-                                    )
-                                },
-                                singleLine = true,
-                                textStyle = MonoStyle.copy(
-                                    fontSize = 26.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = ObsidianColors.TextPrimary
-                                ),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedContainerColor = Color.Transparent,
-                                    unfocusedContainerColor = Color.Transparent,
-                                    focusedBorderColor = Color.Transparent,
-                                    unfocusedBorderColor = Color.Transparent,
-                                    cursorColor = ObsidianColors.EmeraldPrimary
-                                ),
-                                keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Decimal,
-                                    imeAction = ImeAction.Next
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .focusRequester(amountFocusRequester)
-                            )
-                            IconButton(
-                                onClick = { showCalculator = !showCalculator },
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(
-                                        if (showCalculator) ObsidianColors.EmeraldPrimary.copy(alpha = 0.18f)
-                                        else ObsidianColors.JadeElevated
-                                    )
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Calculate,
-                                    contentDescription = "Toggle calculator",
-                                    tint = if (showCalculator) ObsidianColors.EmeraldPrimary else ObsidianColors.TextSecondary
+                                    imageVector = if (useKeypad) Icons.Rounded.Keyboard else Icons.Rounded.Calculate,
+                                    contentDescription = if (useKeypad) "Use keyboard" else "Use keypad",
+                                    tint = ObsidianColors.TextSecondary
                                 )
                             }
                         }
 
-                        val hasOperator = state.expression.any { it in setOf('+', '-', '*', '/', '×', '÷', '%') }
-                        if (hasOperator && state.evaluatedAmount != null) {
+                        if (CalcKeyInput.hasOperator(state.expression) && state.evaluatedAmount != null) {
                             Text(
                                 text = "= ${FinanceMath.formatPhpCurrency(state.evaluatedAmount ?: 0.0)}",
                                 style = MonoStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
@@ -468,89 +498,19 @@ private fun QuickLogOverlaySheet(
                     }
                 }
 
-                // Inline Calculator Keypad
-                AnimatedVisibility(visible = showCalculator) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        val rows = listOf(
-                            listOf("7", "8", "9", "÷"),
-                            listOf("4", "5", "6", "×"),
-                            listOf("1", "2", "3", "-"),
-                            listOf(".", "0", "BACK", "+")
-                        )
-                        rows.forEach { row ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                row.forEach { key ->
-                                    val isOp = key in setOf("÷", "×", "-", "+")
-                                    QuickCalcKey(
-                                        label = key,
-                                        isAccent = isOp,
-                                        isBackspace = key == "BACK",
-                                        onClick = {
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            when (key) {
-                                                "BACK" -> viewModel.backspaceCalc()
-                                                else -> viewModel.appendCalcToken(key)
-                                            }
-                                        },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
+                // The keypad steps aside while the system keyboard is up for another field.
+                AnimatedVisibility(visible = useKeypad && !isImeVisible) {
+                    QuickCalcKeypad(
+                        onKey = { key ->
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            val result = CalcKeyInput.press(state.expression, key, calcJustEvaluated)
+                            calcJustEvaluated = result.justEvaluated
+                            if (result.expression != state.expression) {
+                                viewModel.setExpression(result.expression)
                             }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            QuickCalcKey(
-                                label = "C",
-                                isAccent = false,
-                                isBackspace = false,
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    viewModel.clearCalc()
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
-                            QuickCalcKey(
-                                label = "%",
-                                isAccent = true,
-                                isBackspace = false,
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    viewModel.appendCalcToken("%")
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
-                            Surface(
-                                modifier = Modifier
-                                    .weight(2f)
-                                    .heightIn(min = 48.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable(role = Role.Button) {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        viewModel.evaluateAndApplyCalc()
-                                    },
-                                shape = RoundedCornerShape(12.dp),
-                                color = ObsidianColors.EmeraldPrimary
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = "= Apply",
-                                        style = MonoStyle.copy(fontWeight = FontWeight.Bold, fontSize = 15.sp),
-                                        color = ObsidianColors.TextOnAccent
-                                    )
-                                }
-                            }
-                        }
-                    }
+                        },
+                        modifier = Modifier.padding(top = 10.dp)
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
@@ -758,7 +718,7 @@ private fun QuickLogOverlaySheet(
                         val hintColor: Color
                         when {
                             state.useEmergencyFund -> {
-                                hintText = "Deducts from your Emergency Fund (won't affect Wants or Grocery)"
+                                hintText = "From Emergency Fund"
                                 hintColor = ObsidianColors.SkyBlue
                             }
                             FinanceMath.isGroceryCategory(selectedCat?.name) -> {
@@ -1073,7 +1033,7 @@ private fun QuickLogOverlaySheet(
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
-                                text = "This date is before Dec 2026. It will still be saved, but monthly views start at Dec 2026.",
+                                text = "Before Dec 2026 · hidden from monthly views",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = ObsidianColors.Warning
                             )
@@ -1314,38 +1274,19 @@ private fun QuickSelectChip(
     }
 }
 
+private const val QUICK_LOG_PREFS = "money_tracker_quick_log_prefs"
+private const val PREF_USE_KEYPAD = "use_keypad"
+
 @Composable
-private fun QuickCalcKey(
-    label: String,
-    isAccent: Boolean,
-    isBackspace: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(role = Role.Button, onClick = onClick),
-        shape = RoundedCornerShape(12.dp),
-        color = if (isAccent) ObsidianColors.ElectricViolet.copy(alpha = 0.2f) else ObsidianColors.JadeElevated,
-        border = BorderStroke(1.dp, ObsidianColors.Hairline)
+private fun QuickLogCloseButton(onClick: () -> Unit) {
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier.size(48.dp)
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            if (isBackspace) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.Backspace,
-                    contentDescription = "Backspace",
-                    tint = ObsidianColors.TextPrimary,
-                    modifier = Modifier.size(18.dp)
-                )
-            } else {
-                Text(
-                    text = label,
-                    style = MonoStyle.copy(fontSize = 17.sp, fontWeight = FontWeight.Bold),
-                    color = if (isAccent) ObsidianColors.ElectricViolet else ObsidianColors.TextPrimary
-                )
-            }
-        }
+        Icon(
+            imageVector = Icons.Rounded.Close,
+            contentDescription = "Close",
+            tint = ObsidianColors.TextSecondary
+        )
     }
 }

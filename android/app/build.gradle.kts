@@ -70,8 +70,8 @@ android {
         applicationId = "com.moneytracker.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = (project.findProperty("testVersionCodeOverride") as? String)?.toIntOrNull() ?: 18
-        versionName = (project.findProperty("testVersionNameOverride") as? String)?.takeIf { it.isNotBlank() } ?: "2.0.2"
+        versionCode = (project.findProperty("testVersionCodeOverride") as? String)?.toIntOrNull() ?: 19
+        versionName = (project.findProperty("testVersionNameOverride") as? String)?.takeIf { it.isNotBlank() } ?: "2.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

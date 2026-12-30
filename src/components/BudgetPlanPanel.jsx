@@ -1013,7 +1013,7 @@ export default function BudgetPlanPanel({
             </ul>
             {emergencySources.length > 0 && (
               <div className="bp-wf-popover-subblock">
-                <div className="bp-wf-popover-subtitle">BY INCOME SOURCE</div>
+                <div className="bp-wf-popover-subtitle">By income source</div>
                 <ul className="bp-wf-popover-list bp-wf-popover-sublist">
                   {emergencySources.map((src, idx) => {
                     const incomeAmt = Number(src.incomeAmount) || 0;
@@ -1193,7 +1193,7 @@ export default function BudgetPlanPanel({
                 <h2 className="bp-card-title">Wants Budget</h2>
                 <p className="bp-card-sub">
                   {plan.remainingDaysInMonth}{' '}
-                  {plan.remainingDaysInMonth === 1 ? 'day' : 'days'} remaining in period
+                  {plan.remainingDaysInMonth === 1 ? 'day' : 'days'} left
                 </p>
               </div>
             </div>
@@ -1770,10 +1770,6 @@ export default function BudgetPlanPanel({
                       </button>
                     ))}
                   </div>
-                  <p className="bp-field-helper">
-                    Any swept Emergency amount is tracked separately on top of your flat or
-                    percentage monthly Emergency Fund reserve.
-                  </p>
                 </div>
               </div>
 
@@ -1805,7 +1801,7 @@ export default function BudgetPlanPanel({
               <div>
                 <h2 className="bp-card-title">Extra &amp; Windfall Income</h2>
                 <p className="bp-card-sub">
-                  Tracked separately — does not shift your base monthly percentages
+                  Tracked outside the monthly plan
                 </p>
               </div>
             </div>
@@ -1895,9 +1891,7 @@ export default function BudgetPlanPanel({
                     <div className="bp-collapse-text">
                       <h2 className="bp-card-title">Variable Bills</h2>
                       <p className="bp-card-sub">
-                        {isCollapsed
-                          ? `${plan.variableBills.length} tracked`
-                          : 'Monthly caps with instant overage tracking'}
+                        {`${plan.variableBills.length} tracked`}
                       </p>
                     </div>
                   </div>
@@ -2140,8 +2134,8 @@ export default function BudgetPlanPanel({
           {plan.sinkingFundContributions.length === 0 ? (
             <p className="bp-empty-note">
               {pausedFunds.length > 0
-                ? 'No active sinking funds. Resume a paused fund below or add a new one.'
-                : 'No sinking funds yet. Add upcoming annual or semi-annual goals like Insurance or Car PMS to reserve a steady monthly amount.'}
+                ? 'No active sinking funds.'
+                : 'No sinking funds yet.'}
             </p>
           ) : (
             <div className="bp-list">
@@ -2360,9 +2354,7 @@ export default function BudgetPlanPanel({
                     <div className="bp-collapse-text">
                       <h2 className="bp-card-title">Due This Month</h2>
                       <p className="bp-card-sub">
-                        {isCollapsed
-                          ? `${plan.flexiblePendingItems.length} flexible items`
-                          : 'Flexible monthly rules (1-tap log)'}
+                        {`${plan.flexiblePendingItems.length} flexible items`}
                       </p>
                     </div>
                   </div>

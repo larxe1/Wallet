@@ -446,7 +446,7 @@ fun CalendarScreen(
                             modifier = Modifier.size(20.dp)
                         )
                         Text(
-                            text = "No activity in $monthTitle yet. Tap any day above to add an expense or income.",
+                            text = "No activity in $monthTitle. Tap a day to add.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = ObsidianColors.TextSecondary
                         )

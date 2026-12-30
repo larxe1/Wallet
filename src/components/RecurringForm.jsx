@@ -174,7 +174,7 @@ const RecurringForm = ({
     let basePreview;
     if (frequencyType === 'flexible_monthly') {
       basePreview =
-        'No fixed calendar date. Appears in your Monthly & Calendar checklists for 1-tap logging.';
+        'No fixed day. Shows in the Monthly Checklist.';
     } else {
       const parsed = parseYmd(startDate);
       const dayNum = parsed?.day || 1;
@@ -195,9 +195,9 @@ const RecurringForm = ({
         let base;
         if (endOfMonth) {
           base =
-            'Posts on the last day of every month (28th/29th in Feb, 30th in Apr/Jun/Sep/Nov).';
+            'Posts on the last day of every month.';
         } else if (dayNum >= 29) {
-          base = `Posts on the ${getOrdinal(dayNum)} — automatically adjusts to month length in shorter months.`;
+          base = `Posts on the ${getOrdinal(dayNum)}, or the last day of shorter months.`;
         } else {
           base = `Posts on the ${getOrdinal(dayNum)} of every month.`;
         }

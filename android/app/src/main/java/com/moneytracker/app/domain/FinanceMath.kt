@@ -408,10 +408,8 @@ object FinanceMath {
 
     fun formatPhpCurrency(
         amount: Double,
-        compact: Boolean = false,
-        masked: Boolean = false
+        compact: Boolean = false
     ): String {
-        if (masked) return "••••••"
         val safeVal = if (amount.isFinite()) amount else 0.0
         val sign = if (safeVal < 0.0) "-" else ""
         val absVal = abs(safeVal)
